@@ -125,6 +125,8 @@ struct MK_Renderer {
     uint32_t     mesh_cursors[MK_MESH_COUNT];
     float        light_pos_rad[MK_MAX_LIGHTS * 4u];
     float        light_col_int[MK_MAX_LIGHTS * 4u];
+    float        mali_lpos[(MK_MAX_LIGHTS + 1u) * 4u];
+    float        mali_lcol[(MK_MAX_LIGHTS + 1u) * 4u];
 };
 
 /* ---- Tiny builder helpers (only used at init or dirty terrain rebuild) ---- */
@@ -900,7 +902,7 @@ static void build_light_grid(MK_Renderer *r, const MK_World *w, uint32_t light_n
 }
 
 void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewport_h, MK_RenderStats *out_stats) {
-    const float sun_dir[3] = { -0.58f, -0.44f, 0.68f };
+    const float sun_dir[3] = { -0.58222f, -0.44168f, 0.68260f };
     float sim_time = (float)w->stats.tick_index * (1.0f / 60.0f);
     uint32_t draws = 0u, marker_cnt = 0u, inst_n = w->instance_count;
     uint32_t total_inst;
@@ -914,9 +916,14 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
     if (light_n > MK_MAX_LIGHTS)   light_n = MK_MAX_LIGHTS;
 
     /* Pack compact 2 KB dynamic point light arrays */
+    if (use_mali_fpk) {
+        r->mali_lpos[0] = 0.0f; r->mali_lpos[1] = 0.0f; r->mali_lpos[2] = 0.0f; r->mali_lpos[3] = 0.0f;
+        r->mali_lcol[0] = 0.0f; r->mali_lcol[1] = 0.0f; r->mali_lcol[2] = 0.0f; r->mali_lcol[3] = 0.0f;
+    }
     for (uint32_t i = 0u; i < light_n; ++i) {
         const MK_Light *l = &w->lights[i];
         float flicker = 1.0f + 0.08f * sinf(sim_time * 7.0f + (float)i * 2.3f);
+        float eff_int = l->intensity * flicker;
         r->light_pos_rad[i * 4u + 0u] = l->wx;
         r->light_pos_rad[i * 4u + 1u] = l->wy;
         r->light_pos_rad[i * 4u + 2u] = l->wz;
@@ -924,7 +931,19 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         r->light_col_int[i * 4u + 0u] = l->r;
         r->light_col_int[i * 4u + 1u] = l->g;
         r->light_col_int[i * 4u + 2u] = l->b;
-        r->light_col_int[i * 4u + 3u] = l->intensity * flicker;
+        r->light_col_int[i * 4u + 3u] = eff_int;
+        if (use_mali_fpk) {
+            uint32_t o = (i + 1u) * 4u;
+            float inv_r2 = (l->radius > 1e-4f) ? (1.0f / (l->radius * l->radius)) : 0.0f;
+            r->mali_lpos[o + 0u] = l->wx;
+            r->mali_lpos[o + 1u] = l->wy;
+            r->mali_lpos[o + 2u] = l->wz;
+            r->mali_lpos[o + 3u] = inv_r2;
+            r->mali_lcol[o + 0u] = l->r * eff_int;
+            r->mali_lcol[o + 1u] = l->g * eff_int;
+            r->mali_lcol[o + 2u] = l->b * eff_int;
+            r->mali_lcol[o + 3u] = 0.0f;
+        }
     }
 
     if (!r->terrain_vao || w->stats.dirty_tiles > 0u) {
@@ -1074,6 +1093,9 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         GLuint i_prog = use_mali_fpk ? r->mali_inst_prog    : r->amd_inst_prog;
         const ProgUniforms *tu = use_mali_fpk ? &r->mt_u : &r->at_u;
         const ProgUniforms *iu = use_mali_fpk ? &r->mi_u : &r->ai_u;
+        const float *lpos = use_mali_fpk ? r->mali_lpos : r->light_pos_rad;
+        const float *lcol = use_mali_fpk ? r->mali_lcol : r->light_col_int;
+        GLsizei      lcnt = (GLsizei)(use_mali_fpk ? (light_n + 1u) : light_n);
         glEnable(GL_DEPTH_TEST);
         glDepthMask(GL_TRUE);
         glDepthFunc(GL_LESS);
@@ -1091,9 +1113,9 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             glUniform3fv(tu->uSunDir, 1, sun_dir);
             glUniform1i(tu->uFoWTex, 0);
             glUniform1i(tu->uLightGridTex, 1);
-            if (light_n > 0u) {
-                glUniform4fv(tu->uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
-                glUniform4fv(tu->uLightColInt, (GLsizei)light_n, r->light_col_int);
+            if (lcnt > 0) {
+                glUniform4fv(tu->uLightPosRad, lcnt, lpos);
+                glUniform4fv(tu->uLightColInt, lcnt, lcol);
             }
             glBindVertexArray(r->terrain_vao);
             glDrawElements(GL_TRIANGLES, (GLsizei)r->terrain_index_count, GL_UNSIGNED_INT, NULL);
@@ -1107,9 +1129,9 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             glUniform3fv(iu->uSunDir, 1, sun_dir);
             glUniform1f(iu->uTime, sim_time);
             glUniform1i(iu->uLightGridTex, 1);
-            if (light_n > 0u) {
-                glUniform4fv(iu->uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
-                glUniform4fv(iu->uLightColInt, (GLsizei)light_n, r->light_col_int);
+            if (lcnt > 0) {
+                glUniform4fv(iu->uLightPosRad, lcnt, lpos);
+                glUniform4fv(iu->uLightColInt, lcnt, lcol);
             }
             draw_instanced_buckets(r, total_inst, &draws);
         }
