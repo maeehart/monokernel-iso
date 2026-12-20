@@ -369,8 +369,7 @@ static const char *MALI_FWD_TERRAIN_FS =
 "    mediump float rawFoW = texture(uFoWTex, clamp(vWorldXY / uMapSize, 0.0, 1.0)).r;\n"
 "    if (rawFoW <= 0.02) {\n"
 "        mediump vec3 s = mix(vec3(0.010, 0.014, 0.024), vec3(0.014, 0.020, 0.032), vFog);\n"
-"        s = (s * (2.51 * s + 0.03)) / (s * (2.43 * s + 0.59) + 0.14);\n"
-"        outColor = vec4(sqrt(clamp(s, 0.0, 1.0)), 1.0);\n"
+"        outColor = vec4(s * inversesqrt(s * s + 0.09), 1.0);\n"
 "        return;\n"
 "    }\n"
 "    mediump vec3 base = vBase;\n"
@@ -393,8 +392,7 @@ static const char *MALI_FWD_TERRAIN_FS =
 "    mediump vec3 shroud = mix(vec3(0.010, 0.014, 0.024), lit * vec3(0.24, 0.32, 0.46), smoothstep(0.05, 0.5, rawFoW));\n"
 "    lit = mix(shroud, lit, clamp(fowLit * 1.15, 0.0, 1.0));\n"
 "    lit = mix(lit, vec3(0.014, 0.020, 0.032), vFog);\n"
-"    lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);\n"
-"    outColor = vec4(sqrt(clamp(lit, 0.0, 1.0)), 1.0);\n"
+"    outColor = vec4(clamp(lit * inversesqrt(lit * lit + 0.09), 0.0, 1.0), 1.0);\n"
 "}\n";
 
 static const char *MALI_FWD_INST_FS =
@@ -435,8 +433,7 @@ static const char *MALI_FWD_INST_FS =
 "                      + evalLight(i1.z, vWorldPosM, vNormal) + evalLight(i1.w, vWorldPosM, vNormal);\n"
 "    mediump vec3 lit = vBase * (vSunHemi + pSum) + vAdd;\n"
 "    lit = mix(lit, vec3(0.014, 0.020, 0.032), vFog);\n"
-"    lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);\n"
-"    outColor = vec4(sqrt(clamp(lit, 0.0, 1.0)), 1.0);\n"
+"    outColor = vec4(clamp(lit * inversesqrt(lit * lit + 0.09), 0.0, 1.0), 1.0);\n"
 "}\n";
 
 #endif /* KERNELS_MALI_G57_SHADERS_H */
