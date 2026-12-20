@@ -87,23 +87,27 @@ make run
 | 32,768 | 270.338 ms (8250.1 ns/ent) | 25.042 ms (764.2 ns/ent) | **10.80×** |
 
 **ARM Mali-G57 MC2 live GPU (`OpenGL ES 3.2 v1.r38p1`, `fb_fetch=1 pls=1 aniso=1`, `2276×1080`, `err=0x0`):**
-- **Tactical mode (`PLS+GRID`, 6 lights):** Locked 60 Hz idle vsync (`59.5 fps`, `sim=0.035 ms`, `7` draws, `1` terrain rebuild, `554 KB` arena).
-- **Real-time Action mode (~64–99 visible 3D units):** **`88.4–90.6 fps`** (hits 90 Hz display cap), `sim=0.065–0.367 ms`, `cpu_submit=2.09–4.11 ms`, **`4–5` draw calls** (forward) / **`7`** (PLS deferred).
-- **3-way `glFinish()` GPU benchmark — 48 overlapping dynamic point lights + 152 units @ `2276×1080` (`pitch=0.42`):**
+- **Tactical mode (`MALI_FPK`, 6 lights):** Locked 60 Hz idle vsync (`59.5–60.5 fps`, `sim=0.033–0.22 ms`, `5` draws, `1` terrain rebuild, `554 KB` arena).
+- **Real-time Action mode (48+ dynamic lights, 138–140 units):** **`89.2 fps`** (locked 90 Hz display cap!), `sim=0.419 ms`, `cpu_submit=3.37 ms`, **`4–5` draw calls**.
+- **5-way `glFinish()` GPU benchmark — `48` static + `12` projectile lights (`60` total) + `152` units @ `2276×1080` (`pitch=0.42`, `err=0x0`):**
 
-| Render Path | GPU Frame Time | Speedup vs Forward | Notes |
-|---|---:|---:|---|
-| `FWD-48L` (brute-force forward) | 50.3 ms (~19.9 fps) | 1.00× | Evaluates all 48 lights per fragment |
-| `PLS-48L` (on-chip PLS deferred, 12 B/px) | 47.6 ms (~21.0 fps) | 1.06× | Mali FPK already cuts most overdraw; ALU dominates |
-| **`PLS+GRID-8` (PLS + 12.8 KB top-8 tile grid + FP16)** | **18.5 ms (~54 fps)** | **2.71×** | **Zero G-buffer DRAM bytes**, `mediump` ALU |
+| Render Path | GPU Frame Time | Speedup vs `FWD-48L` | Speedup vs `PLS+G8` | Draws | Notes |
+|---|---:|---:|---:|---:|---|
+| `FWD-48L` (brute-force forward) | 50.5 ms (19.8 fps) | 1.00× | — | 5 | Evaluates all 60 lights per fragment |
+| `PLS-48L` (on-chip PLS deferred, 12 B/px) | 47.7 ms (21.0 fps) | 1.06× | — | 7 | Valhall FPK already cuts most overdraw |
+| `PLS+G8` (PLS + top-8 cluster grid) | 18.6 ms (53.8 fps) | 2.72× | 1.00× | 7 | Zero G-buffer DRAM; PLS clear/read + `invViewProj` overhead |
+| `FWD+G8` (`highp` FP32, zero PLS) | 14.9 ms (67.1 fps) | 3.39× | 1.25× | 5 | Uses Valhall FPK instead of PLS |
+| **`MALI_FPK` (`render/kernels/mali_g57/`, Top-8)** | **8.2 ms (122 fps)** | **6.13×** | **2.26×** | **5** | Pure FP16, dummy-slot-0 branchless, quartic falloff, VS hoist, FoW early-out |
 
-- **Cold launch:** `427 ms`. **Signed debug APK:** **`113 KB`** (`libmonokernel_iso.so`: **`95 KB`**).
+*(Optional `Top-4` probe measured `5.8 ms` / `172 fps`, `8.76×` vs `FWD` / `3.19×` vs `PLS+G8`; official benchmark keeps full `Top-8`. See [docs/HARDWARE_PROFILES.md](docs/HARDWARE_PROFILES.md) for the step-by-step H1–H7 log.)*
 
-![Live 3D on-chip PLS+GRID deferred multi-light scene on ARM Mali-G57 MC2](docs/phone_pls_grid.png)
+- **Cold launch:** `427 ms`. **Signed debug APK:** **`125 KB`** (`libmonokernel_iso.so`: **`110 KB`**).
 
-| Tactical Mode (Forward Baseline) | Action Skirmish (90 Hz cap) |
+![Live 48-light Action skirmish at 89.2 fps on ARM Mali-G57 MC2 using MALI_FPK](docs/phone_mali_g57.png)
+
+| Stage 3 `PLS+G8` Reference | Tactical Mode (Forward Baseline) |
 |---|---|
-| ![Live 3D tactical mode on ARM Mali-G57 MC2 phone](docs/phone_tactical.png) | ![Live 3D action skirmish on ARM Mali-G57 MC2 phone](docs/phone_action.png) |
+| ![Live 3D on-chip PLS+GRID deferred multi-light scene on ARM Mali-G57 MC2](docs/phone_pls_grid.png) | ![Live 3D tactical mode on ARM Mali-G57 MC2 phone](docs/phone_tactical.png) |
 
 ### Desktop PC — AMD Ryzen 7 7800X3D + Raphael iGPU (Linux, Mesa 26.2)
 *`gcc -O3 -ffast-math -march=native`:*
@@ -118,12 +122,12 @@ make run
 - Light scene (6 lights, 7 units, `960×540`): `9.39 ms` first frame (incl. terrain build), **`0.91 ms`** steady rotated frame (**~1,100 fps**), `5` draw calls, `err=0x0`.
 - **`BENCH-48L` (`48` static + `12` projectile lights = `60` total, `152` units, `pitch=0.42`, `40` frames `glFinish`, `err=0x0`):**
 
-| Resolution | `FWD-48L` (baseline) | `AMD+G8` (`render/kernels/amd_igpu/`) | Speedup | Draws |
-|---:|---:|---:|---:|---:|
-| `1920×1080` | 17.726 ms (56.4 fps) | **7.871 ms (127.0 fps)** | **2.25×** | 5 |
-| `2276×1080` | 18.831 ms (53.1 fps) | **8.500 ms (117.6 fps)** | **2.22×** | 5 |
+| Resolution | `FWD-48L` (baseline) | `AMD+G8` v1 | `AMD+G8` v2 (`render/kernels/amd_igpu/`) | Speedup | Draws |
+|---:|---:|---:|---:|---:|---:|
+| `1920×1080` | 17.591 ms (56.8 fps) | 7.871 ms (127.0 fps) | **5.035 ms (198.6 fps)** | **3.49×** | 5 |
+| `2276×1080` | 18.785 ms (53.2 fps) | 8.500 ms (117.6 fps) | **5.381 ms (185.8 fps)** | **3.49×** | 5 |
 
-![AMD Raphael 2-CU iGPU BENCH-48L Forward+ clustered top-8 light grid](docs/bench_amd_g8.png)
+![AMD Raphael 2-CU iGPU BENCH-48L Forward+ clustered top-8 light grid v2](docs/bench_amd_g8.png)
 
 ### Build Android APK (Zero Gradle)
 
@@ -144,14 +148,17 @@ core/
   monokernel.h        # Freestanding C99 3D ABI (arena, SoA world, camera, 32B instances)
   monokernel.c        # Fused SoA + CSR monokernel, orbit/frustum/pick math, AoS baseline
 render/
-  renderer_gles3.h    # Portable GLES 3.0+ renderer interface
-  renderer_gles3.c    # Mega VBO/IBO, dirty-bit terrain cache, single-pass lighting & FoW
-  platform_app.c      # Interactive X11+EGL window and headless EGL 1.5 FBO screenshot mode
+  renderer_gles3.h    # Portable GLES 3.0+ renderer interface + MK_GpuProfile
+  renderer_gles3.c    # Mega VBO/IBO, dirty-bit terrain cache, profile dispatch
+  kernels/
+    mali_g57/         # ARM Mali-G57 MC2 FPK Forward+ FP16 + PLS deferred shaders
+    amd_igpu/         # AMD RDNA 2/3 iGPU Forward+ clustered highp shaders
+  platform_app.c      # Interactive X11+EGL window, --bench48 harness, headless shots
 android/
   AndroidManifest.xml # Fullscreen landscape GLES 3.0 manifest (edge-to-edge API 28+)
   java/.../MainActivity.java  # Zero-Gradle GLSurfaceView + multi-touch + live HUD overlay
-  jni/android_bridge.c        # JNI bridge into core/ + render/
-  build_apk.sh                # NDK r28 + aapt2 + javac + d8 + zipalign + apksigner (~93 KB APK)
+  jni/android_bridge.c        # JNI bridge into core/ + render/ + 5-way GPU bench
+  build_apk.sh                # NDK r28 + aapt2 + javac + d8 + zipalign + apksigner (~125 KB APK)
 shaders/
   tbdr_deferred.frag  # Reference Vulkan 1.4 local-read single-pass deferred template
   sim_cull_emit.comp  # Reference 3D subgroup compute cull + indirect emit template
@@ -160,9 +167,12 @@ tests/
 bench/
   bench_core.c        # Multi-pass AoS vs fused 3D SoA benchmark
 docs/
+  HARDWARE_PROFILES.md # Profile registry & step-by-step verified BENCH-48L results
   shot_*.png          # Headless GLES 3.2 verification frames
   phone_*.png         # Live ARM Mali-G57 MC2 screenshots
+  bench_amd_g8.png    # AMD Raphael 2-CU iGPU BENCH-48L frame
 ARCHITECTURE.md       # Design notes, Rattle evaluation, TBDR mapping, roadmap
+CONTRIBUTING.md       # Single-hypothesis benchmark rules & new hardware profile guide
 ```
 
 *(Note: GLSL templates under `shaders/` are reference files and are not compiled in the default `Makefile` yet.)*
