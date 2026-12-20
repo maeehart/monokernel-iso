@@ -39,6 +39,7 @@ typedef struct ProgUniforms {
     GLint uLightCount;
     GLint uLightPosRad;
     GLint uLightColInt;
+    GLint uLights;
 } ProgUniforms;
 
 struct MK_Renderer {
@@ -127,6 +128,7 @@ struct MK_Renderer {
     float        light_col_int[MK_MAX_LIGHTS * 4u];
     float        mali_lpos[(MK_MAX_LIGHTS + 1u) * 4u];
     float        mali_lcol[(MK_MAX_LIGHTS + 1u) * 4u];
+    uint32_t     mali_lpack[(MK_MAX_LIGHTS + 1u) * 4u];
 };
 
 /* ---- Tiny builder helpers (only used at init or dirty terrain rebuild) ---- */
@@ -627,6 +629,24 @@ static void fetch_uniforms(GLuint p, ProgUniforms *u) {
     u->uLightCount   = glGetUniformLocation(p, "uLightCount");
     u->uLightPosRad  = glGetUniformLocation(p, "uLightPosRad");
     u->uLightColInt  = glGetUniformLocation(p, "uLightColInt");
+    u->uLights       = glGetUniformLocation(p, "uLights");
+}
+
+static uint16_t f32_to_f16(float x) {
+    uint32_t b;
+    uint32_t sign, exp, mant;
+    memcpy(&b, &x, sizeof(b));
+    sign = (b >> 16) & 0x8000u;
+    exp  = (b >> 23) & 0xFFu;
+    mant = b & 0x7FFFFFu;
+    if (exp == 0xFFu) return (uint16_t)(sign | 0x7C00u | (mant ? 1u : 0u));
+    if (exp <= 112u)  return (uint16_t)sign;
+    if (exp >= 143u)  return (uint16_t)(sign | 0x7BFFu);
+    return (uint16_t)(sign | ((exp - 112u) << 10) | ((mant + 0x1000u) >> 13));
+}
+
+static uint32_t pack_half2(float a, float b) {
+    return (uint32_t)f32_to_f16(a) | ((uint32_t)f32_to_f16(b) << 16);
 }
 
 static int has_ext(const char *exts, const char *name) {
@@ -921,6 +941,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
     if (pack_pre) {
         r->mali_lpos[0] = 0.0f; r->mali_lpos[1] = 0.0f; r->mali_lpos[2] = 0.0f; r->mali_lpos[3] = 0.0f;
         r->mali_lcol[0] = 0.0f; r->mali_lcol[1] = 0.0f; r->mali_lcol[2] = 0.0f; r->mali_lcol[3] = 0.0f;
+        r->mali_lpack[0] = 0u; r->mali_lpack[1] = 0u; r->mali_lpack[2] = 0u; r->mali_lpack[3] = 0u;
     }
     for (uint32_t i = 0u; i < light_n; ++i) {
         const MK_Light *l = &w->lights[i];
@@ -937,14 +958,19 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         if (pack_pre) {
             uint32_t o = (i + 1u) * 4u;
             float inv_r2 = (l->radius > 1e-4f) ? (1.0f / (l->radius * l->radius)) : 0.0f;
+            float cr = l->r * eff_int, cg = l->g * eff_int, cb = l->b * eff_int;
             r->mali_lpos[o + 0u] = l->wx;
             r->mali_lpos[o + 1u] = l->wy;
             r->mali_lpos[o + 2u] = l->wz;
             r->mali_lpos[o + 3u] = inv_r2;
-            r->mali_lcol[o + 0u] = l->r * eff_int;
-            r->mali_lcol[o + 1u] = l->g * eff_int;
-            r->mali_lcol[o + 2u] = l->b * eff_int;
+            r->mali_lcol[o + 0u] = cr;
+            r->mali_lcol[o + 1u] = cg;
+            r->mali_lcol[o + 2u] = cb;
             r->mali_lcol[o + 3u] = 0.0f;
+            r->mali_lpack[o + 0u] = pack_half2(l->wx, l->wy);
+            r->mali_lpack[o + 1u] = pack_half2(l->wz, inv_r2);
+            r->mali_lpack[o + 2u] = pack_half2(cr, cg);
+            r->mali_lpack[o + 3u] = pack_half2(cb, 0.0f);
         }
     }
 
@@ -1115,7 +1141,9 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             glUniform3fv(tu->uSunDir, 1, sun_dir);
             glUniform1i(tu->uFoWTex, 0);
             glUniform1i(tu->uLightGridTex, 1);
-            if (lcnt > 0) {
+            if (tu->uLights >= 0) {
+                glUniform4uiv(tu->uLights, lcnt, r->mali_lpack);
+            } else if (lcnt > 0 && tu->uLightPosRad >= 0) {
                 glUniform4fv(tu->uLightPosRad, lcnt, lpos);
                 glUniform4fv(tu->uLightColInt, lcnt, lcol);
             }
@@ -1131,7 +1159,9 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             glUniform3fv(iu->uSunDir, 1, sun_dir);
             glUniform1f(iu->uTime, sim_time);
             glUniform1i(iu->uLightGridTex, 1);
-            if (lcnt > 0) {
+            if (iu->uLights >= 0) {
+                glUniform4uiv(iu->uLights, lcnt, r->mali_lpack);
+            } else if (lcnt > 0 && iu->uLightPosRad >= 0) {
                 glUniform4fv(iu->uLightPosRad, lcnt, lpos);
                 glUniform4fv(iu->uLightColInt, lcnt, lcol);
             }
