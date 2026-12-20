@@ -114,7 +114,16 @@ make run
 | 16,384 | 4.645 ms (283.5 ns/ent) | 2.461 ms (150.2 ns/ent) | **1.89×** |
 | 32,768 | 19.859 ms (606.1 ns/ent) | 7.076 ms (215.9 ns/ent) | **2.81×** |
 
-**AMD Raphael iGPU (2-CU integrated GPU, headless GLES 3.2 multi-light forward fallback):** `9.39 ms` first frame (incl. terrain build), **`0.91 ms`** steady rotated frame (**~1,100 fps**), `5` draw calls, `err=0x0`.
+**AMD Raphael iGPU (2-CU integrated GPU, headless GLES 3.2 `radeonsi`, Mesa 26.2.2):**
+- Light scene (6 lights, 7 units, `960×540`): `9.39 ms` first frame (incl. terrain build), **`0.91 ms`** steady rotated frame (**~1,100 fps**), `5` draw calls, `err=0x0`.
+- **`BENCH-48L` (`48` static + `12` projectile lights = `60` total, `152` units, `pitch=0.42`, `40` frames `glFinish`, `err=0x0`):**
+
+| Resolution | `FWD-48L` (baseline) | `AMD+G8` (`render/kernels/amd_igpu/`) | Speedup | Draws |
+|---:|---:|---:|---:|---:|
+| `1920×1080` | 17.726 ms (56.4 fps) | **7.871 ms (127.0 fps)** | **2.25×** | 5 |
+| `2276×1080` | 18.831 ms (53.1 fps) | **8.500 ms (117.6 fps)** | **2.22×** | 5 |
+
+![AMD Raphael 2-CU iGPU BENCH-48L Forward+ clustered top-8 light grid](docs/bench_amd_g8.png)
 
 ### Build Android APK (Zero Gradle)
 

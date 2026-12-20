@@ -261,7 +261,7 @@ static int run_headless(const char *shot_dir, int bench48, int vw, int vh) {
 
     if (bench48) {
         const int warmup = 6, frames = 40;
-        double fwd_ms;
+        double fwd_ms, amd_ms;
         build_bench48_scene(&w, vw, vh);
         mk_step_fused_soa(&w, 1.0f / 60.0f);
 
@@ -270,11 +270,20 @@ static int run_headless(const char *shot_dir, int bench48, int vw, int vh) {
         t0 = now_ms();
         for (int i = 0; i < frames; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
         fwd_ms = (now_ms() - t0) / (double)frames;
-        printf("GPU_BENCH FWD-48L | %dx%d | lights=%u inst=%u markers=%u draws=%u | %.3f ms/frame (%.1f fps) | err=0x%x\n",
+        printf("GPU_BENCH FWD-48L  | %dx%d | lights=%u inst=%u markers=%u draws=%u | %.3f ms/frame (%.1f fps) | err=0x%x\n",
                vw, vh, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls,
                fwd_ms, 1000.0 / fwd_ms, (unsigned)glGetError());
+
+        mk_renderer_set_path(ren, MK_PATH_FWD_CLUSTERED);
+        for (int i = 0; i < warmup; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+        t0 = now_ms();
+        for (int i = 0; i < frames; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+        amd_ms = (now_ms() - t0) / (double)frames;
+        printf("GPU_BENCH AMD+G8   | %dx%d | lights=%u inst=%u markers=%u draws=%u | %.3f ms/frame (%.1f fps) | speedup=%.2fx | err=0x%x\n",
+               vw, vh, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls,
+               amd_ms, 1000.0 / amd_ms, fwd_ms / amd_ms, (unsigned)glGetError());
         if (shot_dir && shot_dir[0]) {
-            snprintf(path, sizeof(path), "%s/bench_fwd48.ppm", shot_dir);
+            snprintf(path, sizeof(path), "%s/bench_amd_g8.ppm", shot_dir);
             mk_renderer_read_ppm(vw, vh, path);
         }
     } else {
