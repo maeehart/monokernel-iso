@@ -3,6 +3,7 @@
 #include "monokernel.h"
 #include "renderer_gles3.h"
 
+#include <GLES3/gl3.h>
 #include <android/log.h>
 #include <jni.h>
 #include <math.h>
@@ -22,6 +23,8 @@ static int           g_vw = 1280;
 static int           g_vh = 720;
 static int           g_auto_orbit = 1;
 static int           g_realtime_mode = 0;
+static int           g_stress_lights = 0;
+static int           g_bench_pending = 0;
 
 static double   g_prev_ms = 0.0;
 static double   g_win_start_ms = 0.0;
@@ -32,7 +35,8 @@ static float    g_last_fps = 0.0f;
 static float    g_last_sim_ms = 0.0f;
 static float    g_last_ren_ms = 0.0f;
 static MK_RenderStats g_last_rs;
-static char     g_hud[256] = "Booting...";
+static char     g_hud[320] = "Booting...";
+static char     g_bench_summary[160] = "";
 
 static double now_ms(void) {
     struct timespec ts;
@@ -40,9 +44,34 @@ static double now_ms(void) {
     return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec * 1e-6;
 }
 
-static void build_scene(int realtime) {
+static void populate_lights(int stress_48) {
+    mk_clear_static_lights(&g_world);
+    mk_add_static_light(&g_world, 14.5f, 12.6f, 1.8f,  9.0f, 1.00f, 0.62f, 0.24f, 4.2f);
+    mk_add_static_light(&g_world, 25.5f, 13.5f, 3.2f, 10.5f, 0.22f, 0.85f, 1.00f, 4.8f);
+    mk_add_static_light(&g_world, 18.5f, 19.2f, 2.8f,  9.5f, 1.00f, 0.45f, 0.18f, 3.8f);
+    mk_add_static_light(&g_world, 11.4f, 14.0f, 2.2f,  7.5f, 0.95f, 0.22f, 0.22f, 3.2f);
+    mk_add_static_light(&g_world, 21.8f, 15.2f, 1.6f,  7.0f, 0.45f, 0.95f, 0.55f, 2.6f);
+
+    if (stress_48) {
+        /* 48 overlapping dynamic colored lights covering the whole battlefield */
+        uint32_t seed = 0xDEADBEEFu;
+        for (uint32_t i = g_world.static_light_count; i < 48u; ++i) {
+            float lx, ly, lz, cr, cg, cb;
+            seed = seed * 1664525u + 1013904223u; lx = 8.0f + (float)((seed >> 8) % 240u) * 0.1f;
+            seed = seed * 1664525u + 1013904223u; ly = 7.0f + (float)((seed >> 8) % 200u) * 0.1f;
+            lz = mk_sample_ground_z(&g_world, lx, ly) + 1.6f + (float)(i & 3u) * 0.4f;
+            seed = seed * 1664525u + 1013904223u; cr = 0.25f + (float)((seed >> 8) % 75u) * 0.01f;
+            seed = seed * 1664525u + 1013904223u; cg = 0.25f + (float)((seed >> 8) % 75u) * 0.01f;
+            seed = seed * 1664525u + 1013904223u; cb = 0.25f + (float)((seed >> 8) % 75u) * 0.01f;
+            mk_add_static_light(&g_world, lx, ly, lz, 8.5f, cr, cg, cb, 0.85f);
+        }
+    }
+}
+
+static void build_scene(int realtime, int stress_lights) {
     uint32_t seed = 0x517cc1b7u;
     g_realtime_mode = realtime;
+    g_stress_lights = stress_lights;
     mk_world_reset(&g_world);
     memset(g_world.tiles, MK_TILE_WALKABLE | MK_TILE_DIRTY_ATLAS, g_world.map_tiles);
     for (uint32_t i = 0u; i < g_world.map_tiles; ++i) {
@@ -50,23 +79,19 @@ static void build_scene(int realtime) {
         mk_bitset_set(g_world.atlas_dirty_bits, i);
     }
 
-    /* Elevated sniper overlook deck */
     for (uint32_t y = 10u; y <= 16u; ++y) {
         for (uint32_t x = 23u; x <= 28u; ++x) {
             mk_set_tile_height(&g_world, x, y, 1.35f);
         }
     }
-    /* High-cover bunker walls with doorway */
     for (uint32_t x = 10u; x <= 26u; ++x) {
         if (x < 17u || x > 19u) mk_set_tile(&g_world, x, 19u, MK_TILE_HIGH_COVER);
     }
     for (uint32_t y = 9u; y <= 18u; ++y) mk_set_tile(&g_world, 10u, y, MK_TILE_HIGH_COVER);
-    /* Low-cover crates/sandbags */
     for (uint32_t x = 12u; x <= 16u; ++x) mk_set_tile(&g_world, x, 13u, MK_TILE_LOW_COVER);
     for (uint32_t x = 19u; x <= 22u; ++x) mk_set_tile(&g_world, x, 14u, MK_TILE_LOW_COVER);
     for (uint32_t y = 11u; y <= 16u; ++y) mk_set_tile(&g_world, 21u, y, MK_TILE_DIFFICULT | MK_TILE_WALKABLE);
 
-    /* Squad */
     mk_spawn_entity(&g_world, 14.5f, 12.1f, 0.0f, 0.2f, 1.0f, 0.0f, 0.42f, 120.0f, 12.5f,
                     MK_TEAM_SQUAD, MK_ENT_HAS_VISION | MK_ENT_SELECTABLE, MK_MESH_RANGER, 0u);
     mk_spawn_entity(&g_world, 18.2f, 13.4f, 0.0f, 0.0f, 1.0f, 0.0f, 0.42f, 120.0f, 12.5f,
@@ -74,7 +99,6 @@ static void build_scene(int realtime) {
     mk_spawn_entity(&g_world, 25.5f, 13.2f, mk_sample_ground_z(&g_world, 25.5f, 13.2f), -1.0f, 0.3f, 0.0f,
                     0.42f, 120.0f, 15.0f, MK_TEAM_SQUAD, MK_ENT_HAS_VISION | MK_ENT_SELECTABLE, MK_MESH_RANGER, 0u);
 
-    /* Core enemies */
     mk_spawn_entity(&g_world, 14.6f, 15.2f, 0.0f, -0.1f, -1.0f, 0.0f, 0.45f, 65.0f, 0.0f, MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
     mk_spawn_entity(&g_world, 18.3f, 21.8f, 0.0f,  0.0f, -1.0f, 0.0f, 0.45f, 65.0f, 0.0f, MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
     mk_spawn_entity(&g_world, 12.5f, 22.8f, 0.0f,  0.8f, -0.4f, 0.0f, 0.45f, 65.0f, 0.0f, MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
@@ -83,7 +107,7 @@ static void build_scene(int realtime) {
 
     if (realtime) {
         g_world.cfg.mode = MK_MODE_REALTIME;
-        for (uint32_t i = 0u; i < 120u; ++i) {
+        for (uint32_t i = 0u; i < 180u; ++i) {
             float rx, ry, vx, vy;
             uint8_t team;
             seed = seed * 1664525u + 1013904223u; rx = 11.5f + (float)((seed >> 8) % 160u) * 0.1f;
@@ -91,7 +115,7 @@ static void build_scene(int realtime) {
             if (!(mk_get_tile(&g_world, (int32_t)rx, (int32_t)ry) & MK_TILE_WALKABLE)) continue;
             seed = seed * 1664525u + 1013904223u; vx = ((float)((seed >> 8) % 200u) / 100.0f - 1.0f) * 3.0f;
             seed = seed * 1664525u + 1013904223u; vy = ((float)((seed >> 8) % 200u) / 100.0f - 1.0f) * 3.0f;
-            team = ((i % 5u) == 0u) ? MK_TEAM_PROJECTILE : MK_TEAM_ENEMY;
+            team = ((i % 6u) == 0u) ? MK_TEAM_PROJECTILE : MK_TEAM_ENEMY;
             mk_spawn_entity(&g_world, rx, ry, mk_sample_ground_z(&g_world, rx, ry),
                             team == MK_TEAM_PROJECTILE ? vx * 4.0f : vx,
                             team == MK_TEAM_PROJECTILE ? vy * 4.0f : vy,
@@ -103,8 +127,73 @@ static void build_scene(int realtime) {
         g_world.cfg.mode = MK_MODE_TACTICAL;
     }
 
+    populate_lights(stress_lights);
     mk_cam_init_default(&g_world.cam, 18.0f, 15.0f, 0.35f, (float)g_vw / (float)g_vh);
     g_world.stats.dirty_tiles = g_world.map_tiles;
+}
+
+static const char *path_name(int p) {
+    if (p == MK_PATH_PLS_CLUSTERED) return "PLS+GRID";
+    if (p == MK_PATH_PLS_DEFERRED)  return "PLS";
+    return "FWD";
+}
+
+static void run_gpu_ab_bench(void) {
+    int saved_mode = g_realtime_mode;
+    int saved_lgt  = g_stress_lights;
+    MK_RenderPath saved_path = mk_renderer_get_path(g_ren);
+    const int frames = 40;
+    double fwd_ms = 0.0, pls_ms = 0.0, grid_ms = 0.0;
+    MK_RenderStats rs;
+
+    /* Heavy overdraw + 48 dynamic overlapping point lights stress test */
+    build_scene(1, 1);
+    g_world.cam.pitch = 0.42f;
+    g_world.cam.distance = 17.5f;
+    mk_cam_update(&g_world.cam);
+    mk_step_fused_soa(&g_world, 1.0f / 60.0f);
+
+    /* 1. Forward 48 lights (brute force) */
+    mk_renderer_set_path(g_ren, MK_PATH_FORWARD);
+    for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+    {
+        double t0 = now_ms();
+        for (int i = 0; i < frames; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+        fwd_ms = (now_ms() - t0) / (double)frames;
+    }
+
+    if (g_caps.pls_ready) {
+        /* 2. On-chip PLS Deferred 48 lights (brute force, highp) */
+        mk_renderer_set_path(g_ren, MK_PATH_PLS_DEFERRED);
+        for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+        {
+            double t0 = now_ms();
+            for (int i = 0; i < frames; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+            pls_ms = (now_ms() - t0) / (double)frames;
+        }
+
+        /* 3. On-chip PLS Deferred + 12.8KB Top-8 Light Cluster Grid + FP16 ALU */
+        mk_renderer_set_path(g_ren, MK_PATH_PLS_CLUSTERED);
+        for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+        {
+            double t0 = now_ms();
+            for (int i = 0; i < frames; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+            grid_ms = (now_ms() - t0) / (double)frames;
+        }
+        snprintf(g_bench_summary, sizeof(g_bench_summary),
+                 "48L %uint: FWD %.1f | PLS %.1f | PLS+G8 %.1fms (%.2fx)",
+                 rs.instances_drawn, fwd_ms, pls_ms, grid_ms,
+                 fwd_ms / (grid_ms > 0.001 ? grid_ms : 0.001));
+    } else {
+        snprintf(g_bench_summary, sizeof(g_bench_summary),
+                 "48L %uint: FWD %.2fms | PLS n/a", rs.instances_drawn, fwd_ms);
+    }
+
+    LOGI("GPU_BENCH %s | %dx%d | pitch=0.42 | draws=%u err=0x%x",
+         g_bench_summary, g_vw, g_vh, rs.draw_calls, (unsigned)glGetError());
+
+    build_scene(saved_mode, saved_lgt);
+    mk_renderer_set_path(g_ren, saved_path);
 }
 
 JNIEXPORT void JNICALL
@@ -120,9 +209,8 @@ Java_dev_monokernel_iso_MainActivity_nativeInit(JNIEnv *env, jclass clazz) {
             LOGE("mk_world_init failed (req=%zu)", req);
             return;
         }
-        build_scene(0);
+        build_scene(0, 0);
     } else {
-        /* Force terrain VBO recreation for fresh GL context */
         g_world.stats.dirty_tiles = g_world.map_tiles;
     }
 
@@ -134,9 +222,10 @@ Java_dev_monokernel_iso_MainActivity_nativeInit(JNIEnv *env, jclass clazz) {
 
     g_prev_ms = g_win_start_ms = now_ms();
     g_frames = 0u; g_sim_sum_ms = 0.0; g_ren_sum_ms = 0.0;
-    LOGI("GLES3 Ready: %s | %s | fb_fetch=%d pls=%d aniso=%d | arena=%zuB",
+    LOGI("GLES3 Ready: %s | %s | fb_fetch=%d pls=%d pls_ready=%d aniso=%d | path=%s | arena=%zuB",
          g_caps.renderer_str, g_caps.version_str,
-         g_caps.has_fb_fetch, g_caps.has_pls, g_caps.has_anisotropy,
+         g_caps.has_fb_fetch, g_caps.has_pls, g_caps.pls_ready, g_caps.has_anisotropy,
+         path_name(mk_renderer_get_path(g_ren)),
          g_world.arena_used);
 }
 
@@ -158,6 +247,13 @@ Java_dev_monokernel_iso_MainActivity_nativeDraw(JNIEnv *env, jclass clazz) {
     (void)env; (void)clazz;
     if (!g_ren) return;
 
+    if (g_bench_pending) {
+        g_bench_pending = 0;
+        run_gpu_ab_bench();
+        g_prev_ms = g_win_start_ms = now_ms();
+        g_frames = 0u; g_sim_sum_ms = 0.0; g_ren_sum_ms = 0.0;
+    }
+
     t0 = now_ms();
     dt = (t0 - g_prev_ms) * 0.001;
     g_prev_ms = t0;
@@ -177,19 +273,19 @@ Java_dev_monokernel_iso_MainActivity_nativeDraw(JNIEnv *env, jclass clazz) {
 
     if (t2 - g_win_start_ms >= 1000.0 && g_frames > 0u) {
         double elapsed_s = (t2 - g_win_start_ms) * 0.001;
+        const char *pn = path_name(g_last_rs.active_path);
         g_last_fps    = (float)((double)g_frames / elapsed_s);
         g_last_sim_ms = (float)(g_sim_sum_ms / (double)g_frames);
         g_last_ren_ms = (float)(g_ren_sum_ms / (double)g_frames);
         snprintf(g_hud, sizeof(g_hud),
-                 "%.1f FPS | %s | draws=%u inst=%u\nsim=%.3fms cpu_submit=%.3fms rebuilds=%u\n%dx%d | fb_fetch=%d pls=%d",
-                 g_last_fps, g_realtime_mode ? "ACTION" : "TACTICAL",
-                 g_last_rs.draw_calls, g_last_rs.instances_drawn,
-                 g_last_sim_ms, g_last_ren_ms, g_last_rs.terrain_rebuilds,
-                 g_vw, g_vh, g_caps.has_fb_fetch, g_caps.has_pls);
-        LOGI("PERF %.1f fps | mode=%s | draws=%u inst=%u markers=%u tris=%u rebuilds=%u sim=%.3fms submit=%.3fms",
-             g_last_fps, g_realtime_mode ? "action" : "tactical",
+                 "%.1f FPS | %s | %s | L=%u\ndraws=%u inst=%u sim=%.3fms sub=%.2fms\n%s",
+                 g_last_fps, pn, g_realtime_mode ? "ACTION" : "TACTICAL", g_last_rs.lights_used,
+                 g_last_rs.draw_calls, g_last_rs.instances_drawn, g_last_sim_ms, g_last_ren_ms,
+                 g_bench_summary[0] ? g_bench_summary : "tap BENCH for FWD vs PLS GPU test");
+        LOGI("PERF %.1f fps | path=%s | mode=%s | lights=%u draws=%u inst=%u markers=%u sim=%.3fms submit=%.3fms err=0x%x",
+             g_last_fps, pn, g_realtime_mode ? "action" : "tactical", g_last_rs.lights_used,
              g_last_rs.draw_calls, g_last_rs.instances_drawn, g_last_rs.marker_instances,
-             g_last_rs.terrain_tris, g_last_rs.terrain_rebuilds, g_last_sim_ms, g_last_ren_ms);
+             g_last_sim_ms, g_last_ren_ms, (unsigned)glGetError());
         g_win_start_ms = t2;
         g_frames = 0u;
         g_sim_sum_ms = 0.0;
@@ -246,7 +342,7 @@ JNIEXPORT void JNICALL
 Java_dev_monokernel_iso_MainActivity_nativeToggleMode(JNIEnv *env, jclass clazz) {
     (void)env; (void)clazz;
     if (!g_arena) return;
-    build_scene(!g_realtime_mode);
+    build_scene(!g_realtime_mode, g_stress_lights);
     LOGI("Switched mode -> %s", g_realtime_mode ? "ACTION" : "TACTICAL");
 }
 
@@ -255,6 +351,34 @@ Java_dev_monokernel_iso_MainActivity_nativeToggleAutoOrbit(JNIEnv *env, jclass c
     (void)env; (void)clazz;
     g_auto_orbit = !g_auto_orbit;
     LOGI("Auto-orbit -> %d", g_auto_orbit);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_monokernel_iso_MainActivity_nativeTogglePath(JNIEnv *env, jclass clazz) {
+    MK_RenderPath cur, next;
+    (void)env; (void)clazz;
+    if (!g_ren) return;
+    cur = mk_renderer_get_path(g_ren);
+    if (cur == MK_PATH_FORWARD) next = MK_PATH_PLS_DEFERRED;
+    else if (cur == MK_PATH_PLS_DEFERRED) next = MK_PATH_PLS_CLUSTERED;
+    else next = MK_PATH_FORWARD;
+    mk_renderer_set_path(g_ren, next);
+    LOGI("Switched path -> %s", path_name(mk_renderer_get_path(g_ren)));
+}
+
+JNIEXPORT void JNICALL
+Java_dev_monokernel_iso_MainActivity_nativeToggleLights(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    if (!g_arena) return;
+    g_stress_lights = !g_stress_lights;
+    populate_lights(g_stress_lights);
+    LOGI("Stress lights -> %d (static=%u)", g_stress_lights, g_world.static_light_count);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_monokernel_iso_MainActivity_nativeRunBench(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    g_bench_pending = 1;
 }
 
 JNIEXPORT jstring JNICALL

@@ -25,6 +25,7 @@ extern "C" {
 /* ---- Limits & alignment ---- */
 #define MK_CACHE_LINE   64u
 #define MK_MAX_EVENTS   4096u
+#define MK_MAX_LIGHTS   64u
 #define MK_MAX_NEIGHBOR 8u
 #define MK_PI_F         3.14159265358979323846f
 
@@ -79,6 +80,12 @@ typedef struct MK_Event {
     float    damage;
     uint32_t kind; /* 1=hit, 2=kill, 3=blocked_wall */
 } MK_Event;
+
+/* ---- Compact dynamic point light (32 bytes = two vec4s) ---- */
+typedef struct MK_Light {
+    float wx, wy, wz, radius;
+    float r, g, b, intensity;
+} MK_Light;
 
 /* ---- Cold entity data (never touched by hot movement/cull pass unless hit/UI) ---- */
 typedef struct MK_UnitCold {
@@ -227,6 +234,11 @@ typedef struct MK_World {
     uint32_t     instance_count;
     uint32_t     event_count;
 
+    /* Inline 2 KB dynamic point-light pool (static world lights + auto projectile/flash lights) */
+    MK_Light     lights[MK_MAX_LIGHTS];
+    uint32_t     static_light_count;
+    uint32_t     light_count;
+
     /* Optional AoS mirror for head-to-head benchmarking */
     MK_EntityAoS *aos_entities;
     uint32_t     *aos_cell_head;
@@ -236,6 +248,11 @@ typedef struct MK_World {
 size_t mk_required_bytes(const MK_Config *cfg, int include_aos_bench);
 int    mk_world_init(MK_World *w, const MK_Config *cfg, void *backing, size_t backing_bytes, int include_aos_bench);
 void   mk_world_reset(MK_World *w);
+
+/* ---- Dynamic point lights (zero malloc, L1-resident) ---- */
+void mk_clear_static_lights(MK_World *w);
+void mk_add_static_light(MK_World *w, float wx, float wy, float wz, float radius, float r, float g, float b, float intensity);
+void mk_push_dynamic_light(MK_World *w, float wx, float wy, float wz, float radius, float r, float g, float b, float intensity);
 
 /* ---- 3D Camera controls & frustum culling ---- */
 void mk_cam_init_default(MK_Camera3D *c, float tx, float ty, float tz, float aspect);

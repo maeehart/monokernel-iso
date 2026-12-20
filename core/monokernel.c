@@ -438,12 +438,34 @@ void mk_world_reset(MK_World *w) {
     w->instance_count = 0u;
     w->event_count    = 0u;
     memset(&w->stats, 0, sizeof(w->stats));
+    w->static_light_count = 0u;
+    w->light_count        = 0u;
     memset(w->visible_bits, 0, (size_t)w->bitset_words * sizeof(uint64_t));
     memset(w->explored_bits, 0, (size_t)w->bitset_words * sizeof(uint64_t));
     memset(w->flags, 0, (size_t)w->cfg.max_entities * sizeof(uint8_t));
     if (w->aos_entities) {
         memset(w->aos_entities, 0, (size_t)w->cfg.max_entities * sizeof(MK_EntityAoS));
     }
+}
+
+void mk_clear_static_lights(MK_World *w) {
+    w->static_light_count = 0u;
+    w->light_count        = 0u;
+}
+
+void mk_add_static_light(MK_World *w, float wx, float wy, float wz, float radius, float r, float g, float b, float intensity) {
+    if (w->static_light_count >= MK_MAX_LIGHTS) return;
+    MK_Light *l = &w->lights[w->static_light_count++];
+    l->wx = wx; l->wy = wy; l->wz = wz; l->radius = radius;
+    l->r  = r;  l->g  = g;  l->b  = b;  l->intensity = intensity;
+    w->light_count = w->static_light_count;
+}
+
+void mk_push_dynamic_light(MK_World *w, float wx, float wy, float wz, float radius, float r, float g, float b, float intensity) {
+    if (w->light_count >= MK_MAX_LIGHTS) return;
+    MK_Light *l = &w->lights[w->light_count++];
+    l->wx = wx; l->wy = wy; l->wz = wz; l->radius = radius;
+    l->r  = r;  l->g  = g;  l->b  = b;  l->intensity = intensity;
 }
 
 void mk_set_tile(MK_World *w, uint32_t tx, uint32_t ty, uint8_t tile_flags) {
@@ -717,6 +739,7 @@ void mk_step_fused_soa(MK_World *w, float dt) {
     memset(c_count, 0, (size_t)cells * sizeof(uint32_t));
     w->instance_count = 0u;
     w->event_count    = 0u;
+    w->light_count    = w->static_light_count;
 
     /* Pass 1 (Fused): Move + terrain snap + slide-collide + cover + LoS/FoW + cell histogram */
     for (uint32_t i = 0u; i < n; ++i) {
@@ -917,6 +940,9 @@ void mk_step_fused_soa(MK_World *w, float dt) {
             fl |= MK_ENT_VISIBLE;
             ++vis_ents;
             emit_instance_3d(w, i, x, y, z, yaw[i], ri, tm, fl, mesh_id[i]);
+            if (tm == MK_TEAM_PROJECTILE && w->light_count < MK_MAX_LIGHTS) {
+                mk_push_dynamic_light(w, x, y, z + 0.9f, 5.5f, 1.0f, 0.80f, 0.34f, 4.2f);
+            }
         }
         flags[i] = fl;
     }

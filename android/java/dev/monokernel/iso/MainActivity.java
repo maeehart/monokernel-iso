@@ -36,6 +36,9 @@ public class MainActivity extends Activity {
     private static native void nativeTap(float nx, float ny);
     private static native void nativeToggleMode();
     private static native void nativeToggleAutoOrbit();
+    private static native void nativeTogglePath();
+    private static native void nativeToggleLights();
+    private static native void nativeRunBench();
     private static native String nativeGetHudText();
 
     private GLSurfaceView glView;
@@ -66,6 +69,8 @@ public class MainActivity extends Activity {
             getWindow().setAttributes(lp);
         }
 
+        final boolean autoBench = getIntent() != null && getIntent().getBooleanExtra("bench", false);
+
         FrameLayout root = new FrameLayout(this);
 
         glView = new GLSurfaceView(this);
@@ -75,6 +80,7 @@ public class MainActivity extends Activity {
         glView.setRenderer(new GLSurfaceView.Renderer() {
             @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
                 nativeInit();
+                if (autoBench) nativeRunBench();
             }
             @Override public void onSurfaceChanged(GL10 gl, int width, int height) {
                 viewW = Math.max(1, width);
@@ -93,7 +99,7 @@ public class MainActivity extends Activity {
         hudText = new TextView(this);
         hudText.setTextColor(Color.rgb(225, 238, 250));
         hudText.setBackgroundColor(Color.argb(150, 12, 18, 28));
-        hudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        hudText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         hudText.setTypeface(Typeface.MONOSPACE);
         hudText.setPadding(18, 10, 18, 10);
         hudText.setText("Initializing GLES3...");
@@ -103,18 +109,26 @@ public class MainActivity extends Activity {
         hudLp.setMargins(20, 16, 0, 0);
         root.addView(hudText, hudLp);
 
-        // Compact mode / auto-orbit buttons (top-right)
+        // Compact control chips (top-right)
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
+        Button pathBtn = makeChip("PATH");
+        pathBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeTogglePath));
+        Button lgtBtn = makeChip("LGT");
+        lgtBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeToggleLights));
+        Button benchBtn = makeChip("BENCH");
+        benchBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeRunBench));
         Button modeBtn = makeChip("MODE");
         modeBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeToggleMode));
         Button orbitBtn = makeChip("ORBIT");
         orbitBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeToggleAutoOrbit));
-        bar.addView(modeBtn);
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        btnLp.setMargins(12, 0, 0, 0);
-        bar.addView(orbitBtn, btnLp);
+        Button[] btns = new Button[] { pathBtn, lgtBtn, benchBtn, modeBtn, orbitBtn };
+        for (int i = 0; i < btns.length; ++i) {
+            LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i > 0) btnLp.setMargins(10, 0, 0, 0);
+            bar.addView(btns[i], btnLp);
+        }
         FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.END);

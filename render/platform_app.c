@@ -105,6 +105,13 @@ static void build_compound_3d(MK_World *w, int realtime_skirmish) {
         w->cfg.mode = MK_MODE_TACTICAL;
     }
 
+    /* Atmospheric dusk tactical lights (+ automatic glowing tracer lights in mk_step_fused_soa) */
+    mk_add_static_light(w, 14.5f, 12.6f, 1.8f,  9.0f, 1.00f, 0.62f, 0.24f, 4.2f); /* Warm crate lantern */
+    mk_add_static_light(w, 25.5f, 13.5f, 3.2f, 10.5f, 0.22f, 0.85f, 1.00f, 4.8f); /* Cyan sniper deck beacon */
+    mk_add_static_light(w, 18.5f, 19.2f, 2.8f,  9.5f, 1.00f, 0.45f, 0.18f, 3.8f); /* Amber bunker doorway lamp */
+    mk_add_static_light(w, 11.4f, 14.0f, 2.2f,  7.5f, 0.95f, 0.22f, 0.22f, 3.2f); /* Red perimeter warning light */
+    mk_add_static_light(w, 21.8f, 15.2f, 1.6f,  7.0f, 0.45f, 0.95f, 0.55f, 2.6f); /* Subtle green terminal glow */
+
     mk_cam_init_default(&w->cam, 18.0f, 15.0f, 0.35f, (float)WIN_W / (float)WIN_H);
     w->stats.dirty_tiles = w->map_tiles;
 }

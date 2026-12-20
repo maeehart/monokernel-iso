@@ -86,13 +86,24 @@ make run
 | 16,384 | 44.179 ms (2696.5 ns/ent) | 6.603 ms (403.0 ns/ent) | **6.69×** |
 | 32,768 | 270.338 ms (8250.1 ns/ent) | 25.042 ms (764.2 ns/ent) | **10.80×** |
 
-**ARM Mali-G57 MC2 live GPU (`OpenGL ES 3.2 v1.r38p1`, `fb_fetch=1 pls=1 aniso=1`, `2276×1080`):**
-- **Tactical mode:** Locked 60 Hz idle vsync (`59.5 fps`, `sim=0.033 ms`, `5` draw calls, `1` terrain rebuild, `554 KB` arena).
-- **Real-time Action mode (~64–99 visible instanced 3D units + cover markers):** **`89.3–90.6 fps`** (hits the 90 Hz display cap), `sim=0.169–0.367 ms`, `cpu_submit=2.47–4.11 ms`, **`4–5` draw calls**.
-- **Cold launch:** `471 ms`. **Signed debug APK:** **`93 KB`** (`libmonokernel_iso.so`: **`76 KB`**).
+**ARM Mali-G57 MC2 live GPU (`OpenGL ES 3.2 v1.r38p1`, `fb_fetch=1 pls=1 aniso=1`, `2276×1080`, `err=0x0`):**
+- **Tactical mode (`PLS+GRID`, 6 lights):** Locked 60 Hz idle vsync (`59.5 fps`, `sim=0.035 ms`, `7` draws, `1` terrain rebuild, `554 KB` arena).
+- **Real-time Action mode (~64–99 visible 3D units):** **`88.4–90.6 fps`** (hits 90 Hz display cap), `sim=0.065–0.367 ms`, `cpu_submit=2.09–4.11 ms`, **`4–5` draw calls** (forward) / **`7`** (PLS deferred).
+- **3-way `glFinish()` GPU benchmark — 48 overlapping dynamic point lights + 152 units @ `2276×1080` (`pitch=0.42`):**
 
-![Live 3D tactical mode on ARM Mali-G57 MC2 phone](docs/phone_tactical.png)
-![Live 3D action skirmish on ARM Mali-G57 MC2 phone](docs/phone_action.png)
+| Render Path | GPU Frame Time | Speedup vs Forward | Notes |
+|---|---:|---:|---|
+| `FWD-48L` (brute-force forward) | 50.3 ms (~19.9 fps) | 1.00× | Evaluates all 48 lights per fragment |
+| `PLS-48L` (on-chip PLS deferred, 12 B/px) | 47.6 ms (~21.0 fps) | 1.06× | Mali FPK already cuts most overdraw; ALU dominates |
+| **`PLS+GRID-8` (PLS + 12.8 KB top-8 tile grid + FP16)** | **18.5 ms (~54 fps)** | **2.71×** | **Zero G-buffer DRAM bytes**, `mediump` ALU |
+
+- **Cold launch:** `427 ms`. **Signed debug APK:** **`113 KB`** (`libmonokernel_iso.so`: **`95 KB`**).
+
+![Live 3D on-chip PLS+GRID deferred multi-light scene on ARM Mali-G57 MC2](docs/phone_pls_grid.png)
+
+| Tactical Mode (Forward Baseline) | Action Skirmish (90 Hz cap) |
+|---|---|
+| ![Live 3D tactical mode on ARM Mali-G57 MC2 phone](docs/phone_tactical.png) | ![Live 3D action skirmish on ARM Mali-G57 MC2 phone](docs/phone_action.png) |
 
 ### Desktop PC — AMD Ryzen 7 7800X3D + Raphael iGPU (Linux, Mesa 26.2)
 *`gcc -O3 -ffast-math -march=native`:*
@@ -103,17 +114,17 @@ make run
 | 16,384 | 4.645 ms (283.5 ns/ent) | 2.461 ms (150.2 ns/ent) | **1.89×** |
 | 32,768 | 19.859 ms (606.1 ns/ent) | 7.076 ms (215.9 ns/ent) | **2.81×** |
 
-**AMD Raphael iGPU (2-CU integrated GPU, headless GLES 3.2):** `2.30 ms` first frame (incl. terrain build), **`1.22 ms`** steady rotated frame (**~820 fps**), `5` draw calls, `err=0x0`.
+**AMD Raphael iGPU (2-CU integrated GPU, headless GLES 3.2 multi-light forward fallback):** `9.39 ms` first frame (incl. terrain build), **`0.91 ms`** steady rotated frame (**~1,100 fps**), `5` draw calls, `err=0x0`.
 
 ### Build Android APK (Zero Gradle)
 
 Requires Android SDK build-tools 34, platform 34, NDK r28 (`28.2.13676358`), JDK 11+, and `python3`:
 
 ```bash
-make apk    # outputs build/android/monokernel-iso-debug.apk (~93 KB)
+make apk    # outputs build/android/monokernel-iso-debug.apk (~113 KB)
 ```
 
-*(Touch controls: 1-finger drag orbits/tilts 3D camera, 2-finger pinch/drag zooms & pans, tap picks 3D ground to move & fire a tracer, `MODE`/`ORBIT` toggle Action skirmish and auto-rotation.)*
+*(Touch controls: 1-finger drag orbits/tilts 3D camera, 2-finger pinch/drag zooms & pans, tap picks 3D ground to move & fire a tracer. Chips: `PATH` cycles `FWD` / `PLS` / `PLS+GRID`, `LGT` toggles 6 ↔ 48 dynamic lights, `BENCH` runs the live 3-way `glFinish()` GPU benchmark, `MODE` toggles Tactical ↔ Action, `ORBIT` toggles auto-rotation.)*
 
 ---
 

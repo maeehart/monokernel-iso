@@ -14,7 +14,7 @@ typedef struct MeshVert {
 } MeshVert;
 
 typedef struct MeshSlice {
-    uint32_t index_offset; /* offset in uint32_t indices */
+    uint32_t index_offset;
     uint32_t index_count;
 } MeshSlice;
 
@@ -25,28 +25,61 @@ typedef struct DynVec {
     uint32_t  icount, icap;
 } DynVec;
 
+typedef struct ProgUniforms {
+    GLint uViewProj;
+    GLint uMapSize;
+    GLint uEye;
+    GLint uSunDir;
+    GLint uFoWTex;
+    GLint uTime;
+    GLint uLightCount;
+    GLint uLightPosRad;
+    GLint uLightColInt;
+} ProgUniforms;
+
 struct MK_Renderer {
     uint32_t max_instances;
     uint32_t map_w, map_h;
 
-    GLuint terrain_prog;
-    GLuint inst_prog;
+    int           pls_ready;
+    MK_RenderPath active_path;
 
-    /* Terrain uniforms */
-    GLint t_uViewProj;
-    GLint t_uMapSize;
-    GLint t_uEye;
-    GLint t_uSunDir;
-    GLint t_uFoWTex;
-    GLint t_uTime;
+    /* Forward multi-light programs */
+    GLuint       fwd_terrain_prog;
+    GLuint       fwd_inst_prog;
+    ProgUniforms ft_u;
+    ProgUniforms fi_u;
 
-    /* Instanced uniforms */
-    GLint i_uViewProj;
-    GLint i_uEye;
-    GLint i_uSunDir;
-    GLint i_uTime;
+    /* On-chip tile-SRAM PLS deferred programs (zero G-buffer DRAM bytes!) */
+    GLuint       pls_clear_prog;
+    GLuint       pls_terrain_prog;
+    GLuint       pls_inst_prog;
+    GLuint       pls_resolve_prog;
+    ProgUniforms pt_u;
+    ProgUniforms pi_u;
+    GLint        pr_uInvVP;
+    GLint        pr_uInvRes;
+    GLint        pr_uEye;
+    GLint        pr_uSunDir;
+    GLint        pr_uTime;
+    GLint        pr_uLightCount;
+    GLint        pr_uLightPosRad;
+    GLint        pr_uLightColInt;
 
-    /* Static mega mesh VAO/VBO/IBO */
+    /* Clustered PLS Resolve (top-8 world-space light grid + FP16 ALU) */
+    GLuint       pls_cluster_prog;
+    GLint        pc_uInvVP;
+    GLint        pc_uInvRes;
+    GLint        pc_uEye;
+    GLint        pc_uSunDir;
+    GLint        pc_uTime;
+    GLint        pc_uMapSize;
+    GLint        pc_uLightGridTex;
+    GLint        pc_uLightPosRad;
+    GLint        pc_uLightColInt;
+
+    /* Static mega mesh VAO/VBO/IBO + empty VAO for fullscreen triangles */
+    GLuint    empty_vao;
     GLuint    mega_vao;
     GLuint    mega_vbo;
     GLuint    mega_ibo;
@@ -60,9 +93,12 @@ struct MK_Renderer {
     uint32_t terrain_index_count;
     uint32_t terrain_rebuilds;
 
-    /* Fog-of-war R8 texture (16 KB for 128x128) */
+    /* Fog-of-war R8 texture (16 KB) & top-8 light grid RGBA8 texture (map_w x map_h*2) */
     GLuint   fow_tex;
     uint8_t *fow_pixels;
+    GLuint   light_grid_tex;
+    uint8_t *light_grid_px;
+    float   *light_grid_sc;
 
     /* Pre-allocated CPU staging arrays (zero mallocs per frame!) */
     MK_Instance *sorted_inst;
@@ -70,6 +106,8 @@ struct MK_Renderer {
     uint32_t     mesh_counts[MK_MESH_COUNT];
     uint32_t     mesh_offsets[MK_MESH_COUNT];
     uint32_t     mesh_cursors[MK_MESH_COUNT];
+    float        light_pos_rad[MK_MAX_LIGHTS * 4u];
+    float        light_col_int[MK_MAX_LIGHTS * 4u];
 };
 
 /* ---- Tiny builder helpers (only used at init or dirty terrain rebuild) ---- */
@@ -138,17 +176,11 @@ static void add_box(
     float sr = r * 0.90f, sg = g * 0.90f, sb = b * 0.90f;
     float dr = r * bot_darken, dg = g * bot_darken, db = b * bot_darken;
 
-    /* +Z top */
     add_quad(dv, p001, p101, p111, p011,  0.0f,  0.0f,  1.0f, tr, tg, tb);
-    /* -Z bottom */
     add_quad(dv, p010, p110, p100, p000,  0.0f,  0.0f, -1.0f, dr, dg, db);
-    /* +Y north */
     add_quad(dv, p110, p010, p011, p111,  0.0f,  1.0f,  0.0f, sr, sg, sb);
-    /* -Y south */
     add_quad(dv, p000, p100, p101, p001,  0.0f, -1.0f,  0.0f, r, g, b);
-    /* +X east */
     add_quad(dv, p100, p110, p111, p101,  1.0f,  0.0f,  0.0f, r * 0.95f, g * 0.95f, b * 0.95f);
-    /* -X west */
     add_quad(dv, p010, p000, p001, p011, -1.0f,  0.0f,  0.0f, dr, dg, db);
 }
 
@@ -199,7 +231,6 @@ static void add_octahedron(DynVec *dv, float cz, float rad, float h, float r, fl
     }
 }
 
-/* ---- Build unified mega VBO/IBO with all procedural 3D meshes ---- */
 static void build_mega_meshes(MK_Renderer *r) {
     DynVec dv;
     memset(&dv, 0, sizeof(dv));
@@ -209,21 +240,21 @@ static void build_mega_meshes(MK_Renderer *r) {
     add_box(&dv, 0.0f, 0.0f, 0.0f, 0.8f, 0.8f, 0.8f, 0.85f, 0.85f, 0.85f, 1.15f, 0.65f);
     r->slices[MK_MESH_BOX].index_count = dv.icount - r->slices[MK_MESH_BOX].index_offset;
 
-    /* 1: Tactical Ranger (facing +X) with contact shadow base + armor + visor + rifle */
+    /* 1: Tactical Ranger (facing +X) */
     r->slices[MK_MESH_RANGER].index_offset = dv.icount;
-    add_disc(&dv, 0.0f, 0.0f, 0.02f, 0.48f, 10, 0.06f, 0.07f, 0.09f);                  /* contact shadow */
-    add_box(&dv,  0.0f, -0.14f, 0.02f, 0.20f, 0.16f, 0.58f, 0.24f, 0.30f, 0.36f, 1.05f, 0.6f); /* right leg */
-    add_box(&dv,  0.0f,  0.14f, 0.02f, 0.20f, 0.16f, 0.58f, 0.24f, 0.30f, 0.36f, 1.05f, 0.6f); /* left leg */
-    add_box(&dv,  0.0f,  0.00f, 0.60f, 0.34f, 0.48f, 0.58f, 0.90f, 0.94f, 0.98f, 1.10f, 0.72f);/* armored torso (tinted) */
-    add_box(&dv, -0.22f, 0.00f, 0.72f, 0.16f, 0.34f, 0.40f, 0.28f, 0.34f, 0.40f, 1.05f, 0.65f);/* backpack */
-    add_box(&dv,  0.00f,-0.30f, 0.96f, 0.24f, 0.16f, 0.20f, 0.78f, 0.86f, 0.94f, 1.12f, 0.70f);/* R pauldron */
-    add_box(&dv,  0.00f, 0.30f, 0.96f, 0.24f, 0.16f, 0.20f, 0.78f, 0.86f, 0.94f, 1.12f, 0.70f);/* L pauldron */
-    add_box(&dv,  0.02f, 0.00f, 1.18f, 0.30f, 0.28f, 0.30f, 0.88f, 0.92f, 0.96f, 1.12f, 0.75f);/* helmet */
-    add_box(&dv,  0.17f, 0.00f, 1.28f, 0.07f, 0.22f, 0.10f, 0.95f, 1.00f, 1.00f, 1.05f, 0.95f);/* visor */
-    add_box(&dv,  0.42f,-0.22f, 0.86f, 0.70f, 0.08f, 0.11f, 0.18f, 0.20f, 0.22f, 1.10f, 0.60f);/* rifle */
+    add_disc(&dv, 0.0f, 0.0f, 0.02f, 0.48f, 10, 0.06f, 0.07f, 0.09f);
+    add_box(&dv,  0.0f, -0.14f, 0.02f, 0.20f, 0.16f, 0.58f, 0.24f, 0.30f, 0.36f, 1.05f, 0.6f);
+    add_box(&dv,  0.0f,  0.14f, 0.02f, 0.20f, 0.16f, 0.58f, 0.24f, 0.30f, 0.36f, 1.05f, 0.6f);
+    add_box(&dv,  0.0f,  0.00f, 0.60f, 0.34f, 0.48f, 0.58f, 0.90f, 0.94f, 0.98f, 1.10f, 0.72f);
+    add_box(&dv, -0.22f, 0.00f, 0.72f, 0.16f, 0.34f, 0.40f, 0.28f, 0.34f, 0.40f, 1.05f, 0.65f);
+    add_box(&dv,  0.00f,-0.30f, 0.96f, 0.24f, 0.16f, 0.20f, 0.78f, 0.86f, 0.94f, 1.12f, 0.70f);
+    add_box(&dv,  0.00f, 0.30f, 0.96f, 0.24f, 0.16f, 0.20f, 0.78f, 0.86f, 0.94f, 1.12f, 0.70f);
+    add_box(&dv,  0.02f, 0.00f, 1.18f, 0.30f, 0.28f, 0.30f, 0.88f, 0.92f, 0.96f, 1.12f, 0.75f);
+    add_box(&dv,  0.17f, 0.00f, 1.28f, 0.07f, 0.22f, 0.10f, 0.95f, 1.00f, 1.00f, 1.05f, 0.95f);
+    add_box(&dv,  0.42f,-0.22f, 0.86f, 0.70f, 0.08f, 0.11f, 0.18f, 0.20f, 0.22f, 1.10f, 0.60f);
     r->slices[MK_MESH_RANGER].index_count = dv.icount - r->slices[MK_MESH_RANGER].index_offset;
 
-    /* 2: Raider Enemy (facing +X) with broader heavy silhouette + red visor + rifle */
+    /* 2: Raider Enemy (facing +X) */
     r->slices[MK_MESH_ENEMY].index_offset = dv.icount;
     add_disc(&dv, 0.0f, 0.0f, 0.02f, 0.50f, 10, 0.06f, 0.06f, 0.07f);
     add_box(&dv,  0.0f, -0.16f, 0.02f, 0.22f, 0.18f, 0.56f, 0.20f, 0.18f, 0.20f, 1.05f, 0.6f);
@@ -236,16 +267,17 @@ static void build_mega_meshes(MK_Renderer *r) {
     add_box(&dv,  0.44f,-0.25f, 0.84f, 0.76f, 0.10f, 0.13f, 0.14f, 0.14f, 0.16f, 1.10f, 0.55f);
     r->slices[MK_MESH_ENEMY].index_count = dv.icount - r->slices[MK_MESH_ENEMY].index_offset;
 
-    /* 3: Tracer projectile stretched along +X */
+    /* 3: Tracer projectile */
     r->slices[MK_MESH_PROJECTILE].index_offset = dv.icount;
     add_box(&dv, 0.0f, 0.0f, 0.85f, 1.9f, 0.28f, 0.28f, 1.0f, 0.96f, 0.82f, 1.05f, 0.95f);
     r->slices[MK_MESH_PROJECTILE].index_count = dv.icount - r->slices[MK_MESH_PROJECTILE].index_offset;
 
-    /* 4: Floating cover shield diamond marker */
+    /* 4: Cover shield marker */
     r->slices[MK_MESH_MARKER].index_offset = dv.icount;
     add_octahedron(&dv, 1.88f, 0.20f, 0.22f, 1.0f, 1.0f, 1.0f);
     r->slices[MK_MESH_MARKER].index_count = dv.icount - r->slices[MK_MESH_MARKER].index_offset;
 
+    glGenVertexArrays(1, &r->empty_vao);
     glGenVertexArrays(1, &r->mega_vao);
     glGenBuffers(1, &r->mega_vbo);
     glGenBuffers(1, &r->mega_ibo);
@@ -258,7 +290,6 @@ static void build_mega_meshes(MK_Renderer *r) {
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, r->mega_ibo);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(dv.icount * sizeof(uint32_t)), dv.inds, GL_STATIC_DRAW);
 
-    /* Per-vertex attributes (0: pos, 1: normal, 2: color) */
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(MeshVert), (const void *)offsetof(MeshVert, px));
     glEnableVertexAttribArray(1);
@@ -266,20 +297,15 @@ static void build_mega_meshes(MK_Renderer *r) {
     glEnableVertexAttribArray(2);
     glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(MeshVert), (const void *)offsetof(MeshVert, r));
 
-    /* Per-instance 32-byte MK_Instance attributes (zero mat4 upload!) */
     glBindBuffer(GL_ARRAY_BUFFER, r->inst_vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)r->max_instances * sizeof(MK_Instance)), NULL, GL_DYNAMIC_DRAW);
 
     glEnableVertexAttribArray(3);
     glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(MK_Instance), (const void *)offsetof(MK_Instance, wx));
     glVertexAttribDivisor(3, 1);
-
-    /* Normalized u16 yaw -> [0..1] * 2*pi in vertex shader */
     glEnableVertexAttribArray(4);
     glVertexAttribPointer(4, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance), (const void *)offsetof(MK_Instance, yaw_u16));
     glVertexAttribDivisor(4, 1);
-
-    /* Normalized u8 RGBA tint -> vec4 in vertex shader */
     glEnableVertexAttribArray(5);
     glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance), (const void *)offsetof(MK_Instance, rgba_tint));
     glVertexAttribDivisor(5, 1);
@@ -288,7 +314,6 @@ static void build_mega_meshes(MK_Renderer *r) {
     dv_free(&dv);
 }
 
-/* ---- Build/rebuild static 3D terrain mesh when dirty_tiles > 0 ---- */
 static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
     DynVec dv;
     uint32_t mw = w->cfg.map_w;
@@ -308,20 +333,16 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
             if (tile & MK_TILE_DIFFICULT) {
                 gr = 0.44f + checker; gg = 0.34f + checker * 0.8f; gb = 0.24f + checker * 0.5f;
             } else if (h > 0.25f) {
-                /* Elevated sniper deck / steel-concrete platform */
                 gr = 0.34f + checker; gg = 0.37f + checker; gb = 0.40f + checker;
             } else {
                 gr = 0.30f + checker; gg = 0.31f + checker; gb = 0.28f + checker;
             }
 
-            /* Top ground quad */
             {
                 float p0[3] = { x0, y0, h }, p1[3] = { x1, y0, h };
                 float p2[3] = { x1, y1, h }, p3[3] = { x0, y1, h };
                 add_quad(&dv, p0, p1, p2, p3, 0.0f, 0.0f, 1.0f, gr, gg, gb);
             }
-
-            /* Side skirts where elevated tile drops down to neighbor */
             {
                 float hn = mk_get_tile_height(w, (int32_t)tx, (int32_t)ty + 1);
                 float hs = mk_get_tile_height(w, (int32_t)tx, (int32_t)ty - 1);
@@ -344,15 +365,11 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
                     add_quad(&dv, a, b, c, d,-1.0f,  0.0f, 0.0f, 0.19f, 0.20f, 0.23f);
                 }
             }
-
-            /* 3D High-Cover Concrete Bunker Wall (height 2.4m) with parapet lip */
             if (tile & MK_TILE_HIGH_COVER) {
                 add_box(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.96f, 0.96f, 2.22f, 0.56f, 0.55f, 0.53f, 1.12f, 0.62f);
                 add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 2.22f, 1.00f, 1.00f, 0.18f, 0.66f, 0.64f, 0.60f, 1.08f, 0.72f);
-                /* Dark baseboard trim grounds walls nicely from every angle */
                 add_box(&dv, x0 + 0.5f, y0 + 0.5f, h, 1.00f, 1.00f, 0.16f, 0.22f, 0.22f, 0.23f, 1.0f, 0.8f);
             } else if (tile & MK_TILE_LOW_COVER) {
-                /* 3D Low-Cover Tactical Crate / Sandbag Barricade (height 0.95m) */
                 add_box(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.88f, 0.64f, 0.82f, 0.68f, 0.48f, 0.26f, 1.15f, 0.64f);
                 add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.82f, 0.92f, 0.68f, 0.13f, 0.78f, 0.58f, 0.34f, 1.06f, 0.72f);
                 add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.25f, 0.90f, 0.12f, 0.30f, 0.34f, 0.28f, 0.22f, 1.0f, 0.8f);
@@ -385,7 +402,9 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
     mk_clear_dirty_atlas_bits(w);
 }
 
-/* ---- GLSL ES 3.00 Single-Pass Shaders (TBDR zero-DRAM friendly!) ---- */
+/* =========================================================================
+ * SHARED VERTEX SHADERS + FORWARD MULTI-LIGHT FRAGMENT SHADERS
+ * ========================================================================= */
 static const char *TERRAIN_VS =
     "#version 300 es\n"
     "layout(location=0) in vec3 aPos;\n"
@@ -400,54 +419,6 @@ static const char *TERRAIN_VS =
     "    vNormal = aNormal;\n"
     "    vColor = aColor;\n"
     "    gl_Position = uViewProj * vec4(aPos, 1.0);\n"
-    "}\n";
-
-static const char *TERRAIN_FS =
-    "#version 300 es\n"
-    "precision highp float;\n"
-    "in vec3 vWorldPos;\n"
-    "in vec3 vNormal;\n"
-    "in vec3 vColor;\n"
-    "uniform vec2 uMapSize;\n"
-    "uniform vec3 uEye;\n"
-    "uniform vec3 uSunDir;\n"
-    "uniform sampler2D uFoWTex;\n"
-    "out vec4 outColor;\n"
-    "void main() {\n"
-    "    vec3 N = normalize(vNormal);\n"
-    "    vec3 L = normalize(uSunDir);\n"
-    "    vec3 V = normalize(uEye - vWorldPos);\n"
-    "    float ndl = max(dot(N, L), 0.0);\n"
-    "    vec3 H = normalize(L + V);\n"
-    "    float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.09 * step(0.1, ndl);\n"
-    "    /* Convert sRGB vertex color to linear before lighting */\n"
-    "    vec3 base = pow(vColor, vec3(2.2));\n"
-    "    if (N.z > 0.7) {\n"
-    "        vec2 gf = abs(fract(vWorldPos.xy) - 0.5);\n"
-    "        float line = smoothstep(0.468, 0.494, max(gf.x, gf.y));\n"
-    "        base = mix(base, base * 0.62, line * 0.75);\n"
-    "    }\n"
-    "    /* Vertical AO near floor/wall junctions */\n"
-    "    float ao = (N.z > 0.7) ? 1.0 : mix(0.42, 1.0, clamp(vWorldPos.z / 0.9, 0.0, 1.0));\n"
-    "    /* Soft Fog-of-War lookup from 16KB R8 bit-decoded texture */\n"
-    "    vec2 uv = clamp(vWorldPos.xy / uMapSize, 0.0, 1.0);\n"
-    "    float rawFoW = texture(uFoWTex, uv).r;\n"
-    "    float fowLit = smoothstep(0.18, 0.85, rawFoW);\n"
-    "    /* Hemisphere sky/ground ambient + directional warm sun */\n"
-    "    vec3 hemi = mix(vec3(0.08, 0.07, 0.06), vec3(0.18, 0.24, 0.34), N.z * 0.5 + 0.5);\n"
-    "    vec3 sunCol = vec3(1.55, 1.32, 1.02) * ndl;\n"
-    "    vec3 lit = base * (hemi + sunCol) * ao + vec3(spec);\n"
-    "    /* Cool night-blue shroud outside active sight line */\n"
-    "    vec3 shroud = mix(vec3(0.012, 0.016, 0.026), lit * vec3(0.28, 0.36, 0.50), smoothstep(0.05, 0.5, rawFoW));\n"
-    "    lit = mix(shroud, lit, clamp(fowLit * 1.15, 0.0, 1.0));\n"
-    "    /* Gentle aerial haze */\n"
-    "    float dist = length(uEye - vWorldPos);\n"
-    "    float fog = clamp((dist - 24.0) / 52.0, 0.0, 0.45);\n"
-    "    lit = mix(lit, vec3(0.018, 0.024, 0.038), fog);\n"
-    "    /* Branchless ACES filmic tonemap + linear->sRGB */\n"
-    "    lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);\n"
-    "    lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2));\n"
-    "    outColor = vec4(lit, 1.0);\n"
     "}\n";
 
 static const char *INST_VS =
@@ -475,7 +446,66 @@ static const char *INST_VS =
     "    gl_Position = uViewProj * vec4(wp, 1.0);\n"
     "}\n";
 
-static const char *INST_FS =
+static const char *FWD_TERRAIN_FS =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "in vec3 vWorldPos;\n"
+    "in vec3 vNormal;\n"
+    "in vec3 vColor;\n"
+    "uniform vec2 uMapSize;\n"
+    "uniform vec3 uEye;\n"
+    "uniform vec3 uSunDir;\n"
+    "uniform sampler2D uFoWTex;\n"
+    "uniform int uLightCount;\n"
+    "uniform vec4 uLightPosRad[64];\n"
+    "uniform vec4 uLightColInt[64];\n"
+    "out vec4 outColor;\n"
+    "void main() {\n"
+    "    vec3 N = normalize(vNormal);\n"
+    "    vec3 L = normalize(uSunDir);\n"
+    "    vec3 V = normalize(uEye - vWorldPos);\n"
+    "    vec3 base = pow(vColor, vec3(2.2));\n"
+    "    if (N.z > 0.7) {\n"
+    "        vec2 gf = abs(fract(vWorldPos.xy) - 0.5);\n"
+    "        float line = smoothstep(0.468, 0.494, max(gf.x, gf.y));\n"
+    "        base = mix(base, base * 0.62, line * 0.75);\n"
+    "    }\n"
+    "    float ao = (N.z > 0.7) ? 1.0 : mix(0.42, 1.0, clamp(vWorldPos.z / 0.9, 0.0, 1.0));\n"
+    "    vec2 uv = clamp(vWorldPos.xy / uMapSize, 0.0, 1.0);\n"
+    "    float rawFoW = texture(uFoWTex, uv).r;\n"
+    "    float fowLit = smoothstep(0.18, 0.85, rawFoW);\n"
+    "    float ndl = max(dot(N, L), 0.0);\n"
+    "    vec3 hemi = mix(vec3(0.05, 0.05, 0.06), vec3(0.12, 0.16, 0.25), N.z * 0.5 + 0.5);\n"
+    "    vec3 sunCol = vec3(0.88, 0.76, 0.64) * ndl;\n"
+    "    vec3 pointSum = vec3(0.0);\n"
+    "    for (int i = 0; i < 64; ++i) {\n"
+    "        if (i >= uLightCount) break;\n"
+    "        vec4 lp = uLightPosRad[i];\n"
+    "        vec4 lc = uLightColInt[i];\n"
+    "        vec3 toL = lp.xyz - vWorldPos;\n"
+    "        float d2 = dot(toL, toL);\n"
+    "        float r2 = lp.w * lp.w;\n"
+    "        if (d2 < r2) {\n"
+    "            float att = clamp(1.0 - d2 / r2, 0.0, 1.0);\n"
+    "            att = (att * att) / (1.0 + d2 * 0.22);\n"
+    "            float ndlp = max(dot(N, toL * inversesqrt(max(d2, 1e-4))), 0.0);\n"
+    "            pointSum += lc.rgb * (lc.w * att * ndlp);\n"
+    "        }\n"
+    "    }\n"
+    "    vec3 H = normalize(L + V);\n"
+    "    float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.06 * step(0.1, ndl);\n"
+    "    vec3 lit = base * (hemi + sunCol + pointSum) * ao + vec3(spec);\n"
+    "    vec3 shroud = mix(vec3(0.010, 0.014, 0.024), lit * vec3(0.24, 0.32, 0.46), smoothstep(0.05, 0.5, rawFoW));\n"
+    "    lit = mix(shroud, lit, clamp(fowLit * 1.15, 0.0, 1.0));\n"
+    "    float dist = length(uEye - vWorldPos);\n"
+    "    float fog = clamp((dist - 24.0) / 52.0, 0.0, 0.46);\n"
+    "    lit = mix(lit, vec3(0.014, 0.020, 0.032), fog);\n"
+    "    lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);\n"
+    "    lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2));\n"
+    "    outColor = vec4(lit, 1.0);\n"
+    "}\n";
+
+static const char *FWD_INST_FS =
     "#version 300 es\n"
     "precision highp float;\n"
     "in vec3 vWorldPos;\n"
@@ -484,26 +514,289 @@ static const char *INST_FS =
     "uniform vec3 uEye;\n"
     "uniform vec3 uSunDir;\n"
     "uniform float uTime;\n"
+    "uniform int uLightCount;\n"
+    "uniform vec4 uLightPosRad[64];\n"
+    "uniform vec4 uLightColInt[64];\n"
     "out vec4 outColor;\n"
     "void main() {\n"
     "    vec3 N = normalize(vNormal);\n"
     "    vec3 L = normalize(uSunDir);\n"
     "    vec3 V = normalize(uEye - vWorldPos);\n"
-    "    float ndl = max(dot(N, L), 0.0);\n"
-    "    /* Neutralize contact shadow tint by linearizing dark bases deeply */\n"
     "    vec3 base = pow(vColor, vec3(2.2));\n"
-    "    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.8) * 0.42;\n"
-    "    vec3 hemi = mix(vec3(0.10, 0.09, 0.08), vec3(0.24, 0.30, 0.42), N.z * 0.5 + 0.5);\n"
-    "    vec3 lit = base * (hemi + vec3(1.60, 1.38, 1.08) * ndl) + base * rim;\n"
-    "    /* Gentle emissive boost for glowing visors, tracers & cover markers */\n"
+    "    float ndl = max(dot(N, L), 0.0);\n"
+    "    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.8) * 0.40;\n"
+    "    vec3 hemi = mix(vec3(0.07, 0.07, 0.08), vec3(0.16, 0.22, 0.32), N.z * 0.5 + 0.5);\n"
+    "    vec3 pointSum = vec3(0.0);\n"
+    "    for (int i = 0; i < 64; ++i) {\n"
+    "        if (i >= uLightCount) break;\n"
+    "        vec4 lp = uLightPosRad[i];\n"
+    "        vec4 lc = uLightColInt[i];\n"
+    "        vec3 toL = lp.xyz - vWorldPos;\n"
+    "        float d2 = dot(toL, toL);\n"
+    "        float r2 = lp.w * lp.w;\n"
+    "        if (d2 < r2) {\n"
+    "            float att = clamp(1.0 - d2 / r2, 0.0, 1.0);\n"
+    "            att = (att * att) / (1.0 + d2 * 0.22);\n"
+    "            float ndlp = max(dot(N, toL * inversesqrt(max(d2, 1e-4))), 0.0);\n"
+    "            pointSum += lc.rgb * (lc.w * att * ndlp);\n"
+    "        }\n"
+    "    }\n"
+    "    vec3 lit = base * (hemi + vec3(0.95, 0.84, 0.72) * ndl + pointSum) + base * rim;\n"
     "    float lum = dot(vColor, vec3(0.299, 0.587, 0.114));\n"
-    "    if (lum > 0.72) lit += base * (0.65 + 0.15 * sin(uTime * 5.0));\n"
+    "    if (lum > 0.72) lit += base * (0.75 + 0.18 * sin(uTime * 5.0));\n"
+    "    float dist = length(uEye - vWorldPos);\n"
+    "    float fog = clamp((dist - 24.0) / 52.0, 0.0, 0.46);\n"
+    "    lit = mix(lit, vec3(0.014, 0.020, 0.032), fog);\n"
     "    lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);\n"
     "    lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2));\n"
     "    outColor = vec4(lit, 1.0);\n"
     "}\n";
 
-static GLuint compile_shader(GLenum type, const char *src) {
+/* =========================================================================
+ * ON-CHIP TILE-SRAM DEFERRED MONOKERNEL (EXT_shader_pixel_local_storage)
+ *   Total tile scratch: 12 bytes/pixel (rgba8 + rgba8 + r32f = 96 bits <= 128-bit min)
+ *   Zero G-buffer DRAM bytes allocated! All dynamic point lights run ONCE per pixel!
+ * ========================================================================= */
+static const char *FS_TRI_VS =
+    "#version 300 es\n"
+    "void main() {\n"
+    "    vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);\n"
+    "    gl_Position = vec4(p, 0.0, 1.0);\n"
+    "}\n";
+
+static const char *PLS_CLEAR_FS =
+    "#version 300 es\n"
+    "#extension GL_EXT_shader_pixel_local_storage : require\n"
+    "precision highp float;\n"
+    "__pixel_local_outEXT GBufPLS {\n"
+    "    layout(rgba8) highp vec4  albedoAo;\n"
+    "    layout(rgba8) highp vec4  normalMat;\n"
+    "    layout(r32f)  highp float ndcDepth;\n"
+    "} plsOut;\n"
+    "void main() {\n"
+    "    plsOut.albedoAo  = vec4(0.0);\n"
+    "    plsOut.normalMat = vec4(0.5, 0.5, 0.0, 0.0);\n"
+    "    plsOut.ndcDepth  = 2.0;\n" /* Sentinel > 1.5 => background */
+    "}\n";
+
+static const char *PLS_TERRAIN_FS =
+    "#version 300 es\n"
+    "#extension GL_EXT_shader_pixel_local_storage : require\n"
+    "precision highp float;\n"
+    "in vec3 vWorldPos;\n"
+    "in vec3 vNormal;\n"
+    "in vec3 vColor;\n"
+    "uniform vec2 uMapSize;\n"
+    "uniform sampler2D uFoWTex;\n"
+    "__pixel_local_outEXT GBufPLS {\n"
+    "    layout(rgba8) highp vec4  albedoAo;\n"
+    "    layout(rgba8) highp vec4  normalMat;\n"
+    "    layout(r32f)  highp float ndcDepth;\n"
+    "} plsOut;\n"
+    "vec2 encodeOct(vec3 n) {\n"
+    "    n /= (abs(n.x) + abs(n.y) + abs(n.z) + 1e-6);\n"
+    "    if (n.z < 0.0) {\n"
+    "        vec2 s = vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);\n"
+    "        n.xy = (1.0 - abs(n.yx)) * s;\n"
+    "    }\n"
+    "    return n.xy * 0.5 + 0.5;\n"
+    "}\n"
+    "void main() {\n"
+    "    vec3 N = normalize(vNormal);\n"
+    "    vec3 base = pow(vColor, vec3(2.2));\n"
+    "    if (N.z > 0.7) {\n"
+    "        vec2 gf = abs(fract(vWorldPos.xy) - 0.5);\n"
+    "        float line = smoothstep(0.468, 0.494, max(gf.x, gf.y));\n"
+    "        base = mix(base, base * 0.62, line * 0.75);\n"
+    "    }\n"
+    "    float ao = (N.z > 0.7) ? 1.0 : mix(0.42, 1.0, clamp(vWorldPos.z / 0.9, 0.0, 1.0));\n"
+    "    vec2 uv = clamp(vWorldPos.xy / uMapSize, 0.0, 1.0);\n"
+    "    float rawFoW = texture(uFoWTex, uv).r;\n"
+    "    plsOut.albedoAo  = vec4(sqrt(clamp(base, 0.0, 1.0)), ao);\n"
+    "    plsOut.normalMat = vec4(encodeOct(N), 0.0, rawFoW);\n" /* z < 0.5 => terrain */
+    "    plsOut.ndcDepth  = gl_FragCoord.z * 2.0 - 1.0;\n"
+    "}\n";
+
+static const char *PLS_INST_FS =
+    "#version 300 es\n"
+    "#extension GL_EXT_shader_pixel_local_storage : require\n"
+    "precision highp float;\n"
+    "in vec3 vWorldPos;\n"
+    "in vec3 vNormal;\n"
+    "in vec3 vColor;\n"
+    "__pixel_local_outEXT GBufPLS {\n"
+    "    layout(rgba8) highp vec4  albedoAo;\n"
+    "    layout(rgba8) highp vec4  normalMat;\n"
+    "    layout(r32f)  highp float ndcDepth;\n"
+    "} plsOut;\n"
+    "vec2 encodeOct(vec3 n) {\n"
+    "    n /= (abs(n.x) + abs(n.y) + abs(n.z) + 1e-6);\n"
+    "    if (n.z < 0.0) {\n"
+    "        vec2 s = vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);\n"
+    "        n.xy = (1.0 - abs(n.yx)) * s;\n"
+    "    }\n"
+    "    return n.xy * 0.5 + 0.5;\n"
+    "}\n"
+    "void main() {\n"
+    "    vec3 N = normalize(vNormal);\n"
+    "    vec3 base = pow(vColor, vec3(2.2));\n"
+    "    float lum = dot(vColor, vec3(0.299, 0.587, 0.114));\n"
+    "    float emis = (lum > 0.72) ? 0.99 : 0.0;\n"
+    "    plsOut.albedoAo  = vec4(sqrt(clamp(base, 0.0, 1.0)), 1.0);\n"
+    "    plsOut.normalMat = vec4(encodeOct(N), 0.5 + 0.5 * emis, 1.0);\n" /* z >= 0.5 => unit */
+    "    plsOut.ndcDepth  = gl_FragCoord.z * 2.0 - 1.0;\n"
+    "}\n";
+
+static const char *PLS_RESOLVE_FS =
+    "#version 300 es\n"
+    "#extension GL_EXT_shader_pixel_local_storage : require\n"
+    "precision highp float;\n"
+    "uniform mat4 uInvViewProj;\n"
+    "uniform vec2 uInvRes;\n"
+    "uniform vec3 uEye;\n"
+    "uniform vec3 uSunDir;\n"
+    "uniform float uTime;\n"
+    "uniform int uLightCount;\n"
+    "uniform vec4 uLightPosRad[64];\n"
+    "uniform vec4 uLightColInt[64];\n"
+    "__pixel_local_inEXT GBufPLS {\n"
+    "    layout(rgba8) highp vec4  albedoAo;\n"
+    "    layout(rgba8) highp vec4  normalMat;\n"
+    "    layout(r32f)  highp float ndcDepth;\n"
+    "} plsIn;\n"
+    "out vec4 outColor;\n"
+    "vec3 decodeOct(vec2 e) {\n"
+    "    e = e * 2.0 - 1.0;\n"
+    "    vec3 v = vec3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));\n"
+    "    if (v.z < 0.0) {\n"
+    "        vec2 s = vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);\n"
+    "        v.xy = (1.0 - abs(v.yx)) * s;\n"
+    "    }\n"
+    "    return normalize(v);\n"
+    "}\n"
+    "void main() {\n"
+    "    float ndcZ = plsIn.ndcDepth;\n"
+    "    if (ndcZ > 1.5) {\n"
+    "        outColor = vec4(0.014, 0.020, 0.032, 1.0);\n"
+    "        outColor.rgb = pow(outColor.rgb, vec3(1.0 / 2.2));\n"
+    "        return;\n"
+    "    }\n"
+    "    vec2 uv = gl_FragCoord.xy * uInvRes;\n"
+    "    vec4 clip = vec4(uv * 2.0 - 1.0, ndcZ, 1.0);\n"
+    "    vec4 wp4 = uInvViewProj * clip;\n"
+    "    vec3 wp = wp4.xyz / max(wp4.w, 1e-5);\n"
+    "    vec4 aa = plsIn.albedoAo;\n"
+    "    vec4 nm = plsIn.normalMat;\n"
+    "    vec3 base = aa.rgb * aa.rgb;\n"
+    "    float ao = aa.a;\n"
+    "    vec3 N = decodeOct(nm.xy);\n"
+    "    vec3 L = normalize(uSunDir);\n"
+    "    vec3 V = normalize(uEye - wp);\n"
+    "    float isUnit = step(0.5, nm.z);\n"
+    "    float emis   = isUnit * step(0.75, nm.z);\n"
+    "    float ndl = max(dot(N, L), 0.0);\n"
+    "    vec3 hemi = mix(mix(vec3(0.05, 0.05, 0.06), vec3(0.12, 0.16, 0.25), N.z * 0.5 + 0.5),\n"
+    "                    mix(vec3(0.07, 0.07, 0.08), vec3(0.16, 0.22, 0.32), N.z * 0.5 + 0.5), isUnit);\n"
+    "    vec3 sunCol = mix(vec3(0.88, 0.76, 0.64), vec3(0.95, 0.84, 0.72), isUnit) * ndl;\n"
+    "    vec3 pointSum = vec3(0.0);\n"
+    "    for (int i = 0; i < 64; ++i) {\n"
+    "        if (i >= uLightCount) break;\n"
+    "        vec4 lp = uLightPosRad[i];\n"
+    "        vec4 lc = uLightColInt[i];\n"
+    "        vec3 toL = lp.xyz - wp;\n"
+    "        float d2 = dot(toL, toL);\n"
+    "        float r2 = lp.w * lp.w;\n"
+    "        if (d2 < r2) {\n"
+    "            float att = clamp(1.0 - d2 / r2, 0.0, 1.0);\n"
+    "            att = (att * att) / (1.0 + d2 * 0.22);\n"
+    "            float ndlp = max(dot(N, toL * inversesqrt(max(d2, 1e-4))), 0.0);\n"
+    "            pointSum += lc.rgb * (lc.w * att * ndlp);\n"
+    "        }\n"
+    "    }\n"
+    "    vec3 H = normalize(L + V);\n"
+    "    float spec = (1.0 - isUnit) * pow(max(dot(N, H), 0.0), 32.0) * 0.06 * step(0.1, ndl);\n"
+    "    float rim  = isUnit * pow(1.0 - max(dot(N, V), 0.0), 2.8) * 0.40;\n"
+    "    vec3 lit = base * (hemi + sunCol + pointSum) * ao + vec3(spec) + base * rim;\n"
+    "    lit += base * emis * (0.75 + 0.18 * sin(uTime * 5.0));\n"
+    "    if (isUnit < 0.5) {\n"
+    "        float rawFoW = nm.w;\n"
+    "        float fowLit = smoothstep(0.18, 0.85, rawFoW);\n"
+    "        vec3 shroud = mix(vec3(0.010, 0.014, 0.024), lit * vec3(0.24, 0.32, 0.46), smoothstep(0.05, 0.5, rawFoW));\n"
+    "        lit = mix(shroud, lit, clamp(fowLit * 1.15, 0.0, 1.0));\n"
+    "    }\n"
+    "    float dist = length(uEye - wp);\n"
+    "    float fog = clamp((dist - 24.0) / 52.0, 0.0, 0.46);\n"
+    "    lit = mix(lit, vec3(0.014, 0.020, 0.032), fog);\n"
+    "    lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);\n"
+    "    lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2));\n"
+    "    outColor = vec4(lit, 1.0);\n"
+    "}\n";
+
+/* Clustered PLS Resolve: top-8 lights per world tile (2 texelFetch reads, FP16 ALU!) */
+static const char *PLS_CLUSTER_RESOLVE_FS =
+"#version 300 es\n"
+"#extension GL_EXT_shader_pixel_local_storage : require\n"
+"precision highp float;\n"
+"uniform mat4 uInvViewProj;\n"
+"uniform vec2 uInvRes;\n"
+"uniform vec3 uEye;\n"
+"uniform vec3 uSunDir;\n"
+"uniform float uTime;\n"
+"uniform ivec2 uMapSize;\n"
+"uniform sampler2D uLightGridTex;\n"
+"uniform vec4 uLightPosRad[64];\n"
+"uniform vec4 uLightColInt[64];\n"
+"__pixel_local_inEXT GBufPLS {\n"
+"layout(rgba8) highp vec4 albedoAo;\n"
+"layout(rgba8) highp vec4 normalMat;\n"
+"layout(r32f) highp float ndcDepth;\n"
+"} plsIn;\n"
+"out vec4 outColor;\n"
+"mediump vec3 decodeOct(mediump vec2 e){\n"
+"e=e*2.0-1.0;mediump vec3 v=vec3(e.x,e.y,1.0-abs(e.x)-abs(e.y));\n"
+"if(v.z<0.0){mediump vec2 s=vec2(v.x>=0.0?1.0:-1.0,v.y>=0.0?1.0:-1.0);v.xy=(1.0-abs(v.yx))*s;}\n"
+"return normalize(v);}\n"
+"mediump vec3 evalL(int idx,highp vec3 wp,mediump vec3 N){\n"
+"highp vec4 lp=uLightPosRad[idx];mediump vec4 lc=uLightColInt[idx];\n"
+"highp vec3 toL=lp.xyz-wp;highp float d2=dot(toL,toL);highp float r2=lp.w*lp.w;\n"
+"if(d2>=r2)return vec3(0.0);\n"
+"mediump float att=clamp(1.0-d2/r2,0.0,1.0);att=(att*att)/(1.0+d2*0.22);\n"
+"return lc.rgb*(lc.w*att*max(dot(N,toL*inversesqrt(max(d2,1e-4))),0.0));}\n"
+"void main(){\n"
+"highp float ndcZ=plsIn.ndcDepth;\n"
+"if(ndcZ>1.5){outColor=vec4(0.144,0.169,0.209,1.0);return;}\n"
+"highp vec2 uv=gl_FragCoord.xy*uInvRes;\n"
+"highp vec4 wp4=uInvViewProj*vec4(uv*2.0-1.0,ndcZ,1.0);\n"
+"highp vec3 wp=wp4.xyz/max(wp4.w,1e-5);\n"
+"mediump vec4 aa=plsIn.albedoAo;mediump vec4 nm=plsIn.normalMat;\n"
+"mediump vec3 base=aa.rgb*aa.rgb;mediump float ao=aa.a;\n"
+"mediump vec3 N=decodeOct(nm.xy);mediump vec3 L=normalize(uSunDir);\n"
+"mediump vec3 V=normalize(uEye-wp);\n"
+"mediump float isU=step(0.5,nm.z);mediump float emis=isU*step(0.75,nm.z);\n"
+"mediump float ndl=max(dot(N,L),0.0);\n"
+"mediump vec3 hemi=mix(mix(vec3(0.05,0.05,0.06),vec3(0.12,0.16,0.25),N.z*0.5+0.5),\n"
+"mix(vec3(0.07,0.07,0.08),vec3(0.16,0.22,0.32),N.z*0.5+0.5),isU);\n"
+"mediump vec3 sunC=mix(vec3(0.88,0.76,0.64),vec3(0.95,0.84,0.72),isU)*ndl;\n"
+"ivec2 tc=clamp(ivec2(floor(wp.xy)),ivec2(0),uMapSize-ivec2(1));\n"
+"vec4 g0=texelFetch(uLightGridTex,tc,0);\n"
+"vec4 g1=texelFetch(uLightGridTex,ivec2(tc.x,tc.y+uMapSize.y),0);\n"
+"mediump vec3 pSum=vec3(0.0);int ix;\n"
+"for(int k=0;k<4;++k){ix=int(g0[k]*255.0+0.5)-1;if(ix>=0)pSum+=evalL(ix,wp,N);\n"
+"ix=int(g1[k]*255.0+0.5)-1;if(ix>=0)pSum+=evalL(ix,wp,N);}\n"
+"mediump vec3 H=normalize(L+V);\n"
+"mediump float spec=(1.0-isU)*pow(max(dot(N,H),0.0),32.0)*0.06*step(0.1,ndl);\n"
+"mediump float rim=isU*pow(1.0-max(dot(N,V),0.0),2.8)*0.40;\n"
+"mediump vec3 lit=base*(hemi+sunC+pSum)*ao+vec3(spec)+base*rim;\n"
+"lit+=base*emis*(0.75+0.18*sin(uTime*5.0));\n"
+"if(isU<0.5){mediump float rf=nm.w;mediump float fl=smoothstep(0.18,0.85,rf);\n"
+"mediump vec3 sh=mix(vec3(0.010,0.014,0.024),lit*vec3(0.24,0.32,0.46),smoothstep(0.05,0.5,rf));\n"
+"lit=mix(sh,lit,clamp(fl*1.15,0.0,1.0));}\n"
+"mediump float fog=clamp((length(uEye-wp)-24.0)/52.0,0.0,0.46);\n"
+"lit=mix(lit,vec3(0.014,0.020,0.032),fog);\n"
+"lit=(lit*(2.51*lit+0.03))/(lit*(2.43*lit+0.59)+0.14);\n"
+"outColor=vec4(pow(clamp(lit,0.0,1.0),vec3(1.0/2.2)),1.0);}\n";
+
+static GLuint compile_shader(GLenum type, const char *src, int quiet) {
     GLuint s = glCreateShader(type);
     GLint ok = 0;
     glShaderSource(s, 1, &src, NULL);
@@ -512,16 +805,16 @@ static GLuint compile_shader(GLenum type, const char *src) {
     if (!ok) {
         char log[1024];
         glGetShaderInfoLog(s, sizeof(log), NULL, log);
-        fprintf(stderr, "Shader compile error: %s\n", log);
+        if (!quiet) fprintf(stderr, "Shader compile error: %s\n", log);
         glDeleteShader(s);
         return 0;
     }
     return s;
 }
 
-static GLuint link_program(const char *vs_src, const char *fs_src) {
-    GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_src);
-    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_src);
+static GLuint link_program(const char *vs_src, const char *fs_src, int quiet) {
+    GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_src, quiet);
+    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_src, quiet);
     GLuint p;
     GLint ok = 0;
     if (!vs || !fs) {
@@ -539,11 +832,23 @@ static GLuint link_program(const char *vs_src, const char *fs_src) {
     if (!ok) {
         char log[1024];
         glGetProgramInfoLog(p, sizeof(log), NULL, log);
-        fprintf(stderr, "Program link error: %s\n", log);
+        if (!quiet) fprintf(stderr, "Program link error: %s\n", log);
         glDeleteProgram(p);
         return 0;
     }
     return p;
+}
+
+static void fetch_uniforms(GLuint p, ProgUniforms *u) {
+    u->uViewProj    = glGetUniformLocation(p, "uViewProj");
+    u->uMapSize     = glGetUniformLocation(p, "uMapSize");
+    u->uEye         = glGetUniformLocation(p, "uEye");
+    u->uSunDir      = glGetUniformLocation(p, "uSunDir");
+    u->uFoWTex      = glGetUniformLocation(p, "uFoWTex");
+    u->uTime        = glGetUniformLocation(p, "uTime");
+    u->uLightCount  = glGetUniformLocation(p, "uLightCount");
+    u->uLightPosRad = glGetUniformLocation(p, "uLightPosRad");
+    u->uLightColInt = glGetUniformLocation(p, "uLightColInt");
 }
 
 static int has_ext(const char *exts, const char *name) {
@@ -552,7 +857,6 @@ static int has_ext(const char *exts, const char *name) {
 
 MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t map_h, MK_RenderCaps *out_caps) {
     MK_Renderer *r = (MK_Renderer *)calloc(1u, sizeof(MK_Renderer));
-    const char *vend, *rend, *ver;
     int has_fb = 0, has_pls = 0, has_aniso = 0;
     GLint num_ext = 0;
 
@@ -561,32 +865,67 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
     r->map_w = map_w;
     r->map_h = map_h;
 
-    r->sorted_inst = (MK_Instance *)malloc((size_t)max_instances * sizeof(MK_Instance));
-    r->marker_inst = (MK_Instance *)malloc((size_t)max_instances * sizeof(MK_Instance));
-    r->fow_pixels  = (uint8_t *)malloc((size_t)map_w * (size_t)map_h);
-    if (!r->sorted_inst || !r->marker_inst || !r->fow_pixels) {
+    r->sorted_inst   = (MK_Instance *)malloc((size_t)max_instances * sizeof(MK_Instance));
+    r->marker_inst   = (MK_Instance *)malloc((size_t)max_instances * sizeof(MK_Instance));
+    r->fow_pixels    = (uint8_t *)malloc((size_t)map_w * (size_t)map_h);
+    r->light_grid_px = (uint8_t *)malloc((size_t)map_w * (size_t)map_h * 8u);
+    r->light_grid_sc = (float *)malloc((size_t)map_w * (size_t)map_h * 8u * sizeof(float));
+    if (!r->sorted_inst || !r->marker_inst || !r->fow_pixels || !r->light_grid_px || !r->light_grid_sc) {
         mk_renderer_destroy(r);
         return NULL;
     }
 
-    r->terrain_prog = link_program(TERRAIN_VS, TERRAIN_FS);
-    r->inst_prog    = link_program(INST_VS, INST_FS);
-    if (!r->terrain_prog || !r->inst_prog) {
+    r->fwd_terrain_prog = link_program(TERRAIN_VS, FWD_TERRAIN_FS, 0);
+    r->fwd_inst_prog    = link_program(INST_VS, FWD_INST_FS, 0);
+    if (!r->fwd_terrain_prog || !r->fwd_inst_prog) {
         mk_renderer_destroy(r);
         return NULL;
     }
+    fetch_uniforms(r->fwd_terrain_prog, &r->ft_u);
+    fetch_uniforms(r->fwd_inst_prog, &r->fi_u);
 
-    r->t_uViewProj = glGetUniformLocation(r->terrain_prog, "uViewProj");
-    r->t_uMapSize  = glGetUniformLocation(r->terrain_prog, "uMapSize");
-    r->t_uEye      = glGetUniformLocation(r->terrain_prog, "uEye");
-    r->t_uSunDir   = glGetUniformLocation(r->terrain_prog, "uSunDir");
-    r->t_uFoWTex   = glGetUniformLocation(r->terrain_prog, "uFoWTex");
-    r->t_uTime     = glGetUniformLocation(r->terrain_prog, "uTime");
+    glGetIntegerv(GL_NUM_EXTENSIONS, &num_ext);
+    for (GLint i = 0; i < num_ext; ++i) {
+        const char *e = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
+        if (has_ext(e, "GL_EXT_shader_framebuffer_fetch")) has_fb = 1;
+        if (has_ext(e, "GL_EXT_shader_pixel_local_storage")) has_pls = 1;
+        if (has_ext(e, "GL_EXT_texture_filter_anisotropic")) has_aniso = 1;
+    }
 
-    r->i_uViewProj = glGetUniformLocation(r->inst_prog, "uViewProj");
-    r->i_uEye      = glGetUniformLocation(r->inst_prog, "uEye");
-    r->i_uSunDir   = glGetUniformLocation(r->inst_prog, "uSunDir");
-    r->i_uTime     = glGetUniformLocation(r->inst_prog, "uTime");
+    if (has_pls) {
+        r->pls_clear_prog   = link_program(FS_TRI_VS,  PLS_CLEAR_FS,           0);
+        r->pls_terrain_prog = link_program(TERRAIN_VS, PLS_TERRAIN_FS,         0);
+        r->pls_inst_prog    = link_program(INST_VS,    PLS_INST_FS,            0);
+        r->pls_resolve_prog = link_program(FS_TRI_VS,  PLS_RESOLVE_FS,         0);
+        r->pls_cluster_prog = link_program(FS_TRI_VS,  PLS_CLUSTER_RESOLVE_FS, 0);
+        if (r->pls_clear_prog && r->pls_terrain_prog && r->pls_inst_prog && r->pls_resolve_prog) {
+            r->pls_ready = 1;
+            fetch_uniforms(r->pls_terrain_prog, &r->pt_u);
+            fetch_uniforms(r->pls_inst_prog, &r->pi_u);
+            r->pr_uInvVP       = glGetUniformLocation(r->pls_resolve_prog, "uInvViewProj");
+            r->pr_uInvRes      = glGetUniformLocation(r->pls_resolve_prog, "uInvRes");
+            r->pr_uEye         = glGetUniformLocation(r->pls_resolve_prog, "uEye");
+            r->pr_uSunDir      = glGetUniformLocation(r->pls_resolve_prog, "uSunDir");
+            r->pr_uTime        = glGetUniformLocation(r->pls_resolve_prog, "uTime");
+            r->pr_uLightCount  = glGetUniformLocation(r->pls_resolve_prog, "uLightCount");
+            r->pr_uLightPosRad = glGetUniformLocation(r->pls_resolve_prog, "uLightPosRad");
+            r->pr_uLightColInt = glGetUniformLocation(r->pls_resolve_prog, "uLightColInt");
+            if (r->pls_cluster_prog) {
+                r->pc_uInvVP        = glGetUniformLocation(r->pls_cluster_prog, "uInvViewProj");
+                r->pc_uInvRes       = glGetUniformLocation(r->pls_cluster_prog, "uInvRes");
+                r->pc_uEye          = glGetUniformLocation(r->pls_cluster_prog, "uEye");
+                r->pc_uSunDir       = glGetUniformLocation(r->pls_cluster_prog, "uSunDir");
+                r->pc_uTime         = glGetUniformLocation(r->pls_cluster_prog, "uTime");
+                r->pc_uMapSize      = glGetUniformLocation(r->pls_cluster_prog, "uMapSize");
+                r->pc_uLightGridTex = glGetUniformLocation(r->pls_cluster_prog, "uLightGridTex");
+                r->pc_uLightPosRad  = glGetUniformLocation(r->pls_cluster_prog, "uLightPosRad");
+                r->pc_uLightColInt  = glGetUniformLocation(r->pls_cluster_prog, "uLightColInt");
+            }
+        }
+    }
+
+    r->active_path = (r->pls_ready && r->pls_cluster_prog) ? MK_PATH_PLS_CLUSTERED
+                   : (r->pls_ready ? MK_PATH_PLS_DEFERRED : MK_PATH_FORWARD);
 
     build_mega_meshes(r);
 
@@ -599,45 +938,147 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
     memset(r->fow_pixels, 255, (size_t)map_w * (size_t)map_h);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, (GLsizei)map_w, (GLsizei)map_h, 0, GL_RED, GL_UNSIGNED_BYTE, r->fow_pixels);
 
-    glGetIntegerv(GL_NUM_EXTENSIONS, &num_ext);
-    for (GLint i = 0; i < num_ext; ++i) {
-        const char *e = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
-        if (has_ext(e, "GL_EXT_shader_framebuffer_fetch")) has_fb = 1;
-        if (has_ext(e, "GL_EXT_shader_pixel_local_storage")) has_pls = 1;
-        if (has_ext(e, "GL_EXT_texture_filter_anisotropic")) has_aniso = 1;
-    }
+    glGenTextures(1, &r->light_grid_tex);
+    glBindTexture(GL_TEXTURE_2D, r->light_grid_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    memset(r->light_grid_px, 0, (size_t)map_w * (size_t)map_h * 8u);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)map_w, (GLsizei)(map_h * 2u), 0, GL_RGBA, GL_UNSIGNED_BYTE, r->light_grid_px);
 
     if (out_caps) {
-        vend = (const char *)glGetString(GL_VENDOR);
-        rend = (const char *)glGetString(GL_RENDERER);
-        ver  = (const char *)glGetString(GL_VERSION);
+        const char *vend = (const char *)glGetString(GL_VENDOR);
+        const char *rend = (const char *)glGetString(GL_RENDERER);
+        const char *ver  = (const char *)glGetString(GL_VERSION);
         snprintf(out_caps->renderer_str, sizeof(out_caps->renderer_str), "%s / %s",
                  vend ? vend : "?", rend ? rend : "?");
         snprintf(out_caps->version_str, sizeof(out_caps->version_str), "%s", ver ? ver : "?");
         out_caps->has_fb_fetch   = has_fb;
         out_caps->has_pls        = has_pls;
+        out_caps->pls_ready      = r->pls_ready;
         out_caps->has_anisotropy = has_aniso;
     }
-
     return r;
+}
+
+int mk_renderer_set_path(MK_Renderer *r, MK_RenderPath path) {
+    if (!r) return 0;
+    if ((path == MK_PATH_PLS_DEFERRED && !r->pls_ready) ||
+        (path == MK_PATH_PLS_CLUSTERED && !(r->pls_ready && r->pls_cluster_prog))) {
+        r->active_path = MK_PATH_FORWARD;
+        return 0;
+    }
+    r->active_path = path;
+    return 1;
+}
+
+MK_RenderPath mk_renderer_get_path(const MK_Renderer *r) {
+    return r ? r->active_path : MK_PATH_FORWARD;
 }
 
 void mk_renderer_destroy(MK_Renderer *r) {
     if (!r) return;
-    if (r->terrain_prog) glDeleteProgram(r->terrain_prog);
-    if (r->inst_prog)    glDeleteProgram(r->inst_prog);
-    if (r->mega_vao)     glDeleteVertexArrays(1, &r->mega_vao);
-    if (r->mega_vbo)     glDeleteBuffers(1, &r->mega_vbo);
-    if (r->mega_ibo)     glDeleteBuffers(1, &r->mega_ibo);
-    if (r->inst_vbo)     glDeleteBuffers(1, &r->inst_vbo);
-    if (r->terrain_vao)  glDeleteVertexArrays(1, &r->terrain_vao);
-    if (r->terrain_vbo)  glDeleteBuffers(1, &r->terrain_vbo);
-    if (r->terrain_ibo)  glDeleteBuffers(1, &r->terrain_ibo);
-    if (r->fow_tex)      glDeleteTextures(1, &r->fow_tex);
+    if (r->fwd_terrain_prog) glDeleteProgram(r->fwd_terrain_prog);
+    if (r->fwd_inst_prog)    glDeleteProgram(r->fwd_inst_prog);
+    if (r->pls_clear_prog)   glDeleteProgram(r->pls_clear_prog);
+    if (r->pls_terrain_prog) glDeleteProgram(r->pls_terrain_prog);
+    if (r->pls_inst_prog)    glDeleteProgram(r->pls_inst_prog);
+    if (r->pls_resolve_prog) glDeleteProgram(r->pls_resolve_prog);
+    if (r->pls_cluster_prog) glDeleteProgram(r->pls_cluster_prog);
+    if (r->empty_vao)        glDeleteVertexArrays(1, &r->empty_vao);
+    if (r->mega_vao)         glDeleteVertexArrays(1, &r->mega_vao);
+    if (r->mega_vbo)         glDeleteBuffers(1, &r->mega_vbo);
+    if (r->mega_ibo)         glDeleteBuffers(1, &r->mega_ibo);
+    if (r->inst_vbo)         glDeleteBuffers(1, &r->inst_vbo);
+    if (r->terrain_vao)      glDeleteVertexArrays(1, &r->terrain_vao);
+    if (r->terrain_vbo)      glDeleteBuffers(1, &r->terrain_vbo);
+    if (r->terrain_ibo)      glDeleteBuffers(1, &r->terrain_ibo);
+    if (r->fow_tex)          glDeleteTextures(1, &r->fow_tex);
+    if (r->light_grid_tex)   glDeleteTextures(1, &r->light_grid_tex);
     free(r->sorted_inst);
     free(r->marker_inst);
     free(r->fow_pixels);
+    free(r->light_grid_px);
+    free(r->light_grid_sc);
     free(r);
+}
+
+static void draw_instanced_buckets(MK_Renderer *r, uint32_t total_inst, uint32_t *draws) {
+    if (total_inst == 0u) return;
+    glBindVertexArray(r->mega_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, r->inst_vbo);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)total_inst * sizeof(MK_Instance)), r->sorted_inst);
+    for (uint32_t m = 0u; m < MK_MESH_COUNT; ++m) {
+        uint32_t cnt = r->mesh_counts[m];
+        uint32_t base_inst = r->mesh_offsets[m];
+        const MeshSlice *sl = &r->slices[m];
+        if (cnt == 0u || sl->index_count == 0u) continue;
+        glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(MK_Instance),
+                              (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, wx)));
+        glVertexAttribPointer(4, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
+                              (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, yaw_u16)));
+        glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance),
+                              (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, rgba_tint)));
+        glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)sl->index_count, GL_UNSIGNED_INT,
+                                (const void *)((size_t)sl->index_offset * sizeof(uint32_t)), (GLsizei)cnt);
+        (*draws)++;
+    }
+}
+
+/* Build 12.8 KB top-8 world-space light cluster grid (zero mallocs, bounding-box sparse scatter) */
+static void build_light_grid(MK_Renderer *r, const MK_World *w, uint32_t light_n) {
+    uint32_t mw = r->map_w, mh = r->map_h;
+    uint32_t tiles = mw * mh;
+    memset(r->light_grid_px, 0, (size_t)tiles * 8u);
+    memset(r->light_grid_sc, 0, (size_t)tiles * 8u * sizeof(float));
+
+    for (uint32_t li = 0u; li < light_n; ++li) {
+        float lx = r->light_pos_rad[li * 4u + 0u];
+        float ly = r->light_pos_rad[li * 4u + 1u];
+        float lz = r->light_pos_rad[li * 4u + 2u];
+        float rad = r->light_pos_rad[li * 4u + 3u];
+        float inten = r->light_col_int[li * 4u + 3u];
+        float r2 = rad * rad;
+        int32_t x0 = (int32_t)floorf(lx - rad);
+        int32_t x1 = (int32_t)ceilf(lx + rad);
+        int32_t y0 = (int32_t)floorf(ly - rad);
+        int32_t y1 = (int32_t)ceilf(ly + rad);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 >= (int32_t)mw) x1 = (int32_t)mw - 1;
+        if (y1 >= (int32_t)mh) y1 = (int32_t)mh - 1;
+
+        for (int32_t ty = y0; ty <= y1; ++ty) {
+            float dy = ((float)ty + 0.5f) - ly;
+            for (int32_t tx = x0; tx <= x1; ++tx) {
+                uint32_t tidx = (uint32_t)ty * mw + (uint32_t)tx;
+                float dx = ((float)tx + 0.5f) - lx;
+                float dz = (w->tile_height[tidx] + 0.8f) - lz;
+                float d2 = dx * dx + dy * dy + dz * dz * 0.25f;
+                float att, score;
+                int min_s = 0;
+                float min_v;
+                if (d2 >= r2) continue;
+                att = 1.0f - d2 / r2;
+                score = inten * (att * att) / (1.0f + d2 * 0.22f);
+                min_v = r->light_grid_sc[tidx * 8u + 0u];
+                for (int s = 1; s < 8; ++s) {
+                    float sv = r->light_grid_sc[tidx * 8u + (uint32_t)s];
+                    if (sv < min_v) { min_v = sv; min_s = s; }
+                }
+                if (score > min_v) {
+                    r->light_grid_sc[tidx * 8u + (uint32_t)min_s] = score;
+                    /* Row 0..mh-1 stores slots 0..3, row mh..2*mh-1 stores slots 4..7 */
+                    if (min_s < 4) {
+                        r->light_grid_px[(uint32_t)tidx * 4u + (uint32_t)min_s] = (uint8_t)(li + 1u);
+                    } else {
+                        r->light_grid_px[((uint32_t)tiles + tidx) * 4u + (uint32_t)(min_s - 4)] = (uint8_t)(li + 1u);
+                    }
+                }
+            }
+        }
+    }
 }
 
 void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewport_h, MK_RenderStats *out_stats) {
@@ -645,15 +1086,31 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
     float sim_time = (float)w->stats.tick_index * (1.0f / 60.0f);
     uint32_t draws = 0u, marker_cnt = 0u, inst_n = w->instance_count;
     uint32_t total_inst;
+    uint32_t light_n = w->light_count;
+    int use_grid = (r->active_path == MK_PATH_PLS_CLUSTERED && r->pls_ready && r->pls_cluster_prog);
+    int use_pls  = (use_grid || (r->active_path == MK_PATH_PLS_DEFERRED && r->pls_ready));
 
     if (inst_n > r->max_instances) inst_n = r->max_instances;
+    if (light_n > MK_MAX_LIGHTS)   light_n = MK_MAX_LIGHTS;
 
-    /* 1. Rebuild cached static 3D terrain mesh ONLY when dirty_tiles > 0 */
+    /* Pack compact 2 KB dynamic point light arrays */
+    for (uint32_t i = 0u; i < light_n; ++i) {
+        const MK_Light *l = &w->lights[i];
+        float flicker = 1.0f + 0.08f * sinf(sim_time * 7.0f + (float)i * 2.3f);
+        r->light_pos_rad[i * 4u + 0u] = l->wx;
+        r->light_pos_rad[i * 4u + 1u] = l->wy;
+        r->light_pos_rad[i * 4u + 2u] = l->wz;
+        r->light_pos_rad[i * 4u + 3u] = l->radius;
+        r->light_col_int[i * 4u + 0u] = l->r;
+        r->light_col_int[i * 4u + 1u] = l->g;
+        r->light_col_int[i * 4u + 2u] = l->b;
+        r->light_col_int[i * 4u + 3u] = l->intensity * flicker;
+    }
+
     if (!r->terrain_vao || w->stats.dirty_tiles > 0u) {
         rebuild_terrain_mesh(r, w);
     }
 
-    /* 2. Decode compact 2 KB Fog-of-War bitsets -> 16 KB R8 texture */
     for (uint32_t i = 0u; i < w->map_tiles; ++i) {
         uint8_t v = 0u;
         if (mk_bitset_test(w->visible_bits, i))       v = 255u;
@@ -666,7 +1123,16 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, (GLsizei)r->map_h,
                     GL_RED, GL_UNSIGNED_BYTE, r->fow_pixels);
 
-    /* 3. Bucket MK_Instance[] by mesh_id + emit cover shield markers (zero mallocs!) */
+    if (use_grid) {
+        build_light_grid(r, w, light_n);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, r->light_grid_tex);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, (GLsizei)(r->map_h * 2u),
+                        GL_RGBA, GL_UNSIGNED_BYTE, r->light_grid_px);
+        glActiveTexture(GL_TEXTURE0);
+    }
+
+    /* Bucket MK_Instance[] by mesh_id + cover shield markers */
     memset(r->mesh_counts, 0, sizeof(r->mesh_counts));
     for (uint32_t i = 0u; i < inst_n; ++i) {
         const MK_Instance *in = &w->instances[i];
@@ -684,7 +1150,6 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         }
     }
     r->mesh_counts[MK_MESH_MARKER] += marker_cnt;
-
     {
         uint32_t off = 0u;
         for (uint32_t m = 0u; m < MK_MESH_COUNT; ++m) {
@@ -694,7 +1159,6 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         }
         total_inst = off;
     }
-
     for (uint32_t i = 0u; i < inst_n; ++i) {
         const MK_Instance *in = &w->instances[i];
         uint16_t mid = in->mesh_id < MK_MESH_COUNT ? in->mesh_id : MK_MESH_BOX;
@@ -704,56 +1168,124 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         r->sorted_inst[r->mesh_cursors[MK_MESH_MARKER]++] = r->marker_inst[i];
     }
 
-    /* 4. Single-pass 3D render (no G-buffer DRAM writes!) */
     glViewport(0, 0, viewport_w, viewport_h);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LESS);
-    glEnable(GL_CULL_FACE);
-    glCullFace(GL_BACK);
-    glClearColor(0.055f, 0.068f, 0.095f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_BLEND);
 
-    /* Terrain draw (1 draw call for entire 3D map, walls, barricades & sniper deck!) */
-    if (r->terrain_index_count > 0u) {
-        glUseProgram(r->terrain_prog);
-        glUniformMatrix4fv(r->t_uViewProj, 1, GL_FALSE, w->cam.view_proj);
-        glUniform2f(r->t_uMapSize, (float)r->map_w, (float)r->map_h);
-        glUniform3fv(r->t_uEye, 1, w->cam.eye);
-        glUniform3fv(r->t_uSunDir, 1, sun_dir);
-        glUniform1i(r->t_uFoWTex, 0);
-        glUniform1f(r->t_uTime, sim_time);
-        glBindVertexArray(r->terrain_vao);
-        glDrawElements(GL_TRIANGLES, (GLsizei)r->terrain_index_count, GL_UNSIGNED_INT, NULL);
+    if (use_pls) {
+        /* --- Single-Pass On-Chip Tile-SRAM Deferred Monokernel (zero G-buffer DRAM!) --- */
+        /* Khronos EXT_shader_pixel_local_storage: GL_SHADER_PIXEL_LOCAL_STORAGE_EXT = 0x8F64 */
+        const GLenum GL_PLS_EXT = 0x8F64;
+        glDisable(GL_DITHER);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_CULL_FACE);
+
+        glEnable(GL_PLS_EXT);
+
+        /* 1. Clear on-chip PLS tile memory */
+        glUseProgram(r->pls_clear_prog);
+        glBindVertexArray(r->empty_vao);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
         draws++;
-    }
 
-    /* Entities + projectiles + cover markers (1 upload, <= MK_MESH_COUNT instanced draws) */
-    if (total_inst > 0u) {
-        glUseProgram(r->inst_prog);
-        glUniformMatrix4fv(r->i_uViewProj, 1, GL_FALSE, w->cam.view_proj);
-        glUniform3fv(r->i_uEye, 1, w->cam.eye);
-        glUniform3fv(r->i_uSunDir, 1, sun_dir);
-        glUniform1f(r->i_uTime, sim_time);
+        /* 2. Geometry pass -> on-chip PLS only (hardware depth test keeps nearest) */
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LESS);
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
 
-        glBindVertexArray(r->mega_vao);
-        glBindBuffer(GL_ARRAY_BUFFER, r->inst_vbo);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)total_inst * sizeof(MK_Instance)), r->sorted_inst);
-
-        for (uint32_t m = 0u; m < MK_MESH_COUNT; ++m) {
-            uint32_t cnt = r->mesh_counts[m];
-            uint32_t base_inst = r->mesh_offsets[m];
-            const MeshSlice *sl = &r->slices[m];
-            if (cnt == 0u || sl->index_count == 0u) continue;
-            /* Rebind instance attrib base pointer (pure GLES 3.0 compatible — no baseInstance!) */
-            glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(MK_Instance),
-                                  (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, wx)));
-            glVertexAttribPointer(4, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
-                                  (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, yaw_u16)));
-            glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance),
-                                  (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, rgba_tint)));
-            glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)sl->index_count, GL_UNSIGNED_INT,
-                                    (const void *)((size_t)sl->index_offset * sizeof(uint32_t)), (GLsizei)cnt);
+        if (r->terrain_index_count > 0u) {
+            glUseProgram(r->pls_terrain_prog);
+            glUniformMatrix4fv(r->pt_u.uViewProj, 1, GL_FALSE, w->cam.view_proj);
+            glUniform2f(r->pt_u.uMapSize, (float)r->map_w, (float)r->map_h);
+            glUniform1i(r->pt_u.uFoWTex, 0);
+            glBindVertexArray(r->terrain_vao);
+            glDrawElements(GL_TRIANGLES, (GLsizei)r->terrain_index_count, GL_UNSIGNED_INT, NULL);
             draws++;
+        }
+        if (total_inst > 0u) {
+            glUseProgram(r->pls_inst_prog);
+            glUniformMatrix4fv(r->pi_u.uViewProj, 1, GL_FALSE, w->cam.view_proj);
+            draw_instanced_buckets(r, total_inst, &draws);
+        }
+
+        /* 3. Resolve pass -> reads PLS tile SRAM, evaluates lights ONCE per pixel! */
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_CULL_FACE);
+        if (use_grid) {
+            glUseProgram(r->pls_cluster_prog);
+            glUniformMatrix4fv(r->pc_uInvVP, 1, GL_FALSE, w->cam.inv_view_proj);
+            glUniform2f(r->pc_uInvRes, 1.0f / (float)viewport_w, 1.0f / (float)viewport_h);
+            glUniform3fv(r->pc_uEye, 1, w->cam.eye);
+            glUniform3fv(r->pc_uSunDir, 1, sun_dir);
+            glUniform1f(r->pc_uTime, sim_time);
+            glUniform2i(r->pc_uMapSize, (GLint)r->map_w, (GLint)r->map_h);
+            glUniform1i(r->pc_uLightGridTex, 1);
+            if (light_n > 0u) {
+                glUniform4fv(r->pc_uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
+                glUniform4fv(r->pc_uLightColInt, (GLsizei)light_n, r->light_col_int);
+            }
+        } else {
+            glUseProgram(r->pls_resolve_prog);
+            glUniformMatrix4fv(r->pr_uInvVP, 1, GL_FALSE, w->cam.inv_view_proj);
+            glUniform2f(r->pr_uInvRes, 1.0f / (float)viewport_w, 1.0f / (float)viewport_h);
+            glUniform3fv(r->pr_uEye, 1, w->cam.eye);
+            glUniform3fv(r->pr_uSunDir, 1, sun_dir);
+            glUniform1f(r->pr_uTime, sim_time);
+            glUniform1i(r->pr_uLightCount, (GLint)light_n);
+            if (light_n > 0u) {
+                glUniform4fv(r->pr_uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
+                glUniform4fv(r->pr_uLightColInt, (GLsizei)light_n, r->light_col_int);
+            }
+        }
+        glBindVertexArray(r->empty_vao);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        draws++;
+
+        glDisable(GL_PLS_EXT);
+        glDepthMask(GL_TRUE);
+    } else {
+        /* --- Single-Pass Forward Multi-Light Fallback (zero G-buffer DRAM!) --- */
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LESS);
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
+        glClearColor(0.055f, 0.068f, 0.095f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        if (r->terrain_index_count > 0u) {
+            glUseProgram(r->fwd_terrain_prog);
+            glUniformMatrix4fv(r->ft_u.uViewProj, 1, GL_FALSE, w->cam.view_proj);
+            glUniform2f(r->ft_u.uMapSize, (float)r->map_w, (float)r->map_h);
+            glUniform3fv(r->ft_u.uEye, 1, w->cam.eye);
+            glUniform3fv(r->ft_u.uSunDir, 1, sun_dir);
+            glUniform1i(r->ft_u.uFoWTex, 0);
+            glUniform1i(r->ft_u.uLightCount, (GLint)light_n);
+            if (light_n > 0u) {
+                glUniform4fv(r->ft_u.uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
+                glUniform4fv(r->ft_u.uLightColInt, (GLsizei)light_n, r->light_col_int);
+            }
+            glBindVertexArray(r->terrain_vao);
+            glDrawElements(GL_TRIANGLES, (GLsizei)r->terrain_index_count, GL_UNSIGNED_INT, NULL);
+            draws++;
+        }
+        if (total_inst > 0u) {
+            glUseProgram(r->fwd_inst_prog);
+            glUniformMatrix4fv(r->fi_u.uViewProj, 1, GL_FALSE, w->cam.view_proj);
+            glUniform3fv(r->fi_u.uEye, 1, w->cam.eye);
+            glUniform3fv(r->fi_u.uSunDir, 1, sun_dir);
+            glUniform1f(r->fi_u.uTime, sim_time);
+            glUniform1i(r->fi_u.uLightCount, (GLint)light_n);
+            if (light_n > 0u) {
+                glUniform4fv(r->fi_u.uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
+                glUniform4fv(r->fi_u.uLightColInt, (GLsizei)light_n, r->light_col_int);
+            }
+            draw_instanced_buckets(r, total_inst, &draws);
         }
     }
 
@@ -765,6 +1297,8 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         out_stats->terrain_tris     = r->terrain_index_count / 3u;
         out_stats->instances_drawn  = inst_n;
         out_stats->marker_instances = marker_cnt;
+        out_stats->lights_used      = light_n;
+        out_stats->active_path      = use_grid ? MK_PATH_PLS_CLUSTERED : (use_pls ? MK_PATH_PLS_DEFERRED : MK_PATH_FORWARD);
     }
 }
 
@@ -779,7 +1313,6 @@ int mk_renderer_read_ppm(int viewport_w, int viewport_h, const char *path) {
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, viewport_w, viewport_h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 
-    /* Flip Y from OpenGL bottom-left to PPM top-left */
     for (int y = 0; y < viewport_h; ++y) {
         int sy = viewport_h - 1 - y;
         const uint8_t *src = rgba + (size_t)sy * (size_t)viewport_w * 4u;
