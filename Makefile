@@ -7,7 +7,7 @@ GL_LDFLAGS  ?= -lEGL -lGLESv2 -lX11 -lm
 CORE_SRC   := core/monokernel.c
 RENDER_SRC := render/renderer_gles3.c render/platform_app.c
 
-.PHONY: all test bench shots run clean
+.PHONY: all test bench shots run apk clean
 
 all: build/test_core build/bench_core build/iso_app
 
@@ -34,6 +34,9 @@ shots: build/iso_app
 
 run: build/iso_app
 	./build/iso_app
+
+apk:
+	./android/build_apk.sh
 
 clean:
 	rm -rf build

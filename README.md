@@ -73,17 +73,47 @@ make run
 
 ---
 
-## Baseline Benchmark
+## Baseline Benchmarks (Real Hardware)
 
-Single CPU core (Ryzen 9 3950X, `gcc -O3 -ffast-math -march=native`), `128×128` map, continuous 3D camera orbit + 6-plane frustum culling (`sizeof(MK_Instance)=32B`, `sizeof(MK_EntityAoS)=132B`):
+`128×128` map, continuous 3D camera orbit + 6-plane frustum culling, single CPU core (`sizeof(MK_Instance)=32B`, `sizeof(MK_EntityAoS)=132B`):
+
+### Budget Android Phone — MediaTek Dimensity 6300 (`MT6835`, ARM64, Android 16)
+*NDK r28c, `-O3 -ffast-math`:*
 
 | Entities | Multi-Pass AoS | 3D SoA Monokernel | Speedup |
 |---:|---:|---:|---:|
-| 4,096 | 0.590 ms (144.0 ns/ent) | 0.590 ms (144.0 ns/ent) | 1.00× |
-| 16,384 | 5.706 ms (348.3 ns/ent) | 3.218 ms (196.4 ns/ent) | **1.77×** |
-| 32,768 | 22.486 ms (686.2 ns/ent) | 9.475 ms (289.2 ns/ent) | **2.37×** |
+| 4,096 | 1.130 ms (276.0 ns/ent) | 0.851 ms (207.8 ns/ent) | **1.33×** |
+| 16,384 | 44.179 ms (2696.5 ns/ent) | 6.603 ms (403.0 ns/ent) | **6.69×** |
+| 32,768 | 270.338 ms (8250.1 ns/ent) | 25.042 ms (764.2 ns/ent) | **10.80×** |
 
-Compiled binary sizes (`-O2`): `iso_app` **79 KB**, `test_core` **42 KB**, `bench_core` **39 KB**.
+**ARM Mali-G57 MC2 live GPU (`OpenGL ES 3.2 v1.r38p1`, `fb_fetch=1 pls=1 aniso=1`, `2276×1080`):**
+- **Tactical mode:** Locked 60 Hz idle vsync (`59.5 fps`, `sim=0.033 ms`, `5` draw calls, `1` terrain rebuild, `554 KB` arena).
+- **Real-time Action mode (~64–99 visible instanced 3D units + cover markers):** **`89.3–90.6 fps`** (hits the 90 Hz display cap), `sim=0.169–0.367 ms`, `cpu_submit=2.47–4.11 ms`, **`4–5` draw calls**.
+- **Cold launch:** `471 ms`. **Signed debug APK:** **`93 KB`** (`libmonokernel_iso.so`: **`76 KB`**).
+
+![Live 3D tactical mode on ARM Mali-G57 MC2 phone](docs/phone_tactical.png)
+![Live 3D action skirmish on ARM Mali-G57 MC2 phone](docs/phone_action.png)
+
+### Desktop PC — AMD Ryzen 7 7800X3D + Raphael iGPU (Linux, Mesa 26.2)
+*`gcc -O3 -ffast-math -march=native`:*
+
+| Entities | Multi-Pass AoS | 3D SoA Monokernel | Speedup |
+|---:|---:|---:|---:|
+| 4,096 | 0.421 ms (102.8 ns/ent) | 0.386 ms (94.2 ns/ent) | 1.09× |
+| 16,384 | 4.645 ms (283.5 ns/ent) | 2.461 ms (150.2 ns/ent) | **1.89×** |
+| 32,768 | 19.859 ms (606.1 ns/ent) | 7.076 ms (215.9 ns/ent) | **2.81×** |
+
+**AMD Raphael iGPU (2-CU integrated GPU, headless GLES 3.2):** `2.30 ms` first frame (incl. terrain build), **`1.22 ms`** steady rotated frame (**~820 fps**), `5` draw calls, `err=0x0`.
+
+### Build Android APK (Zero Gradle)
+
+Requires Android SDK build-tools 34, platform 34, NDK r28 (`28.2.13676358`), JDK 11+, and `python3`:
+
+```bash
+make apk    # outputs build/android/monokernel-iso-debug.apk (~93 KB)
+```
+
+*(Touch controls: 1-finger drag orbits/tilts 3D camera, 2-finger pinch/drag zooms & pans, tap picks 3D ground to move & fire a tracer, `MODE`/`ORBIT` toggle Action skirmish and auto-rotation.)*
 
 ---
 
@@ -97,6 +127,11 @@ render/
   renderer_gles3.h    # Portable GLES 3.0+ renderer interface
   renderer_gles3.c    # Mega VBO/IBO, dirty-bit terrain cache, single-pass lighting & FoW
   platform_app.c      # Interactive X11+EGL window and headless EGL 1.5 FBO screenshot mode
+android/
+  AndroidManifest.xml # Fullscreen landscape GLES 3.0 manifest (edge-to-edge API 28+)
+  java/.../MainActivity.java  # Zero-Gradle GLSurfaceView + multi-touch + live HUD overlay
+  jni/android_bridge.c        # JNI bridge into core/ + render/
+  build_apk.sh                # NDK r28 + aapt2 + javac + d8 + zipalign + apksigner (~93 KB APK)
 shaders/
   tbdr_deferred.frag  # Reference Vulkan 1.4 local-read single-pass deferred template
   sim_cull_emit.comp  # Reference 3D subgroup compute cull + indirect emit template
@@ -105,7 +140,8 @@ tests/
 bench/
   bench_core.c        # Multi-pass AoS vs fused 3D SoA benchmark
 docs/
-  shot_*.png          # Headless GLES 3.2 rendered verification frames
+  shot_*.png          # Headless GLES 3.2 verification frames
+  phone_*.png         # Live ARM Mali-G57 MC2 screenshots
 ARCHITECTURE.md       # Design notes, Rattle evaluation, TBDR mapping, roadmap
 ```
 
