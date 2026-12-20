@@ -663,8 +663,8 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
     fetch_uniforms(r->fwd_terrain_prog, &r->ft_u);
     fetch_uniforms(r->fwd_inst_prog, &r->fi_u);
 
-    r->amd_terrain_prog = link_program(TERRAIN_VS, AMD_IGPU_TERRAIN_FS, 0);
-    r->amd_inst_prog    = link_program(INST_VS,    AMD_IGPU_INST_FS,    0);
+    r->amd_terrain_prog = link_program(AMD_IGPU_TERRAIN_VS, AMD_IGPU_TERRAIN_FS, 0);
+    r->amd_inst_prog    = link_program(AMD_IGPU_INST_VS,    AMD_IGPU_INST_FS,    0);
     if (r->amd_terrain_prog && r->amd_inst_prog) {
         fetch_uniforms(r->amd_terrain_prog, &r->at_u);
         fetch_uniforms(r->amd_inst_prog, &r->ai_u);
@@ -912,11 +912,13 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
     int use_mali_fpk = (!use_pls && r->active_path == MK_PATH_MALI_FPK && r->mali_terrain_prog && r->mali_inst_prog);
     int use_amd_grid = (!use_pls && !use_mali_fpk && r->active_path == MK_PATH_FWD_CLUSTERED && r->amd_terrain_prog && r->amd_inst_prog);
 
+    int pack_pre     = (use_mali_fpk || use_amd_grid);
+
     if (inst_n > r->max_instances) inst_n = r->max_instances;
     if (light_n > MK_MAX_LIGHTS)   light_n = MK_MAX_LIGHTS;
 
     /* Pack compact 2 KB dynamic point light arrays */
-    if (use_mali_fpk) {
+    if (pack_pre) {
         r->mali_lpos[0] = 0.0f; r->mali_lpos[1] = 0.0f; r->mali_lpos[2] = 0.0f; r->mali_lpos[3] = 0.0f;
         r->mali_lcol[0] = 0.0f; r->mali_lcol[1] = 0.0f; r->mali_lcol[2] = 0.0f; r->mali_lcol[3] = 0.0f;
     }
@@ -932,7 +934,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         r->light_col_int[i * 4u + 1u] = l->g;
         r->light_col_int[i * 4u + 2u] = l->b;
         r->light_col_int[i * 4u + 3u] = eff_int;
-        if (use_mali_fpk) {
+        if (pack_pre) {
             uint32_t o = (i + 1u) * 4u;
             float inv_r2 = (l->radius > 1e-4f) ? (1.0f / (l->radius * l->radius)) : 0.0f;
             r->mali_lpos[o + 0u] = l->wx;
@@ -1093,9 +1095,9 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         GLuint i_prog = use_mali_fpk ? r->mali_inst_prog    : r->amd_inst_prog;
         const ProgUniforms *tu = use_mali_fpk ? &r->mt_u : &r->at_u;
         const ProgUniforms *iu = use_mali_fpk ? &r->mi_u : &r->ai_u;
-        const float *lpos = use_mali_fpk ? r->mali_lpos : r->light_pos_rad;
-        const float *lcol = use_mali_fpk ? r->mali_lcol : r->light_col_int;
-        GLsizei      lcnt = (GLsizei)(use_mali_fpk ? (light_n + 1u) : light_n);
+        const float *lpos = r->mali_lpos;
+        const float *lcol = r->mali_lcol;
+        GLsizei      lcnt = (GLsizei)(light_n + 1u);
         glEnable(GL_DEPTH_TEST);
         glDepthMask(GL_TRUE);
         glDepthFunc(GL_LESS);
