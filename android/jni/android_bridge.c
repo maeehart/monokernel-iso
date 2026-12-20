@@ -133,6 +133,7 @@ static void build_scene(int realtime, int stress_lights) {
 }
 
 static const char *path_name(int p) {
+    if (p == MK_PATH_MALI_FPK)      return "MALI_FPK";
     if (p == MK_PATH_PLS_CLUSTERED) return "PLS+GRID";
     if (p == MK_PATH_PLS_DEFERRED)  return "PLS";
     if (p == MK_PATH_FWD_CLUSTERED) return "FWD+GRID";
@@ -144,9 +145,9 @@ static void run_gpu_ab_bench(void) {
     int saved_lgt  = g_stress_lights;
     MK_RenderPath saved_path = mk_renderer_get_path(g_ren);
     const int frames = 40;
-    double fwd_ms = 0.0, fwdg_ms = 0.0, pls_ms = 0.0, grid_ms = 0.0;
-    double grid_sub_ms = 0.0, fwdg_sub_ms = 0.0;
-    uint32_t fwdg_draws = 0u, grid_draws = 0u;
+    double fwd_ms = 0.0, fwdg_ms = 0.0, pls_ms = 0.0, grid_ms = 0.0, mali_ms = 0.0;
+    double mali_sub_ms = 0.0, grid_sub_ms = 0.0;
+    uint32_t mali_draws = 0u, grid_draws = 0u;
     MK_RenderStats rs;
 
     /* Heavy overdraw + 48 dynamic overlapping point lights stress test */
@@ -165,20 +166,13 @@ static void run_gpu_ab_bench(void) {
         fwd_ms = (now_ms() - t0) / (double)frames;
     }
 
-    /* 2. Forward+ clustered top-8 light grid (no PLS, tests Mali FPK vs PLS overhead) */
+    /* 2. Forward+ clustered top-8 light grid (highp FP32 reference) */
     if (mk_renderer_set_path(g_ren, MK_PATH_FWD_CLUSTERED)) {
         for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
         {
-            double t0 = now_ms(), sub = 0.0;
-            for (int i = 0; i < frames; ++i) {
-                double s0 = now_ms();
-                mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs);
-                sub += now_ms() - s0;
-                glFinish();
-            }
+            double t0 = now_ms();
+            for (int i = 0; i < frames; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
             fwdg_ms = (now_ms() - t0) / (double)frames;
-            fwdg_sub_ms = sub / (double)frames;
-            fwdg_draws = rs.draw_calls;
         }
     }
 
@@ -192,7 +186,7 @@ static void run_gpu_ab_bench(void) {
             pls_ms = (now_ms() - t0) / (double)frames;
         }
 
-        /* 4. On-chip PLS Deferred + 12.8KB Top-8 Light Cluster Grid + FP16 ALU */
+        /* 4. On-chip PLS Deferred + 12.8KB Top-8 Light Cluster Grid + FP16 ALU (previous baseline) */
         mk_renderer_set_path(g_ren, MK_PATH_PLS_CLUSTERED);
         for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
         {
@@ -207,17 +201,33 @@ static void run_gpu_ab_bench(void) {
             grid_sub_ms = sub / (double)frames;
             grid_draws = rs.draw_calls;
         }
-        snprintf(g_bench_summary, sizeof(g_bench_summary),
-                 "48L(%u) %uint: FWD %.1f | FWD+G8 %.1f | PLS %.1f | PLS+G8 %.1fms (%.2fx)",
-                 rs.lights_used, rs.instances_drawn, fwd_ms, fwdg_ms, pls_ms, grid_ms,
-                 fwd_ms / (grid_ms > 0.001 ? grid_ms : 0.001));
-    } else {
-        snprintf(g_bench_summary, sizeof(g_bench_summary),
-                 "48L(%u) %uint: FWD %.2fms | FWD+G8 %.2fms", rs.lights_used, rs.instances_drawn, fwd_ms, fwdg_ms);
     }
 
-    LOGI("GPU_BENCH %s | %dx%d | pitch=0.42 | sub(fwdg=%.2f pls=%.2f) draws(fwdg=%u pls=%u) err=0x%x",
-         g_bench_summary, g_vw, g_vh, fwdg_sub_ms, grid_sub_ms, fwdg_draws, grid_draws, (unsigned)glGetError());
+    /* 5. Specialized Mali-G57 MC2 FPK Forward+ Clustered FP16 kernel */
+    if (mk_renderer_set_path(g_ren, MK_PATH_MALI_FPK)) {
+        for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+        {
+            double t0 = now_ms(), sub = 0.0;
+            for (int i = 0; i < frames; ++i) {
+                double s0 = now_ms();
+                mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs);
+                sub += now_ms() - s0;
+                glFinish();
+            }
+            mali_ms = (now_ms() - t0) / (double)frames;
+            mali_sub_ms = sub / (double)frames;
+            mali_draws = rs.draw_calls;
+        }
+    }
+
+    snprintf(g_bench_summary, sizeof(g_bench_summary),
+             "48L(%u) %uint: FWD %.1f | FWD+G8 %.1f | PLS %.1f | PLS+G8 %.1f | MALI %.1fms (%.2fx vs FWD, %.2fx vs PLS+G8)",
+             rs.lights_used, rs.instances_drawn, fwd_ms, fwdg_ms, pls_ms, grid_ms, mali_ms,
+             fwd_ms / (mali_ms > 0.001 ? mali_ms : 0.001),
+             grid_ms > 0.001 ? grid_ms / (mali_ms > 0.001 ? mali_ms : 0.001) : 0.0);
+
+    LOGI("GPU_BENCH %s | %dx%d | pitch=0.42 | sub(pls=%.2f mali=%.2f) draws(pls=%u mali=%u) err=0x%x",
+         g_bench_summary, g_vw, g_vh, grid_sub_ms, mali_sub_ms, grid_draws, mali_draws, (unsigned)glGetError());
 
     build_scene(saved_mode, saved_lgt);
     mk_renderer_set_path(g_ren, saved_path);
@@ -388,6 +398,7 @@ Java_dev_monokernel_iso_MainActivity_nativeTogglePath(JNIEnv *env, jclass clazz)
     cur = mk_renderer_get_path(g_ren);
     if (cur == MK_PATH_FORWARD) next = MK_PATH_PLS_DEFERRED;
     else if (cur == MK_PATH_PLS_DEFERRED) next = MK_PATH_PLS_CLUSTERED;
+    else if (cur == MK_PATH_PLS_CLUSTERED) next = MK_PATH_MALI_FPK;
     else next = MK_PATH_FORWARD;
     mk_renderer_set_path(g_ren, next);
     LOGI("Switched path -> %s", path_name(mk_renderer_get_path(g_ren)));

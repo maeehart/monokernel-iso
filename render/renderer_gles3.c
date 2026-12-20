@@ -61,6 +61,12 @@ struct MK_Renderer {
     ProgUniforms at_u;
     ProgUniforms ai_u;
 
+    /* ARM Mali-G57 MC2 FPK Forward+ clustered FP16 programs */
+    GLuint       mali_terrain_prog;
+    GLuint       mali_inst_prog;
+    ProgUniforms mt_u;
+    ProgUniforms mi_u;
+
     /* On-chip tile-SRAM PLS deferred programs (zero G-buffer DRAM bytes!) */
     GLuint       pls_clear_prog;
     GLuint       pls_terrain_prog;
@@ -662,6 +668,13 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         fetch_uniforms(r->amd_inst_prog, &r->ai_u);
     }
 
+    r->mali_terrain_prog = link_program(TERRAIN_VS, MALI_FWD_TERRAIN_FS, 0);
+    r->mali_inst_prog    = link_program(INST_VS,    MALI_FWD_INST_FS,    0);
+    if (r->mali_terrain_prog && r->mali_inst_prog) {
+        fetch_uniforms(r->mali_terrain_prog, &r->mt_u);
+        fetch_uniforms(r->mali_inst_prog, &r->mi_u);
+    }
+
     glGetIntegerv(GL_NUM_EXTENSIONS, &num_ext);
     for (GLint i = 0; i < num_ext; ++i) {
         const char *e = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
@@ -707,7 +720,10 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
     ver  = (const char *)glGetString(GL_VERSION);
 
     /* Hardware profile auto-selection */
-    if (r->pls_ready && r->pls_cluster_prog && rend && strstr(rend, "Mali")) {
+    if (r->mali_terrain_prog && r->mali_inst_prog && rend && strstr(rend, "Mali")) {
+        r->profile     = MK_PROFILE_MALI_G57;
+        r->active_path = MK_PATH_MALI_FPK;
+    } else if (r->pls_ready && r->pls_cluster_prog && rend && strstr(rend, "Mali")) {
         r->profile     = MK_PROFILE_MALI_G57;
         r->active_path = MK_PATH_PLS_CLUSTERED;
     } else if (r->amd_terrain_prog && r->amd_inst_prog &&
@@ -762,7 +778,8 @@ int mk_renderer_set_path(MK_Renderer *r, MK_RenderPath path) {
     if (!r) return 0;
     if ((path == MK_PATH_PLS_DEFERRED && !r->pls_ready) ||
         (path == MK_PATH_PLS_CLUSTERED && !(r->pls_ready && r->pls_cluster_prog)) ||
-        (path == MK_PATH_FWD_CLUSTERED && !(r->amd_terrain_prog && r->amd_inst_prog))) {
+        (path == MK_PATH_FWD_CLUSTERED && !(r->amd_terrain_prog && r->amd_inst_prog)) ||
+        (path == MK_PATH_MALI_FPK && !(r->mali_terrain_prog && r->mali_inst_prog))) {
         r->active_path = MK_PATH_FORWARD;
         return 0;
     }
@@ -776,10 +793,12 @@ MK_RenderPath mk_renderer_get_path(const MK_Renderer *r) {
 
 void mk_renderer_destroy(MK_Renderer *r) {
     if (!r) return;
-    if (r->fwd_terrain_prog) glDeleteProgram(r->fwd_terrain_prog);
-    if (r->fwd_inst_prog)    glDeleteProgram(r->fwd_inst_prog);
-    if (r->amd_terrain_prog) glDeleteProgram(r->amd_terrain_prog);
-    if (r->amd_inst_prog)    glDeleteProgram(r->amd_inst_prog);
+    if (r->fwd_terrain_prog)  glDeleteProgram(r->fwd_terrain_prog);
+    if (r->fwd_inst_prog)     glDeleteProgram(r->fwd_inst_prog);
+    if (r->amd_terrain_prog)  glDeleteProgram(r->amd_terrain_prog);
+    if (r->amd_inst_prog)     glDeleteProgram(r->amd_inst_prog);
+    if (r->mali_terrain_prog) glDeleteProgram(r->mali_terrain_prog);
+    if (r->mali_inst_prog)    glDeleteProgram(r->mali_inst_prog);
     if (r->pls_clear_prog)   glDeleteProgram(r->pls_clear_prog);
     if (r->pls_terrain_prog) glDeleteProgram(r->pls_terrain_prog);
     if (r->pls_inst_prog)    glDeleteProgram(r->pls_inst_prog);
@@ -888,7 +907,8 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
     uint32_t light_n = w->light_count;
     int use_grid     = (r->active_path == MK_PATH_PLS_CLUSTERED && r->pls_ready && r->pls_cluster_prog);
     int use_pls      = (use_grid || (r->active_path == MK_PATH_PLS_DEFERRED && r->pls_ready));
-    int use_amd_grid = (!use_pls && r->active_path == MK_PATH_FWD_CLUSTERED && r->amd_terrain_prog && r->amd_inst_prog);
+    int use_mali_fpk = (!use_pls && r->active_path == MK_PATH_MALI_FPK && r->mali_terrain_prog && r->mali_inst_prog);
+    int use_amd_grid = (!use_pls && !use_mali_fpk && r->active_path == MK_PATH_FWD_CLUSTERED && r->amd_terrain_prog && r->amd_inst_prog);
 
     if (inst_n > r->max_instances) inst_n = r->max_instances;
     if (light_n > MK_MAX_LIGHTS)   light_n = MK_MAX_LIGHTS;
@@ -923,7 +943,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, (GLsizei)r->map_h,
                     GL_RED, GL_UNSIGNED_BYTE, r->fow_pixels);
 
-    if (use_grid || use_amd_grid) {
+    if (use_grid || use_amd_grid || use_mali_fpk) {
         build_light_grid(r, w, light_n);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, r->light_grid_tex);
@@ -1048,8 +1068,12 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
 
         glDisable(GL_PLS_EXT);
         glDepthMask(GL_TRUE);
-    } else if (use_amd_grid) {
-        /* --- AMD RDNA 2/3 iGPU Specialized Forward+ Clustered (zero G-buffer DRAM, zero pow) --- */
+    } else if (use_mali_fpk || use_amd_grid) {
+        /* --- Specialized Forward+ Clustered (Mali FPK FP16 or AMD iGPU RDNA 2/3, zero G-buffer DRAM) --- */
+        GLuint t_prog = use_mali_fpk ? r->mali_terrain_prog : r->amd_terrain_prog;
+        GLuint i_prog = use_mali_fpk ? r->mali_inst_prog    : r->amd_inst_prog;
+        const ProgUniforms *tu = use_mali_fpk ? &r->mt_u : &r->at_u;
+        const ProgUniforms *iu = use_mali_fpk ? &r->mi_u : &r->ai_u;
         glEnable(GL_DEPTH_TEST);
         glDepthMask(GL_TRUE);
         glDepthFunc(GL_LESS);
@@ -1059,33 +1083,33 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         if (r->terrain_index_count > 0u) {
-            glUseProgram(r->amd_terrain_prog);
-            glUniformMatrix4fv(r->at_u.uViewProj, 1, GL_FALSE, w->cam.view_proj);
-            glUniform2f(r->at_u.uMapSize, (float)r->map_w, (float)r->map_h);
-            glUniform2i(r->at_u.uMapSizeI, (GLint)r->map_w, (GLint)r->map_h);
-            glUniform3fv(r->at_u.uEye, 1, w->cam.eye);
-            glUniform3fv(r->at_u.uSunDir, 1, sun_dir);
-            glUniform1i(r->at_u.uFoWTex, 0);
-            glUniform1i(r->at_u.uLightGridTex, 1);
+            glUseProgram(t_prog);
+            glUniformMatrix4fv(tu->uViewProj, 1, GL_FALSE, w->cam.view_proj);
+            glUniform2f(tu->uMapSize, (float)r->map_w, (float)r->map_h);
+            glUniform2i(tu->uMapSizeI, (GLint)r->map_w, (GLint)r->map_h);
+            glUniform3fv(tu->uEye, 1, w->cam.eye);
+            glUniform3fv(tu->uSunDir, 1, sun_dir);
+            glUniform1i(tu->uFoWTex, 0);
+            glUniform1i(tu->uLightGridTex, 1);
             if (light_n > 0u) {
-                glUniform4fv(r->at_u.uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
-                glUniform4fv(r->at_u.uLightColInt, (GLsizei)light_n, r->light_col_int);
+                glUniform4fv(tu->uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
+                glUniform4fv(tu->uLightColInt, (GLsizei)light_n, r->light_col_int);
             }
             glBindVertexArray(r->terrain_vao);
             glDrawElements(GL_TRIANGLES, (GLsizei)r->terrain_index_count, GL_UNSIGNED_INT, NULL);
             draws++;
         }
         if (total_inst > 0u) {
-            glUseProgram(r->amd_inst_prog);
-            glUniformMatrix4fv(r->ai_u.uViewProj, 1, GL_FALSE, w->cam.view_proj);
-            glUniform2i(r->ai_u.uMapSizeI, (GLint)r->map_w, (GLint)r->map_h);
-            glUniform3fv(r->ai_u.uEye, 1, w->cam.eye);
-            glUniform3fv(r->ai_u.uSunDir, 1, sun_dir);
-            glUniform1f(r->ai_u.uTime, sim_time);
-            glUniform1i(r->ai_u.uLightGridTex, 1);
+            glUseProgram(i_prog);
+            glUniformMatrix4fv(iu->uViewProj, 1, GL_FALSE, w->cam.view_proj);
+            glUniform2i(iu->uMapSizeI, (GLint)r->map_w, (GLint)r->map_h);
+            glUniform3fv(iu->uEye, 1, w->cam.eye);
+            glUniform3fv(iu->uSunDir, 1, sun_dir);
+            glUniform1f(iu->uTime, sim_time);
+            glUniform1i(iu->uLightGridTex, 1);
             if (light_n > 0u) {
-                glUniform4fv(r->ai_u.uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
-                glUniform4fv(r->ai_u.uLightColInt, (GLsizei)light_n, r->light_col_int);
+                glUniform4fv(iu->uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
+                glUniform4fv(iu->uLightColInt, (GLsizei)light_n, r->light_col_int);
             }
             draw_instanced_buckets(r, total_inst, &draws);
         }
@@ -1141,7 +1165,8 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         out_stats->lights_used      = light_n;
         out_stats->active_path      = use_grid ? MK_PATH_PLS_CLUSTERED
                                     : (use_pls ? MK_PATH_PLS_DEFERRED
-                                    : (use_amd_grid ? MK_PATH_FWD_CLUSTERED : MK_PATH_FORWARD));
+                                    : (use_mali_fpk ? MK_PATH_MALI_FPK
+                                    : (use_amd_grid ? MK_PATH_FWD_CLUSTERED : MK_PATH_FORWARD)));
     }
 }
 

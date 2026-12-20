@@ -21,7 +21,8 @@ typedef enum MK_RenderPath {
     MK_PATH_FORWARD       = 0,
     MK_PATH_PLS_DEFERRED  = 1,
     MK_PATH_PLS_CLUSTERED = 2,
-    MK_PATH_FWD_CLUSTERED = 3  /* AMD iGPU / desktop Forward+ world-space clustered */
+    MK_PATH_FWD_CLUSTERED = 3, /* AMD iGPU / desktop Forward+ world-space clustered */
+    MK_PATH_MALI_FPK      = 4  /* ARM Mali Valhall FPK Forward+ clustered FP16 */
 } MK_RenderPath;
 
 typedef enum MK_GpuProfile {
