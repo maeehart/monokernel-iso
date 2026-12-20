@@ -135,6 +135,7 @@ static void build_scene(int realtime, int stress_lights) {
 static const char *path_name(int p) {
     if (p == MK_PATH_PLS_CLUSTERED) return "PLS+GRID";
     if (p == MK_PATH_PLS_DEFERRED)  return "PLS";
+    if (p == MK_PATH_FWD_CLUSTERED) return "FWD+GRID";
     return "FWD";
 }
 
@@ -143,7 +144,9 @@ static void run_gpu_ab_bench(void) {
     int saved_lgt  = g_stress_lights;
     MK_RenderPath saved_path = mk_renderer_get_path(g_ren);
     const int frames = 40;
-    double fwd_ms = 0.0, pls_ms = 0.0, grid_ms = 0.0;
+    double fwd_ms = 0.0, fwdg_ms = 0.0, pls_ms = 0.0, grid_ms = 0.0;
+    double grid_sub_ms = 0.0, fwdg_sub_ms = 0.0;
+    uint32_t fwdg_draws = 0u, grid_draws = 0u;
     MK_RenderStats rs;
 
     /* Heavy overdraw + 48 dynamic overlapping point lights stress test */
@@ -162,8 +165,25 @@ static void run_gpu_ab_bench(void) {
         fwd_ms = (now_ms() - t0) / (double)frames;
     }
 
+    /* 2. Forward+ clustered top-8 light grid (no PLS, tests Mali FPK vs PLS overhead) */
+    if (mk_renderer_set_path(g_ren, MK_PATH_FWD_CLUSTERED)) {
+        for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+        {
+            double t0 = now_ms(), sub = 0.0;
+            for (int i = 0; i < frames; ++i) {
+                double s0 = now_ms();
+                mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs);
+                sub += now_ms() - s0;
+                glFinish();
+            }
+            fwdg_ms = (now_ms() - t0) / (double)frames;
+            fwdg_sub_ms = sub / (double)frames;
+            fwdg_draws = rs.draw_calls;
+        }
+    }
+
     if (g_caps.pls_ready) {
-        /* 2. On-chip PLS Deferred 48 lights (brute force, highp) */
+        /* 3. On-chip PLS Deferred 48 lights (brute force, highp) */
         mk_renderer_set_path(g_ren, MK_PATH_PLS_DEFERRED);
         for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
         {
@@ -172,25 +192,32 @@ static void run_gpu_ab_bench(void) {
             pls_ms = (now_ms() - t0) / (double)frames;
         }
 
-        /* 3. On-chip PLS Deferred + 12.8KB Top-8 Light Cluster Grid + FP16 ALU */
+        /* 4. On-chip PLS Deferred + 12.8KB Top-8 Light Cluster Grid + FP16 ALU */
         mk_renderer_set_path(g_ren, MK_PATH_PLS_CLUSTERED);
         for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
         {
-            double t0 = now_ms();
-            for (int i = 0; i < frames; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+            double t0 = now_ms(), sub = 0.0;
+            for (int i = 0; i < frames; ++i) {
+                double s0 = now_ms();
+                mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs);
+                sub += now_ms() - s0;
+                glFinish();
+            }
             grid_ms = (now_ms() - t0) / (double)frames;
+            grid_sub_ms = sub / (double)frames;
+            grid_draws = rs.draw_calls;
         }
         snprintf(g_bench_summary, sizeof(g_bench_summary),
-                 "48L %uint: FWD %.1f | PLS %.1f | PLS+G8 %.1fms (%.2fx)",
-                 rs.instances_drawn, fwd_ms, pls_ms, grid_ms,
+                 "48L(%u) %uint: FWD %.1f | FWD+G8 %.1f | PLS %.1f | PLS+G8 %.1fms (%.2fx)",
+                 rs.lights_used, rs.instances_drawn, fwd_ms, fwdg_ms, pls_ms, grid_ms,
                  fwd_ms / (grid_ms > 0.001 ? grid_ms : 0.001));
     } else {
         snprintf(g_bench_summary, sizeof(g_bench_summary),
-                 "48L %uint: FWD %.2fms | PLS n/a", rs.instances_drawn, fwd_ms);
+                 "48L(%u) %uint: FWD %.2fms | FWD+G8 %.2fms", rs.lights_used, rs.instances_drawn, fwd_ms, fwdg_ms);
     }
 
-    LOGI("GPU_BENCH %s | %dx%d | pitch=0.42 | draws=%u err=0x%x",
-         g_bench_summary, g_vw, g_vh, rs.draw_calls, (unsigned)glGetError());
+    LOGI("GPU_BENCH %s | %dx%d | pitch=0.42 | sub(fwdg=%.2f pls=%.2f) draws(fwdg=%u pls=%u) err=0x%x",
+         g_bench_summary, g_vw, g_vh, fwdg_sub_ms, grid_sub_ms, fwdg_draws, grid_draws, (unsigned)glGetError());
 
     build_scene(saved_mode, saved_lgt);
     mk_renderer_set_path(g_ren, saved_path);
