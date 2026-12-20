@@ -957,8 +957,10 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         r->light_col_int[i * 4u + 3u] = eff_int;
         if (pack_pre) {
             uint32_t o = (i + 1u) * 4u;
-            float inv_r2 = (l->radius > 1e-4f) ? (1.0f / (l->radius * l->radius)) : 0.0f;
+            float inv_r  = (l->radius > 1e-4f) ? (1.0f / l->radius) : 0.0f;
+            float inv_r2 = inv_r * inv_r;
             float cr = l->r * eff_int, cg = l->g * eff_int, cb = l->b * eff_int;
+            float pk_s = use_amd_grid ? inv_r : 1.0f;
             r->mali_lpos[o + 0u] = l->wx;
             r->mali_lpos[o + 1u] = l->wy;
             r->mali_lpos[o + 2u] = l->wz;
@@ -969,8 +971,8 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             r->mali_lcol[o + 3u] = 0.0f;
             r->mali_lpack[o + 0u] = pack_half2(l->wx, l->wy);
             r->mali_lpack[o + 1u] = pack_half2(l->wz, inv_r2);
-            r->mali_lpack[o + 2u] = pack_half2(cr, cg);
-            r->mali_lpack[o + 3u] = pack_half2(cb, 0.0f);
+            r->mali_lpack[o + 2u] = pack_half2(cr * pk_s, cg * pk_s);
+            r->mali_lpack[o + 3u] = pack_half2(cb * pk_s, 0.0f);
         }
     }
 
