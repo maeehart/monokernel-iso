@@ -93,17 +93,17 @@ make run
 
 | Render Path | GPU Frame Time | Speedup vs `FWD-48L` | Speedup vs `PLS+G8` | Draws | Notes |
 |---|---:|---:|---:|---:|---|
-| `FWD-48L` (brute-force forward) | 50.5 ms (19.8 fps) | 1.00× | — | 5 | Evaluates all 60 lights per fragment |
-| `PLS-48L` (on-chip PLS deferred, 12 B/px) | 47.7 ms (21.0 fps) | 1.06× | — | 7 | Valhall FPK already cuts most overdraw |
-| `PLS+G8` (PLS + top-8 cluster grid) | 18.6 ms (53.8 fps) | 2.72× | 1.00× | 7 | Zero G-buffer DRAM; PLS clear/read + `invViewProj` overhead |
-| `FWD+G8` (`highp` FP32, zero PLS) | 14.9 ms (67.1 fps) | 3.39× | 1.25× | 5 | Uses Valhall FPK instead of PLS |
-| **`MALI_FPK` (`render/kernels/mali_g57/`, Top-8)** | **8.2 ms (122 fps)** | **6.13×** | **2.26×** | **5** | Pure FP16, dummy-slot-0 branchless, quartic falloff, VS hoist, FoW early-out |
+| `FWD-48L` (brute-force forward) | 50.4 ms (19.8 fps) | 1.00× | — | 5 | Evaluates all 60 lights per fragment |
+| `PLS-48L` (on-chip PLS deferred, 12 B/px) | 47.6 ms (21.0 fps) | 1.06× | — | 7 | Valhall FPK already cuts most overdraw |
+| `PLS+G8` (PLS + top-8 cluster grid) | 18.6 ms (53.8 fps) | 2.71× | 1.00× | 7 | Zero G-buffer DRAM; PLS clear/read + `invViewProj` overhead |
+| `FWD+G8` (`highp` FP32, fused `AMD_IGPU` v4) | 8.5 ms (118 fps) | 5.93× | 2.19× | 5 | `highp` reference on Mali |
+| **`MALI_FPK` (`render/kernels/mali_g57/`, Top-8)** | **7.1 ms (141 fps)** | **7.07×** | **2.60×** | **5** | Pure FP16, `uvec4` `unpackHalf2x16`, fused quartic×`inv_d`, `ACES+sqrt`, VS varyings, `evalLightFlat`, FoW early-out |
 
-*(Optional `Top-4` probe measured `5.8 ms` / `172 fps`, `8.76×` vs `FWD` / `3.19×` vs `PLS+G8`; official benchmark keeps full `Top-8`. See [docs/HARDWARE_PROFILES.md](docs/HARDWARE_PROFILES.md) for the step-by-step H1–H7 log.)*
+*(Optional `Top-4` probe measured `5.8 ms` / `172 fps` pre-F5 (`8.76×` vs `FWD`); official benchmark keeps full `Top-8`. See [docs/HARDWARE_PROFILES.md](docs/HARDWARE_PROFILES.md) for the full H1–H7 + F1–F7 log.)*
 
-- **Cold launch:** `427 ms`. **Signed debug APK:** **`125 KB`** (`libmonokernel_iso.so`: **`110 KB`**).
+- **Cold launch:** `427 ms`. **Signed debug APK:** **`129 KB`** (`libmonokernel_iso.so`: **`113 KB`**).
 
-![Live 48-light Action skirmish at 89.2 fps on ARM Mali-G57 MC2 using MALI_FPK](docs/phone_mali_g57.png)
+![Live 48-light Action skirmish on ARM Mali-G57 MC2 using fused MALI_FPK](docs/phone_mali_g57.png)
 
 | Stage 3 `PLS+G8` Reference | Tactical Mode (Forward Baseline) |
 |---|---|
@@ -122,12 +122,14 @@ make run
 - Light scene (6 lights, 7 units, `960×540`): `9.39 ms` first frame (incl. terrain build), **`0.91 ms`** steady rotated frame (**~1,100 fps**), `5` draw calls, `err=0x0`.
 - **`BENCH-48L` (`48` static + `12` projectile lights = `60` total, `152` units, `pitch=0.42`, `40` frames `glFinish`, `err=0x0`):**
 
-| Resolution | `FWD-48L` (baseline) | `AMD+G8` v1 | `AMD+G8` v2 (`render/kernels/amd_igpu/`) | Speedup | Draws |
+| Resolution | `FWD-48L` (baseline) | `AMD+G8` v1 | `AMD+G8` v4 (`render/kernels/amd_igpu/`) | Speedup | Draws |
 |---:|---:|---:|---:|---:|---:|
-| `1920×1080` | 17.591 ms (56.8 fps) | 7.871 ms (127.0 fps) | **5.035 ms (198.6 fps)** | **3.49×** | 5 |
-| `2276×1080` | 18.785 ms (53.2 fps) | 8.500 ms (117.6 fps) | **5.381 ms (185.8 fps)** | **3.49×** | 5 |
+| `1920×1080` | 16.735 ms (59.8 fps) | 7.871 ms (127.0 fps) | **3.959 ms (252.6 fps)** | **4.23×** | 5 |
+| `2276×1080` | 17.824 ms (56.1 fps) | 8.500 ms (117.6 fps) | **4.237 ms (236.0 fps)** | **4.21×** | 5 |
 
-![AMD Raphael 2-CU iGPU BENCH-48L Forward+ clustered top-8 light grid v2](docs/bench_amd_g8.png)
+*(Optional `Top-4` probe on v3 hit `2.870 ms` / `348.5 fps` @ 1080p, `5.82×` vs `FWD-48L`.)*
+
+![AMD Raphael 2-CU iGPU BENCH-48L fused Forward+ clustered top-8 light grid v4](docs/bench_amd_g8.png)
 
 ### Build Android APK (Zero Gradle)
 
