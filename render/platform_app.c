@@ -116,7 +116,49 @@ static void build_compound_3d(MK_World *w, int realtime_skirmish) {
     w->stats.dirty_tiles = w->map_tiles;
 }
 
-static int run_headless(const char *shot_dir) {
+static void add_stress_48_lights(MK_World *w) {
+    uint32_t seed = 0xDEADBEEFu;
+    for (uint32_t i = w->static_light_count; i < 48u; ++i) {
+        float lx, ly, lz, cr, cg, cb;
+        seed = seed * 1664525u + 1013904223u; lx = 8.0f + (float)((seed >> 8) % 240u) * 0.1f;
+        seed = seed * 1664525u + 1013904223u; ly = 7.0f + (float)((seed >> 8) % 200u) * 0.1f;
+        lz = mk_sample_ground_z(w, lx, ly) + 1.6f + (float)(i & 3u) * 0.4f;
+        seed = seed * 1664525u + 1013904223u; cr = 0.25f + (float)((seed >> 8) % 75u) * 0.01f;
+        seed = seed * 1664525u + 1013904223u; cg = 0.25f + (float)((seed >> 8) % 75u) * 0.01f;
+        seed = seed * 1664525u + 1013904223u; cb = 0.25f + (float)((seed >> 8) % 75u) * 0.01f;
+        mk_add_static_light(w, lx, ly, lz, 8.5f, cr, cg, cb, 0.85f);
+    }
+}
+
+static void build_bench48_scene(MK_World *w, int vw, int vh) {
+    uint32_t seed = 0x517cc1b7u;
+    build_compound_3d(w, 0);
+    w->cfg.mode = MK_MODE_REALTIME;
+    for (uint32_t i = 0u; i < 180u; ++i) {
+        float rx, ry, vx, vy;
+        uint8_t team;
+        seed = seed * 1664525u + 1013904223u; rx = 11.5f + (float)((seed >> 8) % 160u) * 0.1f;
+        seed = seed * 1664525u + 1013904223u; ry =  8.0f + (float)((seed >> 8) % 160u) * 0.1f;
+        if (!(mk_get_tile(w, (int32_t)rx, (int32_t)ry) & MK_TILE_WALKABLE)) continue;
+        seed = seed * 1664525u + 1013904223u; vx = ((float)((seed >> 8) % 200u) / 100.0f - 1.0f) * 3.0f;
+        seed = seed * 1664525u + 1013904223u; vy = ((float)((seed >> 8) % 200u) / 100.0f - 1.0f) * 3.0f;
+        team = ((i % 6u) == 0u) ? MK_TEAM_PROJECTILE : MK_TEAM_ENEMY;
+        mk_spawn_entity(w, rx, ry, mk_sample_ground_z(w, rx, ry),
+                        team == MK_TEAM_PROJECTILE ? vx * 4.0f : vx,
+                        team == MK_TEAM_PROJECTILE ? vy * 4.0f : vy,
+                        0.0f, team == MK_TEAM_PROJECTILE ? 0.22f : 0.42f,
+                        50.0f, 0.0f, team, 0u,
+                        team == MK_TEAM_PROJECTILE ? MK_MESH_PROJECTILE : MK_MESH_ENEMY, 1u);
+    }
+    add_stress_48_lights(w);
+    mk_cam_init_default(&w->cam, 18.0f, 15.0f, 0.35f, (float)vw / (float)vh);
+    w->cam.pitch = 0.42f;
+    w->cam.distance = 17.5f;
+    mk_cam_update(&w->cam);
+    w->stats.dirty_tiles = w->map_tiles;
+}
+
+static int run_headless(const char *shot_dir, int bench48, int vw, int vh) {
     EGLDisplay dpy;
     EGLConfig cfg;
     EGLContext ctx;
@@ -137,10 +179,10 @@ static int run_headless(const char *shot_dir) {
         EGL_DEPTH_SIZE, 24,
         EGL_NONE
     };
-    const EGLint pbuf_attr[] = { EGL_WIDTH, WIN_W, EGL_HEIGHT, WIN_H, EGL_NONE };
+    const EGLint pbuf_attr[] = { EGL_WIDTH, vw, EGL_HEIGHT, vh, EGL_NONE };
     const EGLint ctx_attr[]  = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
 
-    MK_Config wcfg = { 2048u, 40u, 40u, 20u, 20u, 2.0f, 2048u, MK_MODE_TACTICAL };
+    MK_Config wcfg = { 4096u, 40u, 40u, 20u, 20u, 2.0f, 4096u, MK_MODE_TACTICAL };
     size_t req = mk_required_bytes(&wcfg, 0);
     void *mem = malloc(req);
     MK_World w;
@@ -150,7 +192,6 @@ static int run_headless(const char *shot_dir) {
     char path[512];
     double t0, t1;
 
-    /* Prefer EGL_PLATFORM_SURFACELESS_MESA (0x31DD) + FBO for headless Linux/CI */
     dpy = eglGetPlatformDisplay(0x31DD, EGL_DEFAULT_DISPLAY, NULL);
     if (dpy != EGL_NO_DISPLAY && eglInitialize(dpy, NULL, NULL)) {
         use_fbo = 1;
@@ -164,7 +205,6 @@ static int run_headless(const char *shot_dir) {
     }
     eglBindAPI(EGL_OPENGL_ES_API);
     if (!eglChooseConfig(dpy, use_fbo ? surfaceless_cfg_attr : pbuf_cfg_attr, &cfg, 1, &num_cfg) || num_cfg < 1) {
-        /* Some drivers allow config-less surfaceless contexts or pbuffer */
         if (!use_fbo) {
             fprintf(stderr, "EGL choose config failed\n");
             eglTerminate(dpy); free(mem);
@@ -193,11 +233,11 @@ static int run_headless(const char *shot_dir) {
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         glGenRenderbuffers(1, &color_rb);
         glBindRenderbuffer(GL_RENDERBUFFER, color_rb);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, WIN_W, WIN_H);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, vw, vh);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color_rb);
         glGenRenderbuffers(1, &depth_rb);
         glBindRenderbuffer(GL_RENDERBUFFER, depth_rb);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, WIN_W, WIN_H);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, vw, vh);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth_rb);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
             fprintf(stderr, "Offscreen FBO incomplete\n");
@@ -216,64 +256,78 @@ static int run_headless(const char *shot_dir) {
         return 1;
     }
 
-    printf("GLES3 Ready: %s | %s | fb_fetch=%d pls=%d aniso=%d\n",
-           caps.renderer_str, caps.version_str, caps.has_fb_fetch, caps.has_pls, caps.has_anisotropy);
+    printf("GLES3 Ready: %s | %s | fb_fetch=%d pls=%d pls_ready=%d aniso=%d\n",
+           caps.renderer_str, caps.version_str, caps.has_fb_fetch, caps.has_pls, caps.pls_ready, caps.has_anisotropy);
 
-    build_compound_3d(&w, 0);
+    if (bench48) {
+        const int warmup = 6, frames = 40;
+        double fwd_ms;
+        build_bench48_scene(&w, vw, vh);
+        mk_step_fused_soa(&w, 1.0f / 60.0f);
 
-    /* Shot 0: Classic 45-deg Wasteland 3 tactical 3D angle */
-    mk_step_fused_soa(&w, 1.0f / 60.0f);
-    t0 = now_ms();
-    mk_renderer_render(ren, &w, WIN_W, WIN_H, &rs);
-    glFinish();
-    t1 = now_ms();
-    snprintf(path, sizeof(path), "%s/shot_0_yaw45.ppm", shot_dir);
-    mk_renderer_read_ppm(WIN_W, WIN_H, path);
-    printf("[shot 0] yaw=45deg pitch=46deg | %.2f ms | draws=%u tris=%u inst=%u markers=%u rebuilds=%u vis=%u/%u\n",
-           t1 - t0, rs.draw_calls, rs.terrain_tris, rs.instances_drawn, rs.marker_instances,
-           rs.terrain_rebuilds, w.stats.visible_entities, w.stats.active_count);
+        mk_renderer_set_path(ren, MK_PATH_FORWARD);
+        for (int i = 0; i < warmup; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+        t0 = now_ms();
+        for (int i = 0; i < frames; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+        fwd_ms = (now_ms() - t0) / (double)frames;
+        printf("GPU_BENCH FWD-48L | %dx%d | lights=%u inst=%u markers=%u draws=%u | %.3f ms/frame (%.1f fps) | err=0x%x\n",
+               vw, vh, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls,
+               fwd_ms, 1000.0 / fwd_ms, (unsigned)glGetError());
+        if (shot_dir && shot_dir[0]) {
+            snprintf(path, sizeof(path), "%s/bench_fwd48.ppm", shot_dir);
+            mk_renderer_read_ppm(vw, vh, path);
+        }
+    } else {
+        build_compound_3d(&w, 0);
+        mk_step_fused_soa(&w, 1.0f / 60.0f);
+        t0 = now_ms();
+        mk_renderer_render(ren, &w, vw, vh, &rs);
+        glFinish();
+        t1 = now_ms();
+        snprintf(path, sizeof(path), "%s/shot_0_yaw45.ppm", shot_dir);
+        mk_renderer_read_ppm(vw, vh, path);
+        printf("[shot 0] yaw=45deg pitch=46deg | %.2f ms | draws=%u tris=%u inst=%u markers=%u rebuilds=%u vis=%u/%u\n",
+               t1 - t0, rs.draw_calls, rs.terrain_tris, rs.instances_drawn, rs.marker_instances,
+               rs.terrain_rebuilds, w.stats.visible_entities, w.stats.active_count);
 
-    /* Shot 1: Rotate +115 deg (proves true 3D view rotation + zero terrain rebuild!) */
-    mk_cam_orbit(&w.cam, 2.01f, -0.08f);
-    mk_step_fused_soa(&w, 1.0f / 60.0f);
-    t0 = now_ms();
-    mk_renderer_render(ren, &w, WIN_W, WIN_H, &rs);
-    glFinish();
-    t1 = now_ms();
-    snprintf(path, sizeof(path), "%s/shot_1_yaw160.ppm", shot_dir);
-    mk_renderer_read_ppm(WIN_W, WIN_H, path);
-    printf("[shot 1] yaw=160deg pitch=41deg | %.2f ms | draws=%u tris=%u inst=%u markers=%u rebuilds=%u\n",
-           t1 - t0, rs.draw_calls, rs.terrain_tris, rs.instances_drawn, rs.marker_instances, rs.terrain_rebuilds);
+        mk_cam_orbit(&w.cam, 2.01f, -0.08f);
+        mk_step_fused_soa(&w, 1.0f / 60.0f);
+        t0 = now_ms();
+        mk_renderer_render(ren, &w, vw, vh, &rs);
+        glFinish();
+        t1 = now_ms();
+        snprintf(path, sizeof(path), "%s/shot_1_yaw160.ppm", shot_dir);
+        mk_renderer_read_ppm(vw, vh, path);
+        printf("[shot 1] yaw=160deg pitch=41deg | %.2f ms | draws=%u tris=%u inst=%u markers=%u rebuilds=%u\n",
+               t1 - t0, rs.draw_calls, rs.terrain_tris, rs.instances_drawn, rs.marker_instances, rs.terrain_rebuilds);
 
-    /* Shot 2: Low dramatic action pitch (25 deg) zoomed in behind the low-cover squad */
-    w.cam.target[0] = 17.5f; w.cam.target[1] = 14.0f; w.cam.target[2] = 0.6f;
-    w.cam.yaw = -0.95f; w.cam.pitch = 0.44f; w.cam.distance = 13.5f;
-    mk_cam_update(&w.cam);
-    mk_step_fused_soa(&w, 1.0f / 60.0f);
-    mk_renderer_render(ren, &w, WIN_W, WIN_H, &rs);
-    snprintf(path, sizeof(path), "%s/shot_2_lowpitch.ppm", shot_dir);
-    mk_renderer_read_ppm(WIN_W, WIN_H, path);
-    printf("[shot 2] yaw=-54deg pitch=25deg zoom=13.5 | draws=%u inst=%u markers=%u rebuilds=%u\n",
-           rs.draw_calls, rs.instances_drawn, rs.marker_instances, rs.terrain_rebuilds);
+        w.cam.target[0] = 17.5f; w.cam.target[1] = 14.0f; w.cam.target[2] = 0.6f;
+        w.cam.yaw = -0.95f; w.cam.pitch = 0.44f; w.cam.distance = 13.5f;
+        mk_cam_update(&w.cam);
+        mk_step_fused_soa(&w, 1.0f / 60.0f);
+        mk_renderer_render(ren, &w, vw, vh, &rs);
+        snprintf(path, sizeof(path), "%s/shot_2_lowpitch.ppm", shot_dir);
+        mk_renderer_read_ppm(vw, vh, path);
+        printf("[shot 2] yaw=-54deg pitch=25deg zoom=13.5 | draws=%u inst=%u markers=%u rebuilds=%u\n",
+               rs.draw_calls, rs.instances_drawn, rs.marker_instances, rs.terrain_rebuilds);
 
-    /* Shot 3: Real-time 3D action skirmish mid-flight (rotated to showcase sniper deck + tracers!) */
-    build_compound_3d(&w, 1);
-    for (int t = 0; t < 20; ++t) mk_step_fused_soa(&w, 1.0f / 60.0f);
-    w.cam.yaw = 0.25f; w.cam.pitch = 0.72f; w.cam.distance = 23.0f;
-    mk_cam_update(&w.cam);
-    mk_renderer_render(ren, &w, WIN_W, WIN_H, &rs);
-    snprintf(path, sizeof(path), "%s/shot_3_realtime.ppm", shot_dir);
-    mk_renderer_read_ppm(WIN_W, WIN_H, path);
-    printf("[shot 3] realtime skirmish | draws=%u inst=%u markers=%u active=%u events=%u err=0x%x\n",
-           rs.draw_calls, rs.instances_drawn, rs.marker_instances, w.stats.active_count,
-           w.stats.events_emitted, (unsigned)glGetError());
+        build_compound_3d(&w, 1);
+        for (int t = 0; t < 20; ++t) mk_step_fused_soa(&w, 1.0f / 60.0f);
+        w.cam.yaw = 0.25f; w.cam.pitch = 0.72f; w.cam.distance = 23.0f;
+        mk_cam_update(&w.cam);
+        mk_renderer_render(ren, &w, vw, vh, &rs);
+        snprintf(path, sizeof(path), "%s/shot_3_realtime.ppm", shot_dir);
+        mk_renderer_read_ppm(vw, vh, path);
+        printf("[shot 3] realtime skirmish | draws=%u inst=%u markers=%u active=%u events=%u err=0x%x\n",
+               rs.draw_calls, rs.instances_drawn, rs.marker_instances, w.stats.active_count,
+               w.stats.events_emitted, (unsigned)glGetError());
 
-    /* Verify exact 3D ground ray picking */
-    {
-        float hit[3];
-        if (mk_cam_pick_ground(&w.cam, 0.0f, 0.0f, w.cam.target[2], hit)) {
-            printf("Pick check (center NDC -> ground z=%.2f): (%.2f, %.2f, %.2f) vs target (%.2f, %.2f, %.2f)\n",
-                   w.cam.target[2], hit[0], hit[1], hit[2], w.cam.target[0], w.cam.target[1], w.cam.target[2]);
+        {
+            float hit[3];
+            if (mk_cam_pick_ground(&w.cam, 0.0f, 0.0f, w.cam.target[2], hit)) {
+                printf("Pick check (center NDC -> ground z=%.2f): (%.2f, %.2f, %.2f) vs target (%.2f, %.2f, %.2f)\n",
+                       w.cam.target[2], hit[0], hit[1], hit[2], w.cam.target[0], w.cam.target[1], w.cam.target[2]);
+            }
         }
     }
 
@@ -453,11 +507,17 @@ static int run_x11(void) {
 }
 
 int main(int argc, char **argv) {
-    int headless = 0;
+    int headless = 0, bench48 = 0;
+    int vw = WIN_W, vh = WIN_H;
     const char *shots = "build";
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--headless") == 0) headless = 1;
+        else if (strcmp(argv[i], "--bench48") == 0) { headless = 1; bench48 = 1; }
         else if (strcmp(argv[i], "--shots") == 0 && i + 1 < argc) shots = argv[++i];
+        else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
+            int tw = 0, th = 0;
+            if (sscanf(argv[++i], "%dx%d", &tw, &th) == 2 && tw > 64 && th > 64) { vw = tw; vh = th; }
+        }
     }
-    return headless ? run_headless(shots) : run_x11();
+    return headless ? run_headless(shots, bench48, vw, vh) : run_x11();
 }
