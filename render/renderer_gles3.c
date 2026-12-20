@@ -670,8 +670,8 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         fetch_uniforms(r->amd_inst_prog, &r->ai_u);
     }
 
-    r->mali_terrain_prog = link_program(TERRAIN_VS, MALI_FWD_TERRAIN_FS, 0);
-    r->mali_inst_prog    = link_program(INST_VS,    MALI_FWD_INST_FS,    0);
+    r->mali_terrain_prog = link_program(MALI_FWD_TERRAIN_VS, MALI_FWD_TERRAIN_FS, 0);
+    r->mali_inst_prog    = link_program(MALI_FWD_INST_VS,    MALI_FWD_INST_FS,    0);
     if (r->mali_terrain_prog && r->mali_inst_prog) {
         fetch_uniforms(r->mali_terrain_prog, &r->mt_u);
         fetch_uniforms(r->mali_inst_prog, &r->mi_u);
