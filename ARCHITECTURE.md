@@ -1,0 +1,103 @@
+# Monokernel Iso Engine — Architecture & Design Notes
+
+> **Hobby Project:** Personal experimental engine written for learning and fun — not production software and not affiliated with any employer.
+
+Hyper-optimized, zero-allocation **3D top-down / angled-camera** game engine foundation targeting **mobile TBDR GPUs (Android/iOS)** and **low-end PCs (integrated graphics)**, inspired by persistent monokernel design from GPU LLM inference.
+
+Designed for **both**:
+- **Turn-based tactical RPGs** (e.g., *Wasteland 3*, *XCOM*, *Fallout 1/2*): cover, elevation-aware DDA line-of-sight, bitset fog-of-war, AP/turn state, dirty-bit cached terrain mesh.
+- **Real-time 3D action games** (e.g., *Hades*/*Diablo*/twin-stick): high entity counts, flat spatial-grid separation, projectiles, instanced rendering, predictable frame pacing with zero heap stalls.
+
+---
+
+## 1. Should We Implement This in Rattle?
+
+**Short answer: No for the engine core or renderer; optionally yes later for isolated x86-64 CPU hot kernels.**
+
+Anthropic released **Rattle** (`anthropics/rattle`, Apache-2.0) on **December 17, 2026** as an explicitly **unmaintained research preview** combining a Rust-like language with dependently-typed verification (`AnTT`) down to x86-64 machine bytes.
+
+| Requirement for This Engine | Rattle (Dec 2026) | Verdict |
+|---|---|---|
+| **Mobile phones (ARM64 Android/iOS)** | x86-64 Linux (AVX2, musl) only; ARM64/Android is only a community request | Blocker |
+| **Low-end PCs (Windows / Linux / WASM)** | Linux x86-64 only (no Windows/macOS/WASM official target) | Blocker |
+| **GPU / shaders (Vulkan / SPIR-V / WGSL / GLES3)** | CPU x86-64 model only; no GPU backend or shader compilation | Blocker |
+| **Platform / window / audio FFI** | No verified FFI (`repr(C)` enums, `repr(packed)`, unions, `asm!` missing; C calls are unverified axioms) | Friction |
+| **Fast iteration & maintenance** | Unmaintained preview; full source bootstrap takes hours on 32 GiB RAM | Risk |
+| **SIMD + contract-elided hot CPU math** | Strong (`Simd<T, N>`, verified raytracer & AVX-512 zlib beating `libdeflate`) | Great niche |
+
+**Where Rattle *could* fit later:** behind a clean C ABI boundary for pure, deterministic x86-64 CPU microkernels (e.g., custom asset decompression, fixed-point tactical math/LOS verifier). It should **not** be the engine foundation.
+
+---
+
+## 2. Language Choice: C99 Core Now vs Rust vs Zig
+
+| Option | Vibe-Coding Safety | Binary Size / Startup | Cross-Platform (Android/PC/WASM) | Iteration Speed |
+|---|---|---|---|---|
+| **C99 Core + Thin Platform Backend** | Lower unless disciplined (sanitizers + strict arena + invariants) | **Tiny** (~40–80 KB total) | **Universal** (NDK, GCC/Clang, Emscripten, direct Vulkan/GLES3/JNI/Rust FFI) | **< 0.2 s rebuild** |
+| **Rust (`wgpu` / `ash`)** | **Highest** (borrow checker catches bugs at compile time) | Small–Medium | Excellent (`aarch64-linux-android`, `wasm32`, desktop) | Slower incremental compiles |
+| **Zig** | High (explicit allocator, safety checks, comptime SoA) | **Tiny** | **Excellent** (built-in cross-compile) | Fast |
+
+**Decision:** Start the **simulation & culling core in freestanding C99** (zero `malloc`, zero OS headers, caller-owned arena) because:
+1. It compiles and benchmarks in **< 0.2 s** with zero external dependencies.
+2. The C99 ABI lets us wrap it cleanly in **Rust (`wgpu`/Android)**, **Kotlin/JNI**, **Swift**, **WASM**, or even link a future **Rattle** x86-64 microkernel — zero lock-in.
+3. Every performance optimization (hot/cold SoA split, alignment, branchless updates, exact cache footprint) is 100% transparent.
+
+---
+
+## 3. Translating Persistent Monokernels → Mobile TBDR & Low-End PCs
+
+On datacenter GPUs running LLM decode, persistent monokernels win by:
+- Eliminating dozens/hundreds of kernel launch bubbles.
+- Keeping tensors/activations resident in on-chip SRAM/LDS/registers with producer-consumer handoffs.
+
+On **mobile TBDR GPUs (Adreno, Mali, Apple Silicon)**, running a literal infinite persistent compute megakernel *fights* the hardware:
+- Smaller register files crush occupancy if you cram all shading/material/queue logic into one shader.
+- Hardware schedulers, thermal power-gating, and Android/iOS GPU watchdogs kill long-running unyielding kernels.
+- Raw compute bypasses the **on-chip tile buffer** — mobile's biggest hardware superpower.
+
+### The Right Translation (Same Core Win, Zero Hardware Fight)
+
+```mermaid
+flowchart LR
+    subgraph CPU["CPU Persistent Slab (Zero Heap Allocs)"]
+        A["Hot 3D SoA Entities + Tile Heights + 2 KB FoW Bitsets"] --> B["mk_step_fused_soa()\n(Move + Collide + CSR Grid + 3D LoS/FoW + Combat + 6-Plane Cull)"]
+    end
+    B -->|"1 contiguous upload:\nMK_Instance[] (32B aligned, no mat4)"| C["GPU Compute (Optional)\n1 Bounded Subgroup Cull/Indirect Dispatch"]
+    C -->|"Instanced / Indirect Draw"| D["GPU Single-Pass Render\n(GLES 3.0+ / Vulkan 1.4 local_read / Subpass)"]
+    subgraph SRAM["On-Chip Tile SRAM (Zero DRAM G-Buffer Traffic)"]
+        D --> E["Lighting + AO + Soft FoW + Haze + ACES Tonemap"]
+    end
+    E -->|"1 color store only"| F["Display Swapchain"]
+```
+
+1. **Single-Pass On-Chip Render "Monokernel"**
+   - Current backend: single-pass **GLES 3.0+** (zero G-buffer DRAM writes).
+   - Planned Vulkan path: **Vulkan 1.4 / `VK_KHR_dynamic_rendering_local_read`** (fallback: subpasses or GLES3 `EXT_shader_pixel_local_storage`) with `STORE_OP_DONT_CARE` transient G-buffer attachments.
+2. **Bounded Fused Compute / CPU Sim "Monokernel"**
+   - **Never** spin infinitely (watchdog/thermal safe). Run a deterministic, bounded per-frame tick.
+   - Fuse **movement + terrain snap + map collision + cover + counting-sort CSR spatial grid + elevation-aware DDA LoS/FoW + neighbor separation + combat + 6-plane 3D frustum cull + 32B `MK_Instance` emit** over one pre-allocated arena.
+3. **Dirty-Bit Cached Static 3D Terrain Mesh**
+   - Top-down maps are mostly static geometry. Track an `atlas_dirty_bits` bitset (2 KB for 128×128 tiles!) so terrain/walls/barricades only re-bake when mutated — never on camera rotation.
+4. **Hot/Cold SoA Split + 32-Byte Coalesced 3D Instances**
+   - Hot tick arrays stay compact and 64-byte aligned. Cold RPG stats stay separate so combat/UI fields never pollute L1 during movement/culling.
+   - Vertex shader reconstructs yaw rotation directly from quantized `yaw_u16` — half the bandwidth of uploading a 64-byte `mat4` per instance.
+
+---
+
+## 4. Target Hardware Envelope
+
+| Target Class | Typical GPU Architecture | Goal |
+|---|---|---|
+| **Mobile ARM64 (Android/iOS)** | Adreno / Mali / Apple TBDR (GLES 3.x / Vulkan 1.3+) | 60 fps sustained, minimal DRAM BW & thermals |
+| **Low-end mini-PC / laptop** | Intel N100 UHD / older iGPU (shared RAM) | 1080p60+ with minimal memory bandwidth |
+| **Discrete desktop GPU** | RDNA / GeForce / Arc (Vulkan 1.4) | Shader dev, profiling, stress tests |
+
+---
+
+## 5. Roadmap
+
+- [x] **Stage 0:** Freestanding C99 persistent-arena SoA sim core (`core/`), fused `mk_step_fused_soa()` vs `mk_step_baseline_aos()` benchmark (`bench/`), determinism/invariant tests (`tests/`), and reference Vulkan/compute shaders (`shaders/`).
+- [x] **Stage 1 (3D + live GLES3/EGL/X11):** Right-handed Z-up 3D with full 360° orbit camera (`yaw`/`pitch`/`zoom`/camera-relative pan), 6-plane frustum culling, exact ground ray picking, elevation-aware LoS/FoW, 32-byte 3D `MK_Instance`, live GLES 3.0+ renderer (`render/`) with unified mega VBO/IBO, dirty-bit cached terrain mesh, single-pass lighting + soft FoW + ACES tonemap, interactive X11 window, and headless EGL 1.5 surfaceless FBO mode.
+- [ ] **Stage 2:** Android NDK APK wrapper (swap X11 window for `ANativeWindow` + touch orbit/pinch-zoom/tap-move).
+- [ ] **Stage 3:** Vulkan 1.3/1.4 (`VK_KHR_dynamic_rendering_local_read`) backend + subgroup compute cull (`sim_cull_emit.comp`), dynamic point lights/shadows, animated 3D meshes / glTF loader, and audio.
+- [ ] **Stage 4:** Optional **Rust** game-logic/scripting wrapper OR **Rattle** x86-64 verified microkernel over the C ABI.

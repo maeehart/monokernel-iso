@@ -1,0 +1,456 @@
+#define _POSIX_C_SOURCE 199309L
+
+#include "monokernel.h"
+#include "renderer_gles3.h"
+
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+#include <X11/Xlib.h>
+#include <X11/keysym.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+/*
+ * Monokernel 3D App Shell:
+ *   --headless --shots <dir>   Renders 4 rotated 3D verification frames via EGL pbuffer/FBO.
+ *   (default)                  Opens interactive 1280x720 X11 + EGL window:
+ *                                WASD        camera-relative pan
+ *                                Q / E       360-deg 3D yaw orbit (or right-mouse drag)
+ *                                R / F       3D pitch tilt
+ *                                Wheel +/-   zoom
+ *                                Left-click  3D ground ray-pick (moves squad leader!)
+ *                                Space       fire tracer burst toward picked target
+ *                                M / Tab     toggle Tactical (Wasteland 3) <-> Real-Time Action
+ *                                Esc         quit
+ */
+
+#define WIN_W 960
+#define WIN_H 540
+
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec * 1e-6;
+}
+
+static void build_compound_3d(MK_World *w, int realtime_skirmish) {
+    uint32_t seed = 0x517cc1b7u;
+    mk_world_reset(w);
+    memset(w->tiles, MK_TILE_WALKABLE | MK_TILE_DIRTY_ATLAS, w->map_tiles);
+    for (uint32_t i = 0u; i < w->map_tiles; ++i) {
+        w->tile_height[i] = 0.0f;
+        mk_bitset_set(w->atlas_dirty_bits, i);
+    }
+
+    /* Elevated sniper overlook deck on the east side (proves true 3D elevation + LoS!) */
+    for (uint32_t y = 10u; y <= 16u; ++y) {
+        for (uint32_t x = 23u; x <= 28u; ++x) {
+            mk_set_tile_height(w, x, y, 1.35f);
+        }
+    }
+    /* Perimeter high-cover concrete bunker walls with doorway at x=17..19 */
+    for (uint32_t x = 10u; x <= 26u; ++x) {
+        if (x < 17u || x > 19u) mk_set_tile(w, x, 19u, MK_TILE_HIGH_COVER);
+    }
+    for (uint32_t y = 9u; y <= 18u; ++y) mk_set_tile(w, 10u, y, MK_TILE_HIGH_COVER);
+    /* Low-cover sandbag barricades (blocks movement, grants cover, allows sight over!) */
+    for (uint32_t x = 12u; x <= 16u; ++x) mk_set_tile(w, x, 13u, MK_TILE_LOW_COVER);
+    for (uint32_t x = 19u; x <= 22u; ++x) mk_set_tile(w, x, 14u, MK_TILE_LOW_COVER);
+    /* Difficult rubble lane */
+    for (uint32_t y = 11u; y <= 16u; ++y) mk_set_tile(w, 21u, y, MK_TILE_DIFFICULT | MK_TILE_WALKABLE);
+
+    /* Squad (IDs 0..2) */
+    mk_spawn_entity(w, 14.5f, 12.1f, 0.0f, 0.2f, 1.0f, 0.0f, 0.42f, 120.0f, 12.5f,
+                    MK_TEAM_SQUAD, MK_ENT_HAS_VISION | MK_ENT_SELECTABLE, MK_MESH_RANGER, 0u);
+    mk_spawn_entity(w, 18.2f, 13.4f, 0.0f, 0.0f, 1.0f, 0.0f, 0.42f, 120.0f, 12.5f,
+                    MK_TEAM_SQUAD, MK_ENT_HAS_VISION | MK_ENT_SELECTABLE, MK_MESH_RANGER, 0u);
+    mk_spawn_entity(w, 25.5f, 13.2f, mk_sample_ground_z(w, 25.5f, 13.2f), -1.0f, 0.3f, 0.0f,
+                    0.42f, 120.0f, 15.0f, MK_TEAM_SQUAD, MK_ENT_HAS_VISION | MK_ENT_SELECTABLE, MK_MESH_RANGER, 0u);
+
+    /* Enemies: behind low cover, outside doorway, hidden behind solid wall, flanking deck */
+    mk_spawn_entity(w, 14.6f, 15.2f, 0.0f, -0.1f, -1.0f, 0.0f, 0.45f, 65.0f, 0.0f, MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
+    mk_spawn_entity(w, 18.3f, 21.8f, 0.0f,  0.0f, -1.0f, 0.0f, 0.45f, 65.0f, 0.0f, MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
+    mk_spawn_entity(w, 12.5f, 22.8f, 0.0f,  0.8f, -0.4f, 0.0f, 0.45f, 65.0f, 0.0f, MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
+    mk_spawn_entity(w, 20.5f, 16.5f, 0.0f, -0.8f, -0.6f, 0.0f, 0.45f, 65.0f, 0.0f, MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
+
+    /* Tracer bolt */
+    mk_spawn_entity(w, 18.2f, 16.8f, 0.1f, 0.0f, 14.0f, 0.0f, 0.22f, 1.0f, 0.0f, MK_TEAM_PROJECTILE, 0u, MK_MESH_PROJECTILE, 2u);
+
+    if (realtime_skirmish) {
+        w->cfg.mode = MK_MODE_REALTIME;
+        for (uint32_t i = 0u; i < 64u; ++i) {
+            float rx, ry, vx, vy;
+            uint8_t team;
+            seed = seed * 1664525u + 1013904223u;
+            rx = 11.5f + (float)((seed >> 8) % 160u) * 0.1f;
+            seed = seed * 1664525u + 1013904223u;
+            ry = 8.0f + (float)((seed >> 8) % 160u) * 0.1f;
+            if (!(mk_get_tile(w, (int32_t)rx, (int32_t)ry) & MK_TILE_WALKABLE)) continue;
+            seed = seed * 1664525u + 1013904223u;
+            vx = ((float)((seed >> 8) % 200u) / 100.0f - 1.0f) * 3.0f;
+            seed = seed * 1664525u + 1013904223u;
+            vy = ((float)((seed >> 8) % 200u) / 100.0f - 1.0f) * 3.0f;
+            team = ((i % 5u) == 0u) ? MK_TEAM_PROJECTILE : MK_TEAM_ENEMY;
+            mk_spawn_entity(w, rx, ry, mk_sample_ground_z(w, rx, ry),
+                            team == MK_TEAM_PROJECTILE ? vx * 4.0f : vx,
+                            team == MK_TEAM_PROJECTILE ? vy * 4.0f : vy,
+                            0.0f, team == MK_TEAM_PROJECTILE ? 0.22f : 0.42f,
+                            50.0f, 0.0f, team, 0u,
+                            team == MK_TEAM_PROJECTILE ? MK_MESH_PROJECTILE : MK_MESH_ENEMY, 1u);
+        }
+    } else {
+        w->cfg.mode = MK_MODE_TACTICAL;
+    }
+
+    mk_cam_init_default(&w->cam, 18.0f, 15.0f, 0.35f, (float)WIN_W / (float)WIN_H);
+    w->stats.dirty_tiles = w->map_tiles;
+}
+
+static int run_headless(const char *shot_dir) {
+    EGLDisplay dpy;
+    EGLConfig cfg;
+    EGLContext ctx;
+    EGLSurface surf = EGL_NO_SURFACE;
+    EGLint num_cfg = 0;
+    GLuint fbo = 0u, color_rb = 0u, depth_rb = 0u;
+    int use_fbo = 0;
+    const EGLint surfaceless_cfg_attr[] = {
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+        EGL_DEPTH_SIZE, 24,
+        EGL_NONE
+    };
+    const EGLint pbuf_cfg_attr[] = {
+        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+        EGL_DEPTH_SIZE, 24,
+        EGL_NONE
+    };
+    const EGLint pbuf_attr[] = { EGL_WIDTH, WIN_W, EGL_HEIGHT, WIN_H, EGL_NONE };
+    const EGLint ctx_attr[]  = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+
+    MK_Config wcfg = { 2048u, 40u, 40u, 20u, 20u, 2.0f, 2048u, MK_MODE_TACTICAL };
+    size_t req = mk_required_bytes(&wcfg, 0);
+    void *mem = malloc(req);
+    MK_World w;
+    MK_RenderCaps caps;
+    MK_RenderStats rs;
+    MK_Renderer *ren;
+    char path[512];
+    double t0, t1;
+
+    /* Prefer EGL_PLATFORM_SURFACELESS_MESA (0x31DD) + FBO for headless Linux/CI */
+    dpy = eglGetPlatformDisplay(0x31DD, EGL_DEFAULT_DISPLAY, NULL);
+    if (dpy != EGL_NO_DISPLAY && eglInitialize(dpy, NULL, NULL)) {
+        use_fbo = 1;
+    } else {
+        dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+        if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL)) {
+            fprintf(stderr, "EGL init failed\n");
+            free(mem);
+            return 1;
+        }
+    }
+    eglBindAPI(EGL_OPENGL_ES_API);
+    if (!eglChooseConfig(dpy, use_fbo ? surfaceless_cfg_attr : pbuf_cfg_attr, &cfg, 1, &num_cfg) || num_cfg < 1) {
+        /* Some drivers allow config-less surfaceless contexts or pbuffer */
+        if (!use_fbo) {
+            fprintf(stderr, "EGL choose config failed\n");
+            eglTerminate(dpy); free(mem);
+            return 1;
+        }
+        cfg = (EGLConfig)0;
+    }
+    if (!use_fbo) {
+        surf = eglCreatePbufferSurface(dpy, cfg, pbuf_attr);
+        if (surf == EGL_NO_SURFACE) {
+            fprintf(stderr, "EGL pbuffer surface failed\n");
+            eglTerminate(dpy); free(mem);
+            return 1;
+        }
+    }
+    ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctx_attr);
+    if (ctx == EGL_NO_CONTEXT || !eglMakeCurrent(dpy, surf, surf, ctx)) {
+        fprintf(stderr, "EGL context failed (err=0x%x)\n", (unsigned)eglGetError());
+        if (surf != EGL_NO_SURFACE) eglDestroySurface(dpy, surf);
+        eglTerminate(dpy); free(mem);
+        return 1;
+    }
+
+    if (use_fbo) {
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glGenRenderbuffers(1, &color_rb);
+        glBindRenderbuffer(GL_RENDERBUFFER, color_rb);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, WIN_W, WIN_H);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color_rb);
+        glGenRenderbuffers(1, &depth_rb);
+        glBindRenderbuffer(GL_RENDERBUFFER, depth_rb);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, WIN_W, WIN_H);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth_rb);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            fprintf(stderr, "Offscreen FBO incomplete\n");
+            return 1;
+        }
+    }
+
+    if (!mem || !mk_world_init(&w, &wcfg, mem, req, 0)) {
+        fprintf(stderr, "World init failed\n");
+        return 1;
+    }
+
+    ren = mk_renderer_create(wcfg.max_instances, wcfg.map_w, wcfg.map_h, &caps);
+    if (!ren) {
+        fprintf(stderr, "Renderer create failed\n");
+        return 1;
+    }
+
+    printf("GLES3 Ready: %s | %s | fb_fetch=%d pls=%d aniso=%d\n",
+           caps.renderer_str, caps.version_str, caps.has_fb_fetch, caps.has_pls, caps.has_anisotropy);
+
+    build_compound_3d(&w, 0);
+
+    /* Shot 0: Classic 45-deg Wasteland 3 tactical 3D angle */
+    mk_step_fused_soa(&w, 1.0f / 60.0f);
+    t0 = now_ms();
+    mk_renderer_render(ren, &w, WIN_W, WIN_H, &rs);
+    glFinish();
+    t1 = now_ms();
+    snprintf(path, sizeof(path), "%s/shot_0_yaw45.ppm", shot_dir);
+    mk_renderer_read_ppm(WIN_W, WIN_H, path);
+    printf("[shot 0] yaw=45deg pitch=46deg | %.2f ms | draws=%u tris=%u inst=%u markers=%u rebuilds=%u vis=%u/%u\n",
+           t1 - t0, rs.draw_calls, rs.terrain_tris, rs.instances_drawn, rs.marker_instances,
+           rs.terrain_rebuilds, w.stats.visible_entities, w.stats.active_count);
+
+    /* Shot 1: Rotate +115 deg (proves true 3D view rotation + zero terrain rebuild!) */
+    mk_cam_orbit(&w.cam, 2.01f, -0.08f);
+    mk_step_fused_soa(&w, 1.0f / 60.0f);
+    t0 = now_ms();
+    mk_renderer_render(ren, &w, WIN_W, WIN_H, &rs);
+    glFinish();
+    t1 = now_ms();
+    snprintf(path, sizeof(path), "%s/shot_1_yaw160.ppm", shot_dir);
+    mk_renderer_read_ppm(WIN_W, WIN_H, path);
+    printf("[shot 1] yaw=160deg pitch=41deg | %.2f ms | draws=%u tris=%u inst=%u markers=%u rebuilds=%u\n",
+           t1 - t0, rs.draw_calls, rs.terrain_tris, rs.instances_drawn, rs.marker_instances, rs.terrain_rebuilds);
+
+    /* Shot 2: Low dramatic action pitch (25 deg) zoomed in behind the low-cover squad */
+    w.cam.target[0] = 17.5f; w.cam.target[1] = 14.0f; w.cam.target[2] = 0.6f;
+    w.cam.yaw = -0.95f; w.cam.pitch = 0.44f; w.cam.distance = 13.5f;
+    mk_cam_update(&w.cam);
+    mk_step_fused_soa(&w, 1.0f / 60.0f);
+    mk_renderer_render(ren, &w, WIN_W, WIN_H, &rs);
+    snprintf(path, sizeof(path), "%s/shot_2_lowpitch.ppm", shot_dir);
+    mk_renderer_read_ppm(WIN_W, WIN_H, path);
+    printf("[shot 2] yaw=-54deg pitch=25deg zoom=13.5 | draws=%u inst=%u markers=%u rebuilds=%u\n",
+           rs.draw_calls, rs.instances_drawn, rs.marker_instances, rs.terrain_rebuilds);
+
+    /* Shot 3: Real-time 3D action skirmish mid-flight (rotated to showcase sniper deck + tracers!) */
+    build_compound_3d(&w, 1);
+    for (int t = 0; t < 20; ++t) mk_step_fused_soa(&w, 1.0f / 60.0f);
+    w.cam.yaw = 0.25f; w.cam.pitch = 0.72f; w.cam.distance = 23.0f;
+    mk_cam_update(&w.cam);
+    mk_renderer_render(ren, &w, WIN_W, WIN_H, &rs);
+    snprintf(path, sizeof(path), "%s/shot_3_realtime.ppm", shot_dir);
+    mk_renderer_read_ppm(WIN_W, WIN_H, path);
+    printf("[shot 3] realtime skirmish | draws=%u inst=%u markers=%u active=%u events=%u err=0x%x\n",
+           rs.draw_calls, rs.instances_drawn, rs.marker_instances, w.stats.active_count,
+           w.stats.events_emitted, (unsigned)glGetError());
+
+    /* Verify exact 3D ground ray picking */
+    {
+        float hit[3];
+        if (mk_cam_pick_ground(&w.cam, 0.0f, 0.0f, w.cam.target[2], hit)) {
+            printf("Pick check (center NDC -> ground z=%.2f): (%.2f, %.2f, %.2f) vs target (%.2f, %.2f, %.2f)\n",
+                   w.cam.target[2], hit[0], hit[1], hit[2], w.cam.target[0], w.cam.target[1], w.cam.target[2]);
+        }
+    }
+
+    mk_renderer_destroy(ren);
+    if (use_fbo) {
+        glDeleteRenderbuffers(1, &depth_rb);
+        glDeleteRenderbuffers(1, &color_rb);
+        glDeleteFramebuffers(1, &fbo);
+    }
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroyContext(dpy, ctx);
+    if (surf != EGL_NO_SURFACE) eglDestroySurface(dpy, surf);
+    eglTerminate(dpy);
+    free(mem);
+    return 0;
+}
+
+static int run_x11(void) {
+    Display *xdpy = XOpenDisplay(NULL);
+    Window root, win;
+    XSetWindowAttributes swa;
+    Atom wm_delete;
+    EGLDisplay edpy;
+    EGLConfig ecfg;
+    EGLContext ectx;
+    EGLSurface esurf;
+    EGLint num_cfg = 0;
+    const EGLint cfg_attr[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+        EGL_DEPTH_SIZE, 24,
+        EGL_NONE
+    };
+    const EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+
+    MK_Config wcfg = { 4096u, 40u, 40u, 20u, 20u, 2.0f, 4096u, MK_MODE_TACTICAL };
+    size_t req = mk_required_bytes(&wcfg, 0);
+    void *mem = malloc(req);
+    MK_World w;
+    MK_RenderCaps caps;
+    MK_Renderer *ren;
+    int running = 1, cur_w = WIN_W, cur_h = WIN_H;
+    int keys[8] = {0}; /* W,S,A,D,Q,E,R,F */
+    int drag_rot = 0, last_mx = 0, last_my = 0;
+    float pick_target[3] = { 18.0f, 15.0f, 0.0f };
+    double prev_t;
+
+    if (!xdpy) {
+        fprintf(stderr, "No X11 DISPLAY available. Run with --headless --shots <dir>\n");
+        free(mem);
+        return 1;
+    }
+
+    root = DefaultRootWindow(xdpy);
+    swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
+                     ButtonReleaseMask | PointerMotionMask | StructureNotifyMask;
+    win = XCreateWindow(xdpy, root, 0, 0, WIN_W, WIN_H, 0, CopyFromParent, InputOutput,
+                        CopyFromParent, CWEventMask, &swa);
+    XStoreName(xdpy, win, "Monokernel 3D — WASD pan | Q/E or R-drag rotate | R/F tilt | Click move | Space fire | Tab mode");
+    wm_delete = XInternAtom(xdpy, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(xdpy, win, &wm_delete, 1);
+    XMapWindow(xdpy, win);
+
+    edpy = eglGetDisplay((EGLNativeDisplayType)xdpy);
+    eglInitialize(edpy, NULL, NULL);
+    eglBindAPI(EGL_OPENGL_ES_API);
+    eglChooseConfig(edpy, cfg_attr, &ecfg, 1, &num_cfg);
+    esurf = eglCreateWindowSurface(edpy, ecfg, (EGLNativeWindowType)win, NULL);
+    ectx  = eglCreateContext(edpy, ecfg, EGL_NO_CONTEXT, ctx_attr);
+    eglMakeCurrent(edpy, esurf, esurf, ectx);
+    eglSwapInterval(edpy, 1);
+
+    mk_world_init(&w, &wcfg, mem, req, 0);
+    build_compound_3d(&w, 0);
+    ren = mk_renderer_create(wcfg.max_instances, wcfg.map_w, wcfg.map_h, &caps);
+    printf("Interactive X11 GLES3: %s | %s\n", caps.renderer_str, caps.version_str);
+
+    prev_t = now_ms();
+    while (running) {
+        double now, dt;
+        while (XPending(xdpy) > 0) {
+            XEvent ev;
+            XNextEvent(xdpy, &ev);
+            if (ev.type == ClientMessage && (Atom)ev.xclient.data.l[0] == wm_delete) running = 0;
+            else if (ev.type == ConfigureNotify) {
+                cur_w = ev.xconfigure.width > 1 ? ev.xconfigure.width : 1;
+                cur_h = ev.xconfigure.height > 1 ? ev.xconfigure.height : 1;
+                w.cam.aspect = (float)cur_w / (float)cur_h;
+                mk_cam_update(&w.cam);
+            } else if (ev.type == KeyPress || ev.type == KeyRelease) {
+                int down = (ev.type == KeyPress);
+                KeySym ks = XLookupKeysym(&ev.xkey, 0);
+                if (ks == XK_Escape && down) running = 0;
+                else if (ks == XK_w) keys[0] = down;
+                else if (ks == XK_s) keys[1] = down;
+                else if (ks == XK_a) keys[2] = down;
+                else if (ks == XK_d) keys[3] = down;
+                else if (ks == XK_q) keys[4] = down;
+                else if (ks == XK_e) keys[5] = down;
+                else if (ks == XK_r) keys[6] = down;
+                else if (ks == XK_f) keys[7] = down;
+                else if (down && (ks == XK_plus || ks == XK_equal)) mk_cam_zoom(&w.cam, 0.88f);
+                else if (down && ks == XK_minus) mk_cam_zoom(&w.cam, 1.14f);
+                else if (down && (ks == XK_Tab || ks == XK_m)) {
+                    w.cfg.mode = (w.cfg.mode == MK_MODE_TACTICAL) ? MK_MODE_REALTIME : MK_MODE_TACTICAL;
+                } else if (down && ks == XK_space) {
+                    float dx = pick_target[0] - w.px[0], dy = pick_target[1] - w.py[0];
+                    float dl = sqrtf(dx * dx + dy * dy);
+                    if (dl > 0.1f) {
+                        mk_spawn_entity(&w, w.px[0], w.py[0], w.pz[0] + 0.1f,
+                                        (dx / dl) * 18.0f, (dy / dl) * 18.0f, 0.0f,
+                                        0.22f, 1.0f, 0.0f, MK_TEAM_PROJECTILE, 0u, MK_MESH_PROJECTILE, 2u);
+                    }
+                }
+            } else if (ev.type == ButtonPress) {
+                if (ev.xbutton.button == Button3) {
+                    drag_rot = 1; last_mx = ev.xbutton.x; last_my = ev.xbutton.y;
+                } else if (ev.xbutton.button == Button4) {
+                    mk_cam_zoom(&w.cam, 0.90f);
+                } else if (ev.xbutton.button == Button5) {
+                    mk_cam_zoom(&w.cam, 1.11f);
+                } else if (ev.xbutton.button == Button1) {
+                    float nx = (2.0f * (float)ev.xbutton.x) / (float)cur_w - 1.0f;
+                    float ny = 1.0f - (2.0f * (float)ev.xbutton.y) / (float)cur_h;
+                    if (mk_cam_pick_ground(&w.cam, nx, ny, 0.0f, pick_target)) {
+                        if (mk_get_tile(&w, (int32_t)pick_target[0], (int32_t)pick_target[1]) & MK_TILE_WALKABLE) {
+                            w.yaw[0] = atan2f(pick_target[1] - w.py[0], pick_target[0] - w.px[0]);
+                            w.px[0]  = pick_target[0];
+                            w.py[0]  = pick_target[1];
+                            w.pz[0]  = mk_sample_ground_z(&w, w.px[0], w.py[0]);
+                        }
+                    }
+                }
+            } else if (ev.type == ButtonRelease && ev.xbutton.button == Button3) {
+                drag_rot = 0;
+            } else if (ev.type == MotionNotify && drag_rot) {
+                int dx = ev.xmotion.x - last_mx;
+                int dy = ev.xmotion.y - last_my;
+                last_mx = ev.xmotion.x; last_my = ev.xmotion.y;
+                mk_cam_orbit(&w.cam, -(float)dx * 0.008f, (float)dy * 0.006f);
+            }
+        }
+
+        now = now_ms();
+        dt = (now - prev_t) * 0.001;
+        prev_t = now;
+        if (dt > 0.05) dt = 0.05;
+
+        {
+            float pan = (float)dt * 12.0f;
+            float rot = (float)dt * 1.9f;
+            float tilt = (float)dt * 1.1f;
+            if (keys[0] || keys[1] || keys[2] || keys[3]) {
+                mk_cam_pan_local(&w.cam, (float)(keys[3] - keys[2]) * pan,
+                                 (float)(keys[0] - keys[1]) * pan, (float)w.cfg.map_w, (float)w.cfg.map_h);
+            }
+            if (keys[4] || keys[5] || keys[6] || keys[7]) {
+                mk_cam_orbit(&w.cam, (float)(keys[5] - keys[4]) * rot, (float)(keys[6] - keys[7]) * tilt);
+            }
+        }
+
+        mk_step_fused_soa(&w, (float)dt);
+        mk_renderer_render(ren, &w, cur_w, cur_h, NULL);
+        eglSwapBuffers(edpy, esurf);
+    }
+
+    mk_renderer_destroy(ren);
+    eglMakeCurrent(edpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroyContext(edpy, ectx);
+    eglDestroySurface(edpy, esurf);
+    eglTerminate(edpy);
+    XDestroyWindow(xdpy, win);
+    XCloseDisplay(xdpy);
+    free(mem);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    int headless = 0;
+    const char *shots = "build";
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--headless") == 0) headless = 1;
+        else if (strcmp(argv[i], "--shots") == 0 && i + 1 < argc) shots = argv[++i];
+    }
+    return headless ? run_headless(shots) : run_x11();
+}

@@ -1,0 +1,802 @@
+#include "renderer_gles3.h"
+
+#include <GLES3/gl3.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- Shared vertex layout (36 bytes): pos(3), normal(3), color(3) ---- */
+typedef struct MeshVert {
+    float px, py, pz;
+    float nx, ny, nz;
+    float r, g, b;
+} MeshVert;
+
+typedef struct MeshSlice {
+    uint32_t index_offset; /* offset in uint32_t indices */
+    uint32_t index_count;
+} MeshSlice;
+
+typedef struct DynVec {
+    MeshVert *verts;
+    uint32_t  vcount, vcap;
+    uint32_t *inds;
+    uint32_t  icount, icap;
+} DynVec;
+
+struct MK_Renderer {
+    uint32_t max_instances;
+    uint32_t map_w, map_h;
+
+    GLuint terrain_prog;
+    GLuint inst_prog;
+
+    /* Terrain uniforms */
+    GLint t_uViewProj;
+    GLint t_uMapSize;
+    GLint t_uEye;
+    GLint t_uSunDir;
+    GLint t_uFoWTex;
+    GLint t_uTime;
+
+    /* Instanced uniforms */
+    GLint i_uViewProj;
+    GLint i_uEye;
+    GLint i_uSunDir;
+    GLint i_uTime;
+
+    /* Static mega mesh VAO/VBO/IBO */
+    GLuint    mega_vao;
+    GLuint    mega_vbo;
+    GLuint    mega_ibo;
+    GLuint    inst_vbo;
+    MeshSlice slices[MK_MESH_COUNT];
+
+    /* Cached static 3D terrain mesh */
+    GLuint   terrain_vao;
+    GLuint   terrain_vbo;
+    GLuint   terrain_ibo;
+    uint32_t terrain_index_count;
+    uint32_t terrain_rebuilds;
+
+    /* Fog-of-war R8 texture (16 KB for 128x128) */
+    GLuint   fow_tex;
+    uint8_t *fow_pixels;
+
+    /* Pre-allocated CPU staging arrays (zero mallocs per frame!) */
+    MK_Instance *sorted_inst;
+    MK_Instance *marker_inst;
+    uint32_t     mesh_counts[MK_MESH_COUNT];
+    uint32_t     mesh_offsets[MK_MESH_COUNT];
+    uint32_t     mesh_cursors[MK_MESH_COUNT];
+};
+
+/* ---- Tiny builder helpers (only used at init or dirty terrain rebuild) ---- */
+static int dv_reserve_v(DynVec *dv, uint32_t add) {
+    if (dv->vcount + add <= dv->vcap) return 1;
+    uint32_t nc = dv->vcap ? dv->vcap * 2u : 1024u;
+    while (nc < dv->vcount + add) nc *= 2u;
+    MeshVert *p = (MeshVert *)realloc(dv->verts, (size_t)nc * sizeof(MeshVert));
+    if (!p) return 0;
+    dv->verts = p; dv->vcap = nc;
+    return 1;
+}
+
+static int dv_reserve_i(DynVec *dv, uint32_t add) {
+    if (dv->icount + add <= dv->icap) return 1;
+    uint32_t nc = dv->icap ? dv->icap * 2u : 2048u;
+    while (nc < dv->icount + add) nc *= 2u;
+    uint32_t *p = (uint32_t *)realloc(dv->inds, (size_t)nc * sizeof(uint32_t));
+    if (!p) return 0;
+    dv->inds = p; dv->icap = nc;
+    return 1;
+}
+
+static void dv_free(DynVec *dv) {
+    free(dv->verts); free(dv->inds);
+    memset(dv, 0, sizeof(*dv));
+}
+
+static void add_quad(
+    DynVec *dv,
+    const float p0[3], const float p1[3], const float p2[3], const float p3[3],
+    float nx, float ny, float nz,
+    float r, float g, float b
+) {
+    uint32_t base;
+    if (!dv_reserve_v(dv, 4u) || !dv_reserve_i(dv, 6u)) return;
+    base = dv->vcount;
+    dv->verts[base + 0u] = (MeshVert){ p0[0], p0[1], p0[2], nx, ny, nz, r, g, b };
+    dv->verts[base + 1u] = (MeshVert){ p1[0], p1[1], p1[2], nx, ny, nz, r, g, b };
+    dv->verts[base + 2u] = (MeshVert){ p2[0], p2[1], p2[2], nx, ny, nz, r, g, b };
+    dv->verts[base + 3u] = (MeshVert){ p3[0], p3[1], p3[2], nx, ny, nz, r, g, b };
+    dv->vcount += 4u;
+    dv->inds[dv->icount++] = base + 0u;
+    dv->inds[dv->icount++] = base + 1u;
+    dv->inds[dv->icount++] = base + 2u;
+    dv->inds[dv->icount++] = base + 0u;
+    dv->inds[dv->icount++] = base + 2u;
+    dv->inds[dv->icount++] = base + 3u;
+}
+
+static void add_box(
+    DynVec *dv,
+    float cx, float cy, float z0,
+    float sx, float sy, float sz,
+    float r, float g, float b,
+    float top_boost, float bot_darken
+) {
+    float x0 = cx - sx * 0.5f, x1 = cx + sx * 0.5f;
+    float y0 = cy - sy * 0.5f, y1 = cy + sy * 0.5f;
+    float z1 = z0 + sz;
+    float p000[3] = { x0, y0, z0 }, p100[3] = { x1, y0, z0 };
+    float p110[3] = { x1, y1, z0 }, p010[3] = { x0, y1, z0 };
+    float p001[3] = { x0, y0, z1 }, p101[3] = { x1, y0, z1 };
+    float p111[3] = { x1, y1, z1 }, p011[3] = { x0, y1, z1 };
+    float tr = fminf(1.0f, r * top_boost), tg = fminf(1.0f, g * top_boost), tb = fminf(1.0f, b * top_boost);
+    float sr = r * 0.90f, sg = g * 0.90f, sb = b * 0.90f;
+    float dr = r * bot_darken, dg = g * bot_darken, db = b * bot_darken;
+
+    /* +Z top */
+    add_quad(dv, p001, p101, p111, p011,  0.0f,  0.0f,  1.0f, tr, tg, tb);
+    /* -Z bottom */
+    add_quad(dv, p010, p110, p100, p000,  0.0f,  0.0f, -1.0f, dr, dg, db);
+    /* +Y north */
+    add_quad(dv, p110, p010, p011, p111,  0.0f,  1.0f,  0.0f, sr, sg, sb);
+    /* -Y south */
+    add_quad(dv, p000, p100, p101, p001,  0.0f, -1.0f,  0.0f, r, g, b);
+    /* +X east */
+    add_quad(dv, p100, p110, p111, p101,  1.0f,  0.0f,  0.0f, r * 0.95f, g * 0.95f, b * 0.95f);
+    /* -X west */
+    add_quad(dv, p010, p000, p001, p011, -1.0f,  0.0f,  0.0f, dr, dg, db);
+}
+
+static void add_disc(DynVec *dv, float cx, float cy, float z, float rad, int segs, float r, float g, float b) {
+    uint32_t center;
+    if (!dv_reserve_v(dv, (uint32_t)(segs + 1)) || !dv_reserve_i(dv, (uint32_t)(segs * 3))) return;
+    center = dv->vcount++;
+    dv->verts[center] = (MeshVert){ cx, cy, z, 0.0f, 0.0f, 1.0f, r, g, b };
+    for (int i = 0; i < segs; ++i) {
+        float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+        dv->verts[dv->vcount++] = (MeshVert){ cx + cosf(a) * rad, cy + sinf(a) * rad, z, 0.0f, 0.0f, 1.0f, r, g, b };
+    }
+    for (int i = 0; i < segs; ++i) {
+        uint32_t a = center + 1u + (uint32_t)i;
+        uint32_t c = center + 1u + (uint32_t)((i + 1) % segs);
+        dv->inds[dv->icount++] = center;
+        dv->inds[dv->icount++] = a;
+        dv->inds[dv->icount++] = c;
+    }
+}
+
+static void add_octahedron(DynVec *dv, float cz, float rad, float h, float r, float g, float b) {
+    float top[3] = { 0.0f, 0.0f, cz + h };
+    float bot[3] = { 0.0f, 0.0f, cz - h };
+    float ring[4][3] = {
+        {  rad, 0.0f, cz }, { 0.0f,  rad, cz },
+        { -rad, 0.0f, cz }, { 0.0f, -rad, cz }
+    };
+    for (int i = 0; i < 4; ++i) {
+        int ni = (i + 1) & 3;
+        float ux = ring[ni][0] - ring[i][0], uy = ring[ni][1] - ring[i][1], uz = ring[ni][2] - ring[i][2];
+        float vx = top[0] - ring[i][0], vy = top[1] - ring[i][1], vz = top[2] - ring[i][2];
+        float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+        if (nl > 1e-6f) { nx /= nl; ny /= nl; nz /= nl; }
+        if (dv_reserve_v(dv, 6u) && dv_reserve_i(dv, 6u)) {
+            uint32_t b0 = dv->vcount;
+            dv->verts[b0 + 0u] = (MeshVert){ ring[i][0], ring[i][1], ring[i][2], nx, ny, nz, r, g, b };
+            dv->verts[b0 + 1u] = (MeshVert){ ring[ni][0], ring[ni][1], ring[ni][2], nx, ny, nz, r, g, b };
+            dv->verts[b0 + 2u] = (MeshVert){ top[0], top[1], top[2], nx, ny, nz, fminf(1.0f, r * 1.15f), fminf(1.0f, g * 1.15f), fminf(1.0f, b * 1.15f) };
+            dv->verts[b0 + 3u] = (MeshVert){ ring[ni][0], ring[ni][1], ring[ni][2], nx, ny, -nz, r * 0.7f, g * 0.7f, b * 0.7f };
+            dv->verts[b0 + 4u] = (MeshVert){ ring[i][0], ring[i][1], ring[i][2], nx, ny, -nz, r * 0.7f, g * 0.7f, b * 0.7f };
+            dv->verts[b0 + 5u] = (MeshVert){ bot[0], bot[1], bot[2], nx, ny, -nz, r * 0.5f, g * 0.5f, b * 0.5f };
+            dv->vcount += 6u;
+            dv->inds[dv->icount++] = b0 + 0u; dv->inds[dv->icount++] = b0 + 1u; dv->inds[dv->icount++] = b0 + 2u;
+            dv->inds[dv->icount++] = b0 + 3u; dv->inds[dv->icount++] = b0 + 4u; dv->inds[dv->icount++] = b0 + 5u;
+        }
+    }
+}
+
+/* ---- Build unified mega VBO/IBO with all procedural 3D meshes ---- */
+static void build_mega_meshes(MK_Renderer *r) {
+    DynVec dv;
+    memset(&dv, 0, sizeof(dv));
+
+    /* 0: Generic box */
+    r->slices[MK_MESH_BOX].index_offset = dv.icount;
+    add_box(&dv, 0.0f, 0.0f, 0.0f, 0.8f, 0.8f, 0.8f, 0.85f, 0.85f, 0.85f, 1.15f, 0.65f);
+    r->slices[MK_MESH_BOX].index_count = dv.icount - r->slices[MK_MESH_BOX].index_offset;
+
+    /* 1: Tactical Ranger (facing +X) with contact shadow base + armor + visor + rifle */
+    r->slices[MK_MESH_RANGER].index_offset = dv.icount;
+    add_disc(&dv, 0.0f, 0.0f, 0.02f, 0.48f, 10, 0.06f, 0.07f, 0.09f);                  /* contact shadow */
+    add_box(&dv,  0.0f, -0.14f, 0.02f, 0.20f, 0.16f, 0.58f, 0.24f, 0.30f, 0.36f, 1.05f, 0.6f); /* right leg */
+    add_box(&dv,  0.0f,  0.14f, 0.02f, 0.20f, 0.16f, 0.58f, 0.24f, 0.30f, 0.36f, 1.05f, 0.6f); /* left leg */
+    add_box(&dv,  0.0f,  0.00f, 0.60f, 0.34f, 0.48f, 0.58f, 0.90f, 0.94f, 0.98f, 1.10f, 0.72f);/* armored torso (tinted) */
+    add_box(&dv, -0.22f, 0.00f, 0.72f, 0.16f, 0.34f, 0.40f, 0.28f, 0.34f, 0.40f, 1.05f, 0.65f);/* backpack */
+    add_box(&dv,  0.00f,-0.30f, 0.96f, 0.24f, 0.16f, 0.20f, 0.78f, 0.86f, 0.94f, 1.12f, 0.70f);/* R pauldron */
+    add_box(&dv,  0.00f, 0.30f, 0.96f, 0.24f, 0.16f, 0.20f, 0.78f, 0.86f, 0.94f, 1.12f, 0.70f);/* L pauldron */
+    add_box(&dv,  0.02f, 0.00f, 1.18f, 0.30f, 0.28f, 0.30f, 0.88f, 0.92f, 0.96f, 1.12f, 0.75f);/* helmet */
+    add_box(&dv,  0.17f, 0.00f, 1.28f, 0.07f, 0.22f, 0.10f, 0.95f, 1.00f, 1.00f, 1.05f, 0.95f);/* visor */
+    add_box(&dv,  0.42f,-0.22f, 0.86f, 0.70f, 0.08f, 0.11f, 0.18f, 0.20f, 0.22f, 1.10f, 0.60f);/* rifle */
+    r->slices[MK_MESH_RANGER].index_count = dv.icount - r->slices[MK_MESH_RANGER].index_offset;
+
+    /* 2: Raider Enemy (facing +X) with broader heavy silhouette + red visor + rifle */
+    r->slices[MK_MESH_ENEMY].index_offset = dv.icount;
+    add_disc(&dv, 0.0f, 0.0f, 0.02f, 0.50f, 10, 0.06f, 0.06f, 0.07f);
+    add_box(&dv,  0.0f, -0.16f, 0.02f, 0.22f, 0.18f, 0.56f, 0.20f, 0.18f, 0.20f, 1.05f, 0.6f);
+    add_box(&dv,  0.0f,  0.16f, 0.02f, 0.22f, 0.18f, 0.56f, 0.20f, 0.18f, 0.20f, 1.05f, 0.6f);
+    add_box(&dv,  0.0f,  0.00f, 0.58f, 0.40f, 0.56f, 0.58f, 0.92f, 0.88f, 0.88f, 1.08f, 0.68f);
+    add_box(&dv,  0.00f,-0.34f, 0.96f, 0.28f, 0.18f, 0.24f, 0.36f, 0.22f, 0.22f, 1.10f, 0.60f);
+    add_box(&dv,  0.00f, 0.34f, 0.96f, 0.28f, 0.18f, 0.24f, 0.36f, 0.22f, 0.22f, 1.10f, 0.60f);
+    add_box(&dv,  0.04f, 0.00f, 1.16f, 0.32f, 0.30f, 0.30f, 0.24f, 0.22f, 0.24f, 1.12f, 0.68f);
+    add_box(&dv,  0.20f, 0.00f, 1.26f, 0.07f, 0.22f, 0.09f, 1.00f, 0.85f, 0.70f, 1.05f, 0.95f);
+    add_box(&dv,  0.44f,-0.25f, 0.84f, 0.76f, 0.10f, 0.13f, 0.14f, 0.14f, 0.16f, 1.10f, 0.55f);
+    r->slices[MK_MESH_ENEMY].index_count = dv.icount - r->slices[MK_MESH_ENEMY].index_offset;
+
+    /* 3: Tracer projectile stretched along +X */
+    r->slices[MK_MESH_PROJECTILE].index_offset = dv.icount;
+    add_box(&dv, 0.0f, 0.0f, 0.85f, 1.9f, 0.28f, 0.28f, 1.0f, 0.96f, 0.82f, 1.05f, 0.95f);
+    r->slices[MK_MESH_PROJECTILE].index_count = dv.icount - r->slices[MK_MESH_PROJECTILE].index_offset;
+
+    /* 4: Floating cover shield diamond marker */
+    r->slices[MK_MESH_MARKER].index_offset = dv.icount;
+    add_octahedron(&dv, 1.88f, 0.20f, 0.22f, 1.0f, 1.0f, 1.0f);
+    r->slices[MK_MESH_MARKER].index_count = dv.icount - r->slices[MK_MESH_MARKER].index_offset;
+
+    glGenVertexArrays(1, &r->mega_vao);
+    glGenBuffers(1, &r->mega_vbo);
+    glGenBuffers(1, &r->mega_ibo);
+    glGenBuffers(1, &r->inst_vbo);
+
+    glBindVertexArray(r->mega_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, r->mega_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(dv.vcount * sizeof(MeshVert)), dv.verts, GL_STATIC_DRAW);
+
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, r->mega_ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(dv.icount * sizeof(uint32_t)), dv.inds, GL_STATIC_DRAW);
+
+    /* Per-vertex attributes (0: pos, 1: normal, 2: color) */
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(MeshVert), (const void *)offsetof(MeshVert, px));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(MeshVert), (const void *)offsetof(MeshVert, nx));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(MeshVert), (const void *)offsetof(MeshVert, r));
+
+    /* Per-instance 32-byte MK_Instance attributes (zero mat4 upload!) */
+    glBindBuffer(GL_ARRAY_BUFFER, r->inst_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)r->max_instances * sizeof(MK_Instance)), NULL, GL_DYNAMIC_DRAW);
+
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(MK_Instance), (const void *)offsetof(MK_Instance, wx));
+    glVertexAttribDivisor(3, 1);
+
+    /* Normalized u16 yaw -> [0..1] * 2*pi in vertex shader */
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance), (const void *)offsetof(MK_Instance, yaw_u16));
+    glVertexAttribDivisor(4, 1);
+
+    /* Normalized u8 RGBA tint -> vec4 in vertex shader */
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance), (const void *)offsetof(MK_Instance, rgba_tint));
+    glVertexAttribDivisor(5, 1);
+
+    glBindVertexArray(0);
+    dv_free(&dv);
+}
+
+/* ---- Build/rebuild static 3D terrain mesh when dirty_tiles > 0 ---- */
+static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
+    DynVec dv;
+    uint32_t mw = w->cfg.map_w;
+    uint32_t mh = w->cfg.map_h;
+    memset(&dv, 0, sizeof(dv));
+
+    for (uint32_t ty = 0u; ty < mh; ++ty) {
+        for (uint32_t tx = 0u; tx < mw; ++tx) {
+            uint32_t idx = ty * mw + tx;
+            uint8_t tile = w->tiles[idx];
+            float h = w->tile_height[idx];
+            float x0 = (float)tx, x1 = x0 + 1.0f;
+            float y0 = (float)ty, y1 = y0 + 1.0f;
+            float gr, gg, gb;
+            float checker = ((tx + ty) & 1u) ? 0.032f : 0.0f;
+
+            if (tile & MK_TILE_DIFFICULT) {
+                gr = 0.44f + checker; gg = 0.34f + checker * 0.8f; gb = 0.24f + checker * 0.5f;
+            } else if (h > 0.25f) {
+                /* Elevated sniper deck / steel-concrete platform */
+                gr = 0.34f + checker; gg = 0.37f + checker; gb = 0.40f + checker;
+            } else {
+                gr = 0.30f + checker; gg = 0.31f + checker; gb = 0.28f + checker;
+            }
+
+            /* Top ground quad */
+            {
+                float p0[3] = { x0, y0, h }, p1[3] = { x1, y0, h };
+                float p2[3] = { x1, y1, h }, p3[3] = { x0, y1, h };
+                add_quad(&dv, p0, p1, p2, p3, 0.0f, 0.0f, 1.0f, gr, gg, gb);
+            }
+
+            /* Side skirts where elevated tile drops down to neighbor */
+            {
+                float hn = mk_get_tile_height(w, (int32_t)tx, (int32_t)ty + 1);
+                float hs = mk_get_tile_height(w, (int32_t)tx, (int32_t)ty - 1);
+                float he = mk_get_tile_height(w, (int32_t)tx + 1, (int32_t)ty);
+                float hw = mk_get_tile_height(w, (int32_t)tx - 1, (int32_t)ty);
+                if (h > hs + 0.01f) {
+                    float a[3]={x0,y0,hs}, b[3]={x1,y0,hs}, c[3]={x1,y0,h}, d[3]={x0,y0,h};
+                    add_quad(&dv, a, b, c, d, 0.0f, -1.0f, 0.0f, 0.25f, 0.26f, 0.28f);
+                }
+                if (h > hn + 0.01f) {
+                    float a[3]={x1,y1,hn}, b[3]={x0,y1,hn}, c[3]={x0,y1,h}, d[3]={x1,y1,h};
+                    add_quad(&dv, a, b, c, d, 0.0f,  1.0f, 0.0f, 0.21f, 0.22f, 0.25f);
+                }
+                if (h > he + 0.01f) {
+                    float a[3]={x1,y0,he}, b[3]={x1,y1,he}, c[3]={x1,y1,h}, d[3]={x1,y0,h};
+                    add_quad(&dv, a, b, c, d, 1.0f,  0.0f, 0.0f, 0.23f, 0.24f, 0.27f);
+                }
+                if (h > hw + 0.01f) {
+                    float a[3]={x0,y1,hw}, b[3]={x0,y0,hw}, c[3]={x0,y0,h}, d[3]={x0,y1,h};
+                    add_quad(&dv, a, b, c, d,-1.0f,  0.0f, 0.0f, 0.19f, 0.20f, 0.23f);
+                }
+            }
+
+            /* 3D High-Cover Concrete Bunker Wall (height 2.4m) with parapet lip */
+            if (tile & MK_TILE_HIGH_COVER) {
+                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.96f, 0.96f, 2.22f, 0.56f, 0.55f, 0.53f, 1.12f, 0.62f);
+                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 2.22f, 1.00f, 1.00f, 0.18f, 0.66f, 0.64f, 0.60f, 1.08f, 0.72f);
+                /* Dark baseboard trim grounds walls nicely from every angle */
+                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h, 1.00f, 1.00f, 0.16f, 0.22f, 0.22f, 0.23f, 1.0f, 0.8f);
+            } else if (tile & MK_TILE_LOW_COVER) {
+                /* 3D Low-Cover Tactical Crate / Sandbag Barricade (height 0.95m) */
+                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.88f, 0.64f, 0.82f, 0.68f, 0.48f, 0.26f, 1.15f, 0.64f);
+                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.82f, 0.92f, 0.68f, 0.13f, 0.78f, 0.58f, 0.34f, 1.06f, 0.72f);
+                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.25f, 0.90f, 0.12f, 0.30f, 0.34f, 0.28f, 0.22f, 1.0f, 0.8f);
+            }
+        }
+    }
+
+    if (!r->terrain_vao) {
+        glGenVertexArrays(1, &r->terrain_vao);
+        glGenBuffers(1, &r->terrain_vbo);
+        glGenBuffers(1, &r->terrain_ibo);
+    }
+    glBindVertexArray(r->terrain_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, r->terrain_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(dv.vcount * sizeof(MeshVert)), dv.verts, GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, r->terrain_ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(dv.icount * sizeof(uint32_t)), dv.inds, GL_STATIC_DRAW);
+
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(MeshVert), (const void *)offsetof(MeshVert, px));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(MeshVert), (const void *)offsetof(MeshVert, nx));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(MeshVert), (const void *)offsetof(MeshVert, r));
+    glBindVertexArray(0);
+
+    r->terrain_index_count = dv.icount;
+    r->terrain_rebuilds++;
+    dv_free(&dv);
+    mk_clear_dirty_atlas_bits(w);
+}
+
+/* ---- GLSL ES 3.00 Single-Pass Shaders (TBDR zero-DRAM friendly!) ---- */
+static const char *TERRAIN_VS =
+    "#version 300 es\n"
+    "layout(location=0) in vec3 aPos;\n"
+    "layout(location=1) in vec3 aNormal;\n"
+    "layout(location=2) in vec3 aColor;\n"
+    "uniform mat4 uViewProj;\n"
+    "out vec3 vWorldPos;\n"
+    "out vec3 vNormal;\n"
+    "out vec3 vColor;\n"
+    "void main() {\n"
+    "    vWorldPos = aPos;\n"
+    "    vNormal = aNormal;\n"
+    "    vColor = aColor;\n"
+    "    gl_Position = uViewProj * vec4(aPos, 1.0);\n"
+    "}\n";
+
+static const char *TERRAIN_FS =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "in vec3 vWorldPos;\n"
+    "in vec3 vNormal;\n"
+    "in vec3 vColor;\n"
+    "uniform vec2 uMapSize;\n"
+    "uniform vec3 uEye;\n"
+    "uniform vec3 uSunDir;\n"
+    "uniform sampler2D uFoWTex;\n"
+    "out vec4 outColor;\n"
+    "void main() {\n"
+    "    vec3 N = normalize(vNormal);\n"
+    "    vec3 L = normalize(uSunDir);\n"
+    "    vec3 V = normalize(uEye - vWorldPos);\n"
+    "    float ndl = max(dot(N, L), 0.0);\n"
+    "    vec3 H = normalize(L + V);\n"
+    "    float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.09 * step(0.1, ndl);\n"
+    "    /* Convert sRGB vertex color to linear before lighting */\n"
+    "    vec3 base = pow(vColor, vec3(2.2));\n"
+    "    if (N.z > 0.7) {\n"
+    "        vec2 gf = abs(fract(vWorldPos.xy) - 0.5);\n"
+    "        float line = smoothstep(0.468, 0.494, max(gf.x, gf.y));\n"
+    "        base = mix(base, base * 0.62, line * 0.75);\n"
+    "    }\n"
+    "    /* Vertical AO near floor/wall junctions */\n"
+    "    float ao = (N.z > 0.7) ? 1.0 : mix(0.42, 1.0, clamp(vWorldPos.z / 0.9, 0.0, 1.0));\n"
+    "    /* Soft Fog-of-War lookup from 16KB R8 bit-decoded texture */\n"
+    "    vec2 uv = clamp(vWorldPos.xy / uMapSize, 0.0, 1.0);\n"
+    "    float rawFoW = texture(uFoWTex, uv).r;\n"
+    "    float fowLit = smoothstep(0.18, 0.85, rawFoW);\n"
+    "    /* Hemisphere sky/ground ambient + directional warm sun */\n"
+    "    vec3 hemi = mix(vec3(0.08, 0.07, 0.06), vec3(0.18, 0.24, 0.34), N.z * 0.5 + 0.5);\n"
+    "    vec3 sunCol = vec3(1.55, 1.32, 1.02) * ndl;\n"
+    "    vec3 lit = base * (hemi + sunCol) * ao + vec3(spec);\n"
+    "    /* Cool night-blue shroud outside active sight line */\n"
+    "    vec3 shroud = mix(vec3(0.012, 0.016, 0.026), lit * vec3(0.28, 0.36, 0.50), smoothstep(0.05, 0.5, rawFoW));\n"
+    "    lit = mix(shroud, lit, clamp(fowLit * 1.15, 0.0, 1.0));\n"
+    "    /* Gentle aerial haze */\n"
+    "    float dist = length(uEye - vWorldPos);\n"
+    "    float fog = clamp((dist - 24.0) / 52.0, 0.0, 0.45);\n"
+    "    lit = mix(lit, vec3(0.018, 0.024, 0.038), fog);\n"
+    "    /* Branchless ACES filmic tonemap + linear->sRGB */\n"
+    "    lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);\n"
+    "    lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2));\n"
+    "    outColor = vec4(lit, 1.0);\n"
+    "}\n";
+
+static const char *INST_VS =
+    "#version 300 es\n"
+    "layout(location=0) in vec3 aPos;\n"
+    "layout(location=1) in vec3 aNormal;\n"
+    "layout(location=2) in vec3 aColor;\n"
+    "layout(location=3) in vec4 aInstPosScale;\n"
+    "layout(location=4) in float aInstYawNorm;\n"
+    "layout(location=5) in vec4 aInstTint;\n"
+    "uniform mat4 uViewProj;\n"
+    "out vec3 vWorldPos;\n"
+    "out vec3 vNormal;\n"
+    "out vec3 vColor;\n"
+    "void main() {\n"
+    "    float ang = aInstYawNorm * 6.2831853;\n"
+    "    float cs = cos(ang);\n"
+    "    float sn = sin(ang);\n"
+    "    vec3 lp = aPos * aInstPosScale.w;\n"
+    "    vec3 wp = vec3(lp.x * cs - lp.y * sn, lp.x * sn + lp.y * cs, lp.z) + aInstPosScale.xyz;\n"
+    "    vec3 wn = vec3(aNormal.x * cs - aNormal.y * sn, aNormal.x * sn + aNormal.y * cs, aNormal.z);\n"
+    "    vWorldPos = wp;\n"
+    "    vNormal = wn;\n"
+    "    vColor = aColor * aInstTint.rgb;\n"
+    "    gl_Position = uViewProj * vec4(wp, 1.0);\n"
+    "}\n";
+
+static const char *INST_FS =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "in vec3 vWorldPos;\n"
+    "in vec3 vNormal;\n"
+    "in vec3 vColor;\n"
+    "uniform vec3 uEye;\n"
+    "uniform vec3 uSunDir;\n"
+    "uniform float uTime;\n"
+    "out vec4 outColor;\n"
+    "void main() {\n"
+    "    vec3 N = normalize(vNormal);\n"
+    "    vec3 L = normalize(uSunDir);\n"
+    "    vec3 V = normalize(uEye - vWorldPos);\n"
+    "    float ndl = max(dot(N, L), 0.0);\n"
+    "    /* Neutralize contact shadow tint by linearizing dark bases deeply */\n"
+    "    vec3 base = pow(vColor, vec3(2.2));\n"
+    "    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.8) * 0.42;\n"
+    "    vec3 hemi = mix(vec3(0.10, 0.09, 0.08), vec3(0.24, 0.30, 0.42), N.z * 0.5 + 0.5);\n"
+    "    vec3 lit = base * (hemi + vec3(1.60, 1.38, 1.08) * ndl) + base * rim;\n"
+    "    /* Gentle emissive boost for glowing visors, tracers & cover markers */\n"
+    "    float lum = dot(vColor, vec3(0.299, 0.587, 0.114));\n"
+    "    if (lum > 0.72) lit += base * (0.65 + 0.15 * sin(uTime * 5.0));\n"
+    "    lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);\n"
+    "    lit = pow(clamp(lit, 0.0, 1.0), vec3(1.0 / 2.2));\n"
+    "    outColor = vec4(lit, 1.0);\n"
+    "}\n";
+
+static GLuint compile_shader(GLenum type, const char *src) {
+    GLuint s = glCreateShader(type);
+    GLint ok = 0;
+    glShaderSource(s, 1, &src, NULL);
+    glCompileShader(s);
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        glGetShaderInfoLog(s, sizeof(log), NULL, log);
+        fprintf(stderr, "Shader compile error: %s\n", log);
+        glDeleteShader(s);
+        return 0;
+    }
+    return s;
+}
+
+static GLuint link_program(const char *vs_src, const char *fs_src) {
+    GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_src);
+    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_src);
+    GLuint p;
+    GLint ok = 0;
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        return 0;
+    }
+    p = glCreateProgram();
+    glAttachShader(p, vs);
+    glAttachShader(p, fs);
+    glLinkProgram(p);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        glGetProgramInfoLog(p, sizeof(log), NULL, log);
+        fprintf(stderr, "Program link error: %s\n", log);
+        glDeleteProgram(p);
+        return 0;
+    }
+    return p;
+}
+
+static int has_ext(const char *exts, const char *name) {
+    return (exts && name && strstr(exts, name) != NULL) ? 1 : 0;
+}
+
+MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t map_h, MK_RenderCaps *out_caps) {
+    MK_Renderer *r = (MK_Renderer *)calloc(1u, sizeof(MK_Renderer));
+    const char *vend, *rend, *ver;
+    int has_fb = 0, has_pls = 0, has_aniso = 0;
+    GLint num_ext = 0;
+
+    if (!r) return NULL;
+    r->max_instances = max_instances;
+    r->map_w = map_w;
+    r->map_h = map_h;
+
+    r->sorted_inst = (MK_Instance *)malloc((size_t)max_instances * sizeof(MK_Instance));
+    r->marker_inst = (MK_Instance *)malloc((size_t)max_instances * sizeof(MK_Instance));
+    r->fow_pixels  = (uint8_t *)malloc((size_t)map_w * (size_t)map_h);
+    if (!r->sorted_inst || !r->marker_inst || !r->fow_pixels) {
+        mk_renderer_destroy(r);
+        return NULL;
+    }
+
+    r->terrain_prog = link_program(TERRAIN_VS, TERRAIN_FS);
+    r->inst_prog    = link_program(INST_VS, INST_FS);
+    if (!r->terrain_prog || !r->inst_prog) {
+        mk_renderer_destroy(r);
+        return NULL;
+    }
+
+    r->t_uViewProj = glGetUniformLocation(r->terrain_prog, "uViewProj");
+    r->t_uMapSize  = glGetUniformLocation(r->terrain_prog, "uMapSize");
+    r->t_uEye      = glGetUniformLocation(r->terrain_prog, "uEye");
+    r->t_uSunDir   = glGetUniformLocation(r->terrain_prog, "uSunDir");
+    r->t_uFoWTex   = glGetUniformLocation(r->terrain_prog, "uFoWTex");
+    r->t_uTime     = glGetUniformLocation(r->terrain_prog, "uTime");
+
+    r->i_uViewProj = glGetUniformLocation(r->inst_prog, "uViewProj");
+    r->i_uEye      = glGetUniformLocation(r->inst_prog, "uEye");
+    r->i_uSunDir   = glGetUniformLocation(r->inst_prog, "uSunDir");
+    r->i_uTime     = glGetUniformLocation(r->inst_prog, "uTime");
+
+    build_mega_meshes(r);
+
+    glGenTextures(1, &r->fow_tex);
+    glBindTexture(GL_TEXTURE_2D, r->fow_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    memset(r->fow_pixels, 255, (size_t)map_w * (size_t)map_h);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, (GLsizei)map_w, (GLsizei)map_h, 0, GL_RED, GL_UNSIGNED_BYTE, r->fow_pixels);
+
+    glGetIntegerv(GL_NUM_EXTENSIONS, &num_ext);
+    for (GLint i = 0; i < num_ext; ++i) {
+        const char *e = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
+        if (has_ext(e, "GL_EXT_shader_framebuffer_fetch")) has_fb = 1;
+        if (has_ext(e, "GL_EXT_shader_pixel_local_storage")) has_pls = 1;
+        if (has_ext(e, "GL_EXT_texture_filter_anisotropic")) has_aniso = 1;
+    }
+
+    if (out_caps) {
+        vend = (const char *)glGetString(GL_VENDOR);
+        rend = (const char *)glGetString(GL_RENDERER);
+        ver  = (const char *)glGetString(GL_VERSION);
+        snprintf(out_caps->renderer_str, sizeof(out_caps->renderer_str), "%s / %s",
+                 vend ? vend : "?", rend ? rend : "?");
+        snprintf(out_caps->version_str, sizeof(out_caps->version_str), "%s", ver ? ver : "?");
+        out_caps->has_fb_fetch   = has_fb;
+        out_caps->has_pls        = has_pls;
+        out_caps->has_anisotropy = has_aniso;
+    }
+
+    return r;
+}
+
+void mk_renderer_destroy(MK_Renderer *r) {
+    if (!r) return;
+    if (r->terrain_prog) glDeleteProgram(r->terrain_prog);
+    if (r->inst_prog)    glDeleteProgram(r->inst_prog);
+    if (r->mega_vao)     glDeleteVertexArrays(1, &r->mega_vao);
+    if (r->mega_vbo)     glDeleteBuffers(1, &r->mega_vbo);
+    if (r->mega_ibo)     glDeleteBuffers(1, &r->mega_ibo);
+    if (r->inst_vbo)     glDeleteBuffers(1, &r->inst_vbo);
+    if (r->terrain_vao)  glDeleteVertexArrays(1, &r->terrain_vao);
+    if (r->terrain_vbo)  glDeleteBuffers(1, &r->terrain_vbo);
+    if (r->terrain_ibo)  glDeleteBuffers(1, &r->terrain_ibo);
+    if (r->fow_tex)      glDeleteTextures(1, &r->fow_tex);
+    free(r->sorted_inst);
+    free(r->marker_inst);
+    free(r->fow_pixels);
+    free(r);
+}
+
+void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewport_h, MK_RenderStats *out_stats) {
+    const float sun_dir[3] = { -0.58f, -0.44f, 0.68f };
+    float sim_time = (float)w->stats.tick_index * (1.0f / 60.0f);
+    uint32_t draws = 0u, marker_cnt = 0u, inst_n = w->instance_count;
+    uint32_t total_inst;
+
+    if (inst_n > r->max_instances) inst_n = r->max_instances;
+
+    /* 1. Rebuild cached static 3D terrain mesh ONLY when dirty_tiles > 0 */
+    if (!r->terrain_vao || w->stats.dirty_tiles > 0u) {
+        rebuild_terrain_mesh(r, w);
+    }
+
+    /* 2. Decode compact 2 KB Fog-of-War bitsets -> 16 KB R8 texture */
+    for (uint32_t i = 0u; i < w->map_tiles; ++i) {
+        uint8_t v = 0u;
+        if (mk_bitset_test(w->visible_bits, i))       v = 255u;
+        else if (mk_bitset_test(w->explored_bits, i)) v = 128u;
+        r->fow_pixels[i] = v;
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, r->fow_tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, (GLsizei)r->map_h,
+                    GL_RED, GL_UNSIGNED_BYTE, r->fow_pixels);
+
+    /* 3. Bucket MK_Instance[] by mesh_id + emit cover shield markers (zero mallocs!) */
+    memset(r->mesh_counts, 0, sizeof(r->mesh_counts));
+    for (uint32_t i = 0u; i < inst_n; ++i) {
+        const MK_Instance *in = &w->instances[i];
+        uint16_t mid = in->mesh_id < MK_MESH_COUNT ? in->mesh_id : MK_MESH_BOX;
+        uint8_t fl = (uint8_t)(in->flags_team & 0xFFu);
+        uint8_t tm = (uint8_t)(in->flags_team >> 8);
+        r->mesh_counts[mid]++;
+        if (tm != MK_TEAM_PROJECTILE && (fl & MK_ENT_IN_COVER) && marker_cnt < r->max_instances) {
+            MK_Instance *m = &r->marker_inst[marker_cnt++];
+            *m = *in;
+            m->scale     = 1.0f;
+            m->mesh_id   = MK_MESH_MARKER;
+            m->yaw_u16   = (uint16_t)(((uint32_t)w->stats.tick_index * 512u) & 0xFFFFu);
+            m->rgba_tint = (fl & MK_ENT_FULL_COVER) ? 0xFF70F555u : 0xFF44DCFFu;
+        }
+    }
+    r->mesh_counts[MK_MESH_MARKER] += marker_cnt;
+
+    {
+        uint32_t off = 0u;
+        for (uint32_t m = 0u; m < MK_MESH_COUNT; ++m) {
+            r->mesh_offsets[m] = off;
+            r->mesh_cursors[m] = off;
+            off += r->mesh_counts[m];
+        }
+        total_inst = off;
+    }
+
+    for (uint32_t i = 0u; i < inst_n; ++i) {
+        const MK_Instance *in = &w->instances[i];
+        uint16_t mid = in->mesh_id < MK_MESH_COUNT ? in->mesh_id : MK_MESH_BOX;
+        r->sorted_inst[r->mesh_cursors[mid]++] = *in;
+    }
+    for (uint32_t i = 0u; i < marker_cnt; ++i) {
+        r->sorted_inst[r->mesh_cursors[MK_MESH_MARKER]++] = r->marker_inst[i];
+    }
+
+    /* 4. Single-pass 3D render (no G-buffer DRAM writes!) */
+    glViewport(0, 0, viewport_w, viewport_h);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glClearColor(0.055f, 0.068f, 0.095f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    /* Terrain draw (1 draw call for entire 3D map, walls, barricades & sniper deck!) */
+    if (r->terrain_index_count > 0u) {
+        glUseProgram(r->terrain_prog);
+        glUniformMatrix4fv(r->t_uViewProj, 1, GL_FALSE, w->cam.view_proj);
+        glUniform2f(r->t_uMapSize, (float)r->map_w, (float)r->map_h);
+        glUniform3fv(r->t_uEye, 1, w->cam.eye);
+        glUniform3fv(r->t_uSunDir, 1, sun_dir);
+        glUniform1i(r->t_uFoWTex, 0);
+        glUniform1f(r->t_uTime, sim_time);
+        glBindVertexArray(r->terrain_vao);
+        glDrawElements(GL_TRIANGLES, (GLsizei)r->terrain_index_count, GL_UNSIGNED_INT, NULL);
+        draws++;
+    }
+
+    /* Entities + projectiles + cover markers (1 upload, <= MK_MESH_COUNT instanced draws) */
+    if (total_inst > 0u) {
+        glUseProgram(r->inst_prog);
+        glUniformMatrix4fv(r->i_uViewProj, 1, GL_FALSE, w->cam.view_proj);
+        glUniform3fv(r->i_uEye, 1, w->cam.eye);
+        glUniform3fv(r->i_uSunDir, 1, sun_dir);
+        glUniform1f(r->i_uTime, sim_time);
+
+        glBindVertexArray(r->mega_vao);
+        glBindBuffer(GL_ARRAY_BUFFER, r->inst_vbo);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)total_inst * sizeof(MK_Instance)), r->sorted_inst);
+
+        for (uint32_t m = 0u; m < MK_MESH_COUNT; ++m) {
+            uint32_t cnt = r->mesh_counts[m];
+            uint32_t base_inst = r->mesh_offsets[m];
+            const MeshSlice *sl = &r->slices[m];
+            if (cnt == 0u || sl->index_count == 0u) continue;
+            /* Rebind instance attrib base pointer (pure GLES 3.0 compatible — no baseInstance!) */
+            glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(MK_Instance),
+                                  (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, wx)));
+            glVertexAttribPointer(4, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
+                                  (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, yaw_u16)));
+            glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance),
+                                  (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, rgba_tint)));
+            glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)sl->index_count, GL_UNSIGNED_INT,
+                                    (const void *)((size_t)sl->index_offset * sizeof(uint32_t)), (GLsizei)cnt);
+            draws++;
+        }
+    }
+
+    glBindVertexArray(0);
+
+    if (out_stats) {
+        out_stats->draw_calls       = draws;
+        out_stats->terrain_rebuilds = r->terrain_rebuilds;
+        out_stats->terrain_tris     = r->terrain_index_count / 3u;
+        out_stats->instances_drawn  = inst_n;
+        out_stats->marker_instances = marker_cnt;
+    }
+}
+
+int mk_renderer_read_ppm(int viewport_w, int viewport_h, const char *path) {
+    size_t row = (size_t)viewport_w * 3u;
+    uint8_t *rgba = (uint8_t *)malloc((size_t)viewport_w * (size_t)viewport_h * 4u);
+    uint8_t *rgb  = (uint8_t *)malloc(row * (size_t)viewport_h);
+    FILE *fp;
+    if (!rgba || !rgb) { free(rgba); free(rgb); return 0; }
+
+    glFinish();
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, viewport_w, viewport_h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+
+    /* Flip Y from OpenGL bottom-left to PPM top-left */
+    for (int y = 0; y < viewport_h; ++y) {
+        int sy = viewport_h - 1 - y;
+        const uint8_t *src = rgba + (size_t)sy * (size_t)viewport_w * 4u;
+        uint8_t *dst = rgb + (size_t)y * row;
+        for (int x = 0; x < viewport_w; ++x) {
+            dst[x * 3 + 0] = src[x * 4 + 0];
+            dst[x * 3 + 1] = src[x * 4 + 1];
+            dst[x * 3 + 2] = src[x * 4 + 2];
+        }
+    }
+
+    fp = fopen(path, "wb");
+    if (!fp) { free(rgba); free(rgb); return 0; }
+    fprintf(fp, "P6\n%d %d\n255\n", viewport_w, viewport_h);
+    fwrite(rgb, 1u, row * (size_t)viewport_h, fp);
+    fclose(fp);
+    free(rgba);
+    free(rgb);
+    return 1;
+}

@@ -1,0 +1,292 @@
+#ifndef MONOKERNEL_H
+#define MONOKERNEL_H
+
+/*
+ * Monokernel Iso Engine — Freestanding C99 3D Core ABI
+ *
+ * Principles:
+ *   1. Zero heap allocation after mk_world_init() — caller owns the backing slab.
+ *   2. Hot/cold SoA split — movement, collision, spatial grid, LoS/FoW, and 3D culling
+ *      never touch cold RPG metadata.
+ *   3. Right-handed Z-up 3D world (X=east, Y=north, Z=elevation) with full 360-degree
+ *      orbit camera (yaw, pitch, zoom, FOV), 6-plane frustum culling, and ray picking.
+ *   4. Single coalesced 32-byte MK_Instance output buffer (two vec4s, no mat4 bloat!)
+ *      reconstructed in the vertex shader from (wx, wy, wz, scale, yaw_u16, height_q8).
+ *   5. Same ABI wraps cleanly from Rust, Android JNI, Swift, WASM, Vulkan, or GLES3.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- Limits & alignment ---- */
+#define MK_CACHE_LINE   64u
+#define MK_MAX_EVENTS   4096u
+#define MK_MAX_NEIGHBOR 8u
+#define MK_PI_F         3.14159265358979323846f
+
+/* ---- Simulation modes ---- */
+typedef enum MK_Mode {
+    MK_MODE_REALTIME = 0, /* 3D action ARPG / twin-stick: continuous movement & projectiles */
+    MK_MODE_TACTICAL = 1  /* Wasteland 3 style: cover/LoS/FoW active, paused movement when idle */
+} MK_Mode;
+
+/* ---- Entity teams ---- */
+enum {
+    MK_TEAM_NEUTRAL    = 0,
+    MK_TEAM_SQUAD      = 1,
+    MK_TEAM_ENEMY      = 2,
+    MK_TEAM_PROJECTILE = 3
+};
+
+/* ---- Entity hot flags (uint8_t) ---- */
+enum {
+    MK_ENT_ACTIVE      = 1u << 0,
+    MK_ENT_ALIVE       = 1u << 1,
+    MK_ENT_IN_COVER    = 1u << 2,
+    MK_ENT_FULL_COVER  = 1u << 3,
+    MK_ENT_VISIBLE     = 1u << 4,
+    MK_ENT_HAS_VISION  = 1u << 5,
+    MK_ENT_SELECTABLE  = 1u << 6
+};
+
+/* ---- Tile flags (uint8_t) ---- */
+enum {
+    MK_TILE_WALKABLE      = 1u << 0,
+    MK_TILE_LOW_COVER     = 1u << 1, /* Half-height cover: blocks walk, allows sight over it */
+    MK_TILE_HIGH_COVER    = 1u << 2, /* Full-height wall: blocks walk & sight */
+    MK_TILE_DIFFICULT     = 1u << 3, /* Slows movement (rubble/mud) */
+    MK_TILE_DIRTY_ATLAS   = 1u << 4  /* Needs re-bake into cached static 3D terrain mesh */
+};
+
+/* ---- Procedural 3D mesh IDs (unified mega VBO/IBO) ---- */
+enum {
+    MK_MESH_BOX        = 0,
+    MK_MESH_RANGER     = 1,
+    MK_MESH_ENEMY      = 2,
+    MK_MESH_PROJECTILE = 3,
+    MK_MESH_MARKER     = 4,
+    MK_MESH_COUNT      = 5
+};
+
+/* ---- Compact damage / hit event (16 bytes) ---- */
+typedef struct MK_Event {
+    uint32_t attacker_id;
+    uint32_t target_id;
+    float    damage;
+    uint32_t kind; /* 1=hit, 2=kill, 3=blocked_wall */
+} MK_Event;
+
+/* ---- Cold entity data (never touched by hot movement/cull pass unless hit/UI) ---- */
+typedef struct MK_UnitCold {
+    float    max_hp;
+    float    damage;
+    float    vision_range;
+    float    weapon_range;
+    float    ap;
+    float    max_ap;
+    uint32_t owner_id;
+    uint16_t archetype;
+    uint16_t anim_frame;
+} MK_UnitCold;
+
+/* ---- Packed 3D GPU instance (exactly 32 bytes = two vec4 fetches, zero mat4 bloat) ---- */
+typedef struct MK_Instance {
+    float    wx;          /* World X */
+    float    wy;          /* World Y */
+    float    wz;          /* World Z (elevation) */
+    float    scale;       /* Uniform scale */
+    uint16_t yaw_u16;     /* [0..65535] -> [0..2*pi] (0.0055 deg precision) */
+    uint16_t mesh_id;     /* MK_MESH_* index in unified mega VBO/IBO */
+    uint16_t flags_team;  /* MK_ENT_* in low byte, team in high byte */
+    uint16_t height_q8;   /* Q8.8 vertical scale / cover height modifier (256 = 1.0) */
+    uint32_t rgba_tint;   /* Packed RGBA color tint */
+    uint32_t entity_id;   /* Entity ID for GPU picking / selection outline */
+} MK_Instance;
+
+/* ---- Baseline AoS entity (used ONLY by benchmark comparator) ---- */
+typedef struct MK_EntityAoS {
+    float    px, py, pz;
+    float    vx, vy, vz;
+    float    yaw;
+    float    radius;
+    float    hp;
+    float    cooldown;
+    uint8_t  team;
+    uint8_t  flags;
+    uint16_t mesh_id;
+    uint32_t pad0;
+    /* Cold fields interleaved inside the same struct (typical OOP/AoS layout) */
+    MK_UnitCold cold;
+    uint32_t cell_idx;
+    uint32_t cell_next;
+    uint8_t  pad_extra[44];
+} MK_EntityAoS;
+
+/* ---- True 3D Orbit Camera (Z-up, column-major matrices for GLES3 / Vulkan) ---- */
+typedef struct MK_Camera3D {
+    float target[3];         /* Focus point on world (X, Y, Z) */
+    float yaw;               /* Horizontal orbit angle in radians (0..2*pi) */
+    float pitch;             /* Tilt above horizon in radians (~0.30..1.48) */
+    float distance;          /* Orbit distance from target */
+    float fov_y_rad;         /* Vertical perspective FOV in radians */
+    float aspect;            /* Viewport width / height */
+    float near_z;            /* Near clip plane (>0) */
+    float far_z;             /* Far clip plane */
+    float cull_radius_pad;   /* Extra sphere padding for tall meshes/shadows */
+
+    /* Derived by mk_cam_update() */
+    float eye[3];
+    float forward[3];
+    float right[3];
+    float up[3];
+    float view[16];          /* Column-major */
+    float proj[16];          /* Column-major */
+    float view_proj[16];     /* Column-major */
+    float inv_view_proj[16]; /* Column-major */
+    float frustum[6][4];     /* Normalized planes (nx, ny, nz, d): dot(n,p)+d >= 0 is inside */
+} MK_Camera3D;
+
+/* ---- World configuration ---- */
+typedef struct MK_Config {
+    uint32_t max_entities;
+    uint32_t map_w;
+    uint32_t map_h;
+    uint32_t grid_w;      /* Spatial hash width */
+    uint32_t grid_h;      /* Spatial hash height */
+    float    cell_size;   /* World units per spatial cell */
+    uint32_t max_instances;
+    uint32_t mode;        /* MK_Mode */
+} MK_Config;
+
+/* ---- Per-tick telemetry ---- */
+typedef struct MK_Stats {
+    uint32_t active_count;
+    uint32_t visible_entities;
+    uint32_t visible_tiles;
+    uint32_t instances_emitted;
+    uint32_t events_emitted;
+    uint32_t los_rays_cast;
+    uint32_t dirty_tiles;
+    uint32_t tick_index;
+} MK_Stats;
+
+/* ---- Persistent 3D world state (all pointers slice into one caller-owned arena) ---- */
+typedef struct MK_World {
+    MK_Config   cfg;
+    MK_Camera3D cam;
+    MK_Stats    stats;
+
+    void     *arena_base;
+    size_t    arena_size;
+    size_t    arena_used;
+
+    uint32_t  entity_count;
+    uint32_t  map_tiles;
+    uint32_t  bitset_words; /* uint64_t words for map_tiles bits */
+    uint32_t  grid_cells;
+
+    /* Hot 3D SoA arrays (64-byte aligned, touched in fused hot loop) */
+    float    *px;
+    float    *py;
+    float    *pz;
+    float    *vx;
+    float    *vy;
+    float    *vz;
+    float    *yaw;
+    float    *radius;
+    float    *hp;
+    float    *cooldown;
+    uint8_t  *team;
+    uint8_t  *flags;
+    uint16_t *mesh_id;
+    uint32_t *ent_cell;
+
+    /* Cold array (separate slab — never pollutes L1 during spatial/cull passes) */
+    MK_UnitCold *cold;
+
+    /* Persistent 3D terrain & fog-of-war / dirty-mesh bitsets */
+    uint8_t  *tiles;             /* 1 byte flags per tile */
+    float    *tile_height;       /* Terrain elevation Z per tile */
+    uint64_t *visible_bits;      /* 1 bit per tile (cleared & rebuilt per tick) */
+    uint64_t *explored_bits;     /* 1 bit per tile (persistent memory) */
+    uint64_t *atlas_dirty_bits;  /* 1 bit per tile (for cached static 3D geometry re-bake) */
+
+    /* Counting-sort CSR spatial grid (100% linear neighbor scans, zero malloc) */
+    uint32_t *cell_count;        /* [grid_cells] */
+    uint32_t *cell_offset;       /* [grid_cells + 1] */
+    uint32_t *cell_cursor;       /* [grid_cells] */
+    uint32_t *sorted_ids;        /* [max_entities] */
+
+    /* Compact GPU upload buffer & event ring */
+    MK_Instance *instances;      /* [max_instances] */
+    MK_Event    *events;         /* [MK_MAX_EVENTS] */
+    uint32_t     instance_count;
+    uint32_t     event_count;
+
+    /* Optional AoS mirror for head-to-head benchmarking */
+    MK_EntityAoS *aos_entities;
+    uint32_t     *aos_cell_head;
+} MK_World;
+
+/* ---- Arena sizing & lifecycle ---- */
+size_t mk_required_bytes(const MK_Config *cfg, int include_aos_bench);
+int    mk_world_init(MK_World *w, const MK_Config *cfg, void *backing, size_t backing_bytes, int include_aos_bench);
+void   mk_world_reset(MK_World *w);
+
+/* ---- 3D Camera controls & frustum culling ---- */
+void mk_cam_init_default(MK_Camera3D *c, float tx, float ty, float tz, float aspect);
+void mk_cam_update(MK_Camera3D *c);
+void mk_cam_orbit(MK_Camera3D *c, float delta_yaw, float delta_pitch);
+void mk_cam_zoom(MK_Camera3D *c, float factor);
+void mk_cam_pan_local(MK_Camera3D *c, float right_delta, float forward_delta, float map_w, float map_h);
+int  mk_cam_pick_ground(const MK_Camera3D *c, float ndc_x, float ndc_y, float plane_z, float out_xyz[3]);
+int  mk_frustum_sphere_visible(const MK_Camera3D *c, float wx, float wy, float wz, float radius);
+
+/* ---- Map, elevation & fog-of-war helpers ---- */
+static inline void mk_bitset_set(uint64_t *bits, uint32_t idx) {
+    bits[idx >> 6] |= (UINT64_C(1) << (idx & 63u));
+}
+static inline int mk_bitset_test(const uint64_t *bits, uint32_t idx) {
+    return (int)((bits[idx >> 6] >> (idx & 63u)) & UINT64_C(1));
+}
+void    mk_set_tile(MK_World *w, uint32_t tx, uint32_t ty, uint8_t tile_flags);
+void    mk_set_tile_height(MK_World *w, uint32_t tx, uint32_t ty, float height_z);
+uint8_t mk_get_tile(const MK_World *w, int32_t tx, int32_t ty);
+float   mk_get_tile_height(const MK_World *w, int32_t tx, int32_t ty);
+float   mk_sample_ground_z(const MK_World *w, float wx, float wy);
+
+/* ---- Entity spawning ---- */
+uint32_t mk_spawn_entity(
+    MK_World *w,
+    float px, float py, float pz,
+    float vx, float vy, float vz,
+    float radius, float hp,
+    float vision_range,
+    uint8_t team, uint8_t flags,
+    uint16_t mesh_id,
+    uint16_t archetype
+);
+
+/* ---- Mirror SoA -> AoS so benchmark starts from identical state ---- */
+void mk_sync_soa_to_aos(MK_World *w);
+
+/* ---- Core 3D simulation kernels ---- */
+void mk_step_fused_soa(MK_World *w, float dt);     /* Optimized monokernel SoA + CSR + 3D cull */
+void mk_step_baseline_aos(MK_World *w, float dt);  /* Naive multi-pass AoS baseline */
+
+/* ---- Utility: deterministic FNV-1a state hash ---- */
+uint64_t mk_world_hash(const MK_World *w);
+uint64_t mk_aos_hash(const MK_World *w);
+
+/* ---- Utility: mark static 3D terrain mesh clean after GPU re-bake ---- */
+void mk_clear_dirty_atlas_bits(MK_World *w);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MONOKERNEL_H */

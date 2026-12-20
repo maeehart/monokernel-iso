@@ -1,0 +1,199 @@
+#include "monokernel.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define CHECK(cond, msg) \
+    do { \
+        if (!(cond)) { \
+            fprintf(stderr, "FAIL: %s (line %d)\n", (msg), __LINE__); \
+            return 1; \
+        } \
+    } while (0)
+
+static void build_test_map(MK_World *w) {
+    /* Full cover bunker wall across y=20 with a doorway at x=20..22 */
+    for (uint32_t x = 10u; x <= 30u; ++x) {
+        if (x < 20u || x > 22u) {
+            mk_set_tile(w, x, 20u, MK_TILE_HIGH_COVER);
+        }
+    }
+    /* Low cover barricade at y=16 (blocks movement, grants half cover, allows sight!) */
+    for (uint32_t x = 14u; x <= 18u; ++x) {
+        mk_set_tile(w, x, 16u, MK_TILE_LOW_COVER);
+    }
+    /* Elevated sniper platform (2.8m high -> eye sees OVER a 2.4m wall!) */
+    for (uint32_t y = 12u; y <= 14u; ++y) {
+        for (uint32_t x = 25u; x <= 27u; ++x) {
+            mk_set_tile_height(w, x, y, 2.8f);
+        }
+    }
+    /* Difficult rubble patch */
+    for (uint32_t x = 24u; x <= 26u; ++x) {
+        mk_set_tile(w, x, 10u, MK_TILE_DIFFICULT | MK_TILE_WALKABLE);
+    }
+}
+
+static int test_struct_packing_and_arena(void) {
+    MK_Config cfg = { 1024u, 64u, 64u, 32u, 32u, 2.0f, 1024u, MK_MODE_REALTIME };
+    size_t req;
+    void *mem;
+    MK_World w;
+
+    CHECK(sizeof(MK_Instance) == 32u, "3D MK_Instance must be exactly 32 bytes (two vec4s)");
+    CHECK(sizeof(MK_Event) == 16u, "MK_Event must be exactly 16 bytes");
+
+    req = mk_required_bytes(&cfg, 1);
+    CHECK(req > 0u, "mk_required_bytes must be non-zero");
+    mem = malloc(req);
+    CHECK(mem && mk_world_init(&w, &cfg, mem, req, 1), "mk_world_init failed");
+    CHECK(w.arena_used <= w.arena_size, "arena overflow");
+    CHECK(((uintptr_t)w.px % MK_CACHE_LINE) == 0u, "px must be 64-byte aligned");
+    CHECK(((uintptr_t)w.pz % MK_CACHE_LINE) == 0u, "pz must be 64-byte aligned");
+    CHECK(((uintptr_t)w.instances % MK_CACHE_LINE) == 0u, "instances must be 64-byte aligned");
+
+    mk_clear_dirty_atlas_bits(&w);
+    CHECK(w.stats.dirty_tiles == 0u, "dirty_tiles should be 0 after clear");
+    mk_set_tile_height(&w, 12u, 12u, 1.5f);
+    CHECK(mk_bitset_test(w.atlas_dirty_bits, 12u * 64u + 12u) == 1, "height mutation must mark dirty bit");
+    CHECK(fabsf(mk_sample_ground_z(&w, 12.4f, 12.4f) - 1.5f) < 1e-5f, "ground elevation mismatch");
+
+    free(mem);
+    return 0;
+}
+
+static int test_3d_camera_orbit_frustum_and_pick(void) {
+    MK_Camera3D cam;
+    float hit[3], orig_target[3] = { 18.0f, 15.0f, 0.4f };
+
+    mk_cam_init_default(&cam, orig_target[0], orig_target[1], orig_target[2], 16.0f / 9.0f);
+
+    /* Center ray pick must recover camera target on plane z = target.z */
+    CHECK(mk_cam_pick_ground(&cam, 0.0f, 0.0f, orig_target[2], hit), "center pick failed");
+    CHECK(fabsf(hit[0] - orig_target[0]) < 1e-2f && fabsf(hit[1] - orig_target[1]) < 1e-2f,
+          "center pick must hit camera target");
+
+    /* Target is visible; far point behind camera is frustum-culled */
+    CHECK(mk_frustum_sphere_visible(&cam, 18.0f, 15.0f, 0.4f, 0.5f) == 1, "target must be visible");
+    CHECK(mk_frustum_sphere_visible(&cam, cam.eye[0] - cam.forward[0] * 10.0f,
+                                    cam.eye[1] - cam.forward[1] * 10.0f,
+                                    cam.eye[2] - cam.forward[2] * 10.0f, 0.5f) == 0,
+          "behind-camera sphere must be frustum-culled");
+
+    /* Rotate 180 deg and verify center pick still hits target while eye flips opposite */
+    {
+        float ex0 = cam.eye[0];
+        mk_cam_orbit(&cam, MK_PI_F, -0.25f);
+        CHECK(cam.eye[0] < orig_target[0] && ex0 > orig_target[0], "180-deg orbit must flip eye X");
+        CHECK(mk_cam_pick_ground(&cam, 0.0f, 0.0f, orig_target[2], hit), "rotated pick failed");
+        CHECK(fabsf(hit[0] - orig_target[0]) < 1e-2f && fabsf(hit[1] - orig_target[1]) < 1e-2f,
+              "rotated pick must still hit target");
+    }
+
+    /* Camera-relative pan keeps target inside map bounds */
+    mk_cam_pan_local(&cam, 3.0f, 2.0f, 40.0f, 40.0f);
+    CHECK(fabsf(cam.target[0] - orig_target[0]) + fabsf(cam.target[1] - orig_target[1]) > 1.0f,
+          "pan must translate target");
+    return 0;
+}
+
+static int test_cover_elevation_los_and_fow(void) {
+    MK_Config cfg = { 256u, 64u, 64u, 32u, 32u, 2.0f, 256u, MK_MODE_TACTICAL };
+    size_t req = mk_required_bytes(&cfg, 1);
+    void *mem = malloc(req);
+    MK_World w;
+    uint32_t squad, enemy_behind_wall, enemy_behind_low;
+
+    CHECK(mem && mk_world_init(&w, &cfg, mem, req, 1), "init failed");
+    build_test_map(&w);
+
+    squad = mk_spawn_entity(&w, 16.5f, 15.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 100.0f, 12.0f,
+                            MK_TEAM_SQUAD, MK_ENT_HAS_VISION | MK_ENT_SELECTABLE, MK_MESH_RANGER, 0u);
+    enemy_behind_wall = mk_spawn_entity(&w, 16.5f, 23.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 50.0f, 0.0f,
+                                        MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
+    enemy_behind_low  = mk_spawn_entity(&w, 16.5f, 17.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 50.0f, 0.0f,
+                                        MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
+
+    mk_cam_init_default(&w.cam, 16.5f, 18.0f, 0.0f, 16.0f / 9.0f);
+    mk_step_fused_soa(&w, 1.0f / 60.0f);
+
+    CHECK((w.flags[squad] & MK_ENT_IN_COVER) != 0u, "squad adjacent to low cover must get IN_COVER");
+    CHECK((w.flags[squad] & MK_ENT_FULL_COVER) == 0u, "low cover alone must NOT set FULL_COVER");
+    CHECK((w.flags[enemy_behind_low] & MK_ENT_VISIBLE) != 0u, "enemy behind LOW cover must be visible");
+    CHECK((w.flags[enemy_behind_wall] & MK_ENT_VISIBLE) == 0u, "enemy behind HIGH cover must be occluded");
+    CHECK(w.stats.instances_emitted == 2u, "only squad + visible enemy should emit 3D instances");
+
+    /* Elevated sniper deck (z=2.8 -> eye_z=4.25 > wall top 2.4) sees OVER the bunker wall! */
+    mk_spawn_entity(&w, 26.5f, 13.5f, 2.8f, 0.0f, 0.0f, 0.0f, 0.4f, 100.0f, 16.0f,
+                    MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+    mk_step_fused_soa(&w, 1.0f / 60.0f);
+    CHECK((w.flags[enemy_behind_wall] & MK_ENT_VISIBLE) != 0u, "high ground must see over lower wall");
+
+    free(mem);
+    return 0;
+}
+
+static int test_determinism_and_soa_aos_parity(void) {
+    MK_Config cfg = { 1024u, 64u, 64u, 32u, 32u, 2.0f, 1024u, MK_MODE_REALTIME };
+    size_t req = mk_required_bytes(&cfg, 1);
+    void *mem_a = malloc(req), *mem_b = malloc(req), *mem_a2 = malloc(req);
+    MK_World wa, wb, wa2;
+    uint32_t seed;
+    uint64_t h1;
+
+    CHECK(mem_a && mem_b && mem_a2, "alloc failed");
+    CHECK(mk_world_init(&wa, &cfg, mem_a, req, 1), "wa init failed");
+    CHECK(mk_world_init(&wb, &cfg, mem_b, req, 1), "wb init failed");
+    CHECK(mk_world_init(&wa2, &cfg, mem_a2, req, 1), "wa2 init failed");
+    build_test_map(&wa); build_test_map(&wb); build_test_map(&wa2);
+
+    seed = 0x12345678u;
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        float x = 14.5f + (float)i * 2.0f;
+        mk_spawn_entity(&wa,  x, 12.5f, 0.0f, 0.4f, 0.1f, 0.0f, 0.45f, 120.0f, 11.0f, MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+        mk_spawn_entity(&wb,  x, 12.5f, 0.0f, 0.4f, 0.1f, 0.0f, 0.45f, 120.0f, 11.0f, MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+        mk_spawn_entity(&wa2, x, 12.5f, 0.0f, 0.4f, 0.1f, 0.0f, 0.45f, 120.0f, 11.0f, MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+    }
+    for (uint32_t i = 0u; i < 200u; ++i) {
+        float rx, ry, vx, vy;
+        seed = seed * 1664525u + 1013904223u; rx = 4.0f + (float)((seed >> 8) % 56u);
+        seed = seed * 1664525u + 1013904223u; ry = 4.0f + (float)((seed >> 8) % 56u);
+        seed = seed * 1664525u + 1013904223u; vx = ((float)((seed >> 8) % 100u) / 50.0f - 1.0f) * 2.0f;
+        seed = seed * 1664525u + 1013904223u; vy = ((float)((seed >> 8) % 100u) / 50.0f - 1.0f) * 2.0f;
+        mk_spawn_entity(&wa,  rx, ry, 0.0f, vx, vy, 0.0f, 0.4f, 40.0f, 0.0f, MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
+        mk_spawn_entity(&wb,  rx, ry, 0.0f, vx, vy, 0.0f, 0.4f, 40.0f, 0.0f, MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
+        mk_spawn_entity(&wa2, rx, ry, 0.0f, vx, vy, 0.0f, 0.4f, 40.0f, 0.0f, MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
+    }
+    mk_spawn_entity(&wa,  10.5f, 10.5f, 0.1f, 12.0f, 0.0f, 0.0f, 0.25f, 1.0f, 0.0f, MK_TEAM_PROJECTILE, 0u, MK_MESH_PROJECTILE, 2u);
+    mk_spawn_entity(&wb,  10.5f, 10.5f, 0.1f, 12.0f, 0.0f, 0.0f, 0.25f, 1.0f, 0.0f, MK_TEAM_PROJECTILE, 0u, MK_MESH_PROJECTILE, 2u);
+    mk_spawn_entity(&wa2, 10.5f, 10.5f, 0.1f, 12.0f, 0.0f, 0.0f, 0.25f, 1.0f, 0.0f, MK_TEAM_PROJECTILE, 0u, MK_MESH_PROJECTILE, 2u);
+    mk_sync_soa_to_aos(&wb);
+
+    for (int t = 0; t < 120; ++t) {
+        mk_step_fused_soa(&wa, 1.0f / 60.0f);
+        mk_step_fused_soa(&wa2, 1.0f / 60.0f);
+        mk_step_baseline_aos(&wb, 1.0f / 60.0f);
+    }
+    h1 = mk_world_hash(&wa);
+    CHECK(mk_world_hash(&wa2) == h1, "3D SoA monokernel must be bit-for-bit deterministic");
+    CHECK(wa.stats.visible_tiles == wb.stats.visible_tiles, "SoA/AoS visible tile count mismatch");
+    CHECK(wa.stats.los_rays_cast == wb.stats.los_rays_cast, "SoA/AoS LoS rays mismatch");
+    for (uint32_t i = 0u; i < wa.entity_count; ++i) {
+        float dp = fabsf(wa.px[i] - wb.aos_entities[i].px) + fabsf(wa.py[i] - wb.aos_entities[i].py)
+                 + fabsf(wa.pz[i] - wb.aos_entities[i].pz);
+        CHECK(dp < 1e-2f, "SoA/AoS 3D position diverged");
+    }
+
+    free(mem_a); free(mem_b); free(mem_a2);
+    return 0;
+}
+
+int main(void) {
+    if (test_struct_packing_and_arena() != 0) return 1;
+    if (test_3d_camera_orbit_frustum_and_pick() != 0) return 1;
+    if (test_cover_elevation_los_and_fow() != 0) return 1;
+    if (test_determinism_and_soa_aos_parity() != 0) return 1;
+    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS)\n");
+    return 0;
+}

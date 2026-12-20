@@ -1,0 +1,86 @@
+#version 460
+#extension GL_KHR_shader_subgroup_ballot : require
+
+/*
+ * Reference Template — Bounded Fused Compute 3D Frustum Cull + Subgroup Indirect Emit
+ *
+ * Matches the exact 32-byte 3D MK_Instance ABI from core/monokernel.h:
+ *   vec4(wx, wy, wz, scale) + packed(yaw_u16, mesh_id, flags_team, height_q8, rgba_tint, entity_id)
+ * Reconstructs yaw rotation in vertex shader (zero mat4 upload bloat).
+ */
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct GpuInstance3D {
+    vec4 posScale;      /* wx, wy, wz, scale */
+    uint yawAndMesh;    /* yaw_u16 | (mesh_id << 16) */
+    uint flagsAndH;     /* flags_team | (height_q8 << 16) */
+    uint rgbaTint;
+    uint entityId;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer PosXYZ    { vec4 posXYZRadius[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Meta      { uvec2 teamFlagsMeshYaw[]; };
+layout(std430, set = 0, binding = 2) readonly buffer FoWBits   { uint visibleWords[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer OutInst  { GpuInstance3D outInstances[]; };
+layout(std430, set = 0, binding = 4) buffer IndirectCmd {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int  vertexOffset;
+    uint firstInstance;
+} drawCmd;
+
+layout(push_constant) uniform CullParams {
+    vec4 planes[6];
+    uint entityCount;
+    uint mapW;
+    uint mapH;
+    float radiusPad;
+} pc;
+
+bool sphereVisible(vec3 center, float radius) {
+    for (int i = 0; i < 6; ++i) {
+        if (dot(pc.planes[i].xyz, center) + pc.planes[i].w < -radius) return false;
+    }
+    return true;
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    bool keep = false;
+    GpuInstance3D inst;
+
+    if (id < pc.entityCount) {
+        uvec2 meta = teamFlagsMeshYaw[id];
+        uint flags = meta.x & 0xFFu;
+        uint team  = (meta.x >> 8u) & 0xFFu;
+        if ((flags & 3u) == 3u) {
+            vec4 pr = posXYZRadius[id];
+            int tx = clamp(int(pr.x), 0, int(pc.mapW) - 1);
+            int ty = clamp(int(pr.y), 0, int(pc.mapH) - 1);
+            uint tidx = uint(ty) * pc.mapW + uint(tx);
+            bool vis = (team == 1u) || (((visibleWords[tidx >> 5u] >> (tidx & 31u)) & 1u) != 0u);
+            if (vis && sphereVisible(pr.xyz + vec3(0.0, 0.0, 0.9), pr.w + pc.radiusPad)) {
+                inst.posScale   = vec4(pr.xyz, (team == 3u) ? 0.35 : 1.0);
+                inst.yawAndMesh = (meta.y & 0xFFFFu) | (meta.x & 0xFFFF0000u);
+                inst.flagsAndH  = (flags | (team << 8u)) | (256u << 16u);
+                inst.rgbaTint   = (team == 1u) ? 0xFFFFC838u : ((team == 2u) ? 0xFF3E45EBu : 0xFF70EEFFu);
+                inst.entityId   = id;
+                keep = true;
+            }
+        }
+    }
+
+    uvec4 ballot = subgroupBallot(keep);
+    uint waveCount = subgroupBallotBitCount(ballot);
+    uint waveBase = 0u;
+    if (subgroupElect() && waveCount > 0u) {
+        waveBase = atomicAdd(drawCmd.instanceCount, waveCount);
+    }
+    waveBase = subgroupBroadcastFirst(waveBase);
+    if (keep) {
+        uint slot = waveBase + subgroupBallotExclusiveBitCount(ballot);
+        outInstances[slot] = inst;
+    }
+}
