@@ -1223,13 +1223,35 @@ static void draw_instanced_buckets(MK_Renderer *r, uint32_t total_inst, int uplo
     }
 }
 
-/* Build 12.8 KB top-8 (or 6.4 KB top-4) world-space light cluster grid (zero mallocs, sparse scatter) */
+static inline void accum_residual_light(float *res, const MK_Renderer *r, const MK_World *w,
+                                        uint32_t li, int32_t tx, int32_t ty, float tz) {
+    const MK_Light *l = &w->lights[li];
+    float rad = r->light_pos_rad[li * 4u + 3u];
+    float inv_r = 1.0f / (rad > 1e-4f ? rad : 1e-4f);
+    float inv_r2 = inv_r * inv_r;
+    float dx = l->wx - ((float)tx + 0.5f);
+    float dy = l->wy - ((float)ty + 0.5f);
+    float dz = l->wz - tz;
+    float d2 = dx * dx + dy * dy + dz * dz;
+    float att = 1.0f - d2 * inv_r2;
+    float att2, att4, wf;
+    if (att <= 0.0f || dz <= 0.0f) return;
+    att2 = att * att;
+    att4 = att2 * att2;
+    wf = att4 * (0.6f + 5.5f * att) * dz * inv_r * l->intensity;
+    res[0] += l->r * wf;
+    res[1] += l->g * wf;
+    res[2] += l->b * wf;
+}
+
+/* Build 12.8 KB top-8 (or top-4 + energy-conserving residual RGB row) world-space light cluster grid */
 static void build_light_grid(MK_Renderer *r, const MK_World *w, uint32_t light_n, int max_slots) {
     uint32_t mw = r->map_w, mh = r->map_h;
     uint32_t tiles = mw * mh;
-    size_t row_bytes = (size_t)tiles * ((max_slots <= 4) ? 4u : 8u);
-    memset(r->light_grid_px, 0, row_bytes);
-    memset(r->light_grid_sc, 0, (size_t)tiles * (size_t)max_slots * sizeof(float));
+    int use_res = (max_slots <= 4);
+    float *res_rgb = use_res ? (r->light_grid_sc + (size_t)tiles * 4u) : NULL;
+    memset(r->light_grid_px, 0, (size_t)tiles * 8u);
+    memset(r->light_grid_sc, 0, (size_t)tiles * (use_res ? 7u : (size_t)max_slots) * sizeof(float));
 
     for (uint32_t li = 0u; li < light_n; ++li) {
         float lx = r->light_pos_rad[li * 4u + 0u];
@@ -1251,8 +1273,9 @@ static void build_light_grid(MK_Renderer *r, const MK_World *w, uint32_t light_n
             float dy = ((float)ty + 0.5f) - ly;
             for (int32_t tx = x0; tx <= x1; ++tx) {
                 uint32_t tidx = (uint32_t)ty * mw + (uint32_t)tx;
+                float th = w->tile_height[tidx];
                 float dx = ((float)tx + 0.5f) - lx;
-                float dz = (w->tile_height[tidx] + 0.8f) - lz;
+                float dz = (th + 0.8f) - lz;
                 float d2 = dx * dx + dy * dy + dz * dz * 0.25f;
                 float att, score;
                 int min_s = 0;
@@ -1266,15 +1289,36 @@ static void build_light_grid(MK_Renderer *r, const MK_World *w, uint32_t light_n
                     if (sv < min_v) { min_v = sv; min_s = s; }
                 }
                 if (score > min_v) {
-                    r->light_grid_sc[tidx * (uint32_t)max_slots + (uint32_t)min_s] = score;
-                    /* Row 0..mh-1 stores slots 0..3, row mh..2*mh-1 stores slots 4..7 */
-                    if (min_s < 4) {
-                        r->light_grid_px[(uint32_t)tidx * 4u + (uint32_t)min_s] = (uint8_t)(li + 1u);
-                    } else {
-                        r->light_grid_px[((uint32_t)tiles + tidx) * 4u + (uint32_t)(min_s - 4)] = (uint8_t)(li + 1u);
+                    if (use_res) {
+                        uint8_t prev = r->light_grid_px[tidx * 4u + (uint32_t)min_s];
+                        if (prev != 0u) {
+                            accum_residual_light(&res_rgb[tidx * 3u], r, w, (uint32_t)(prev - 1u), tx, ty, th);
+                        }
                     }
+                    r->light_grid_sc[tidx * (uint32_t)max_slots + (uint32_t)min_s] = score;
+                    /* Row 0..mh-1 stores slots 0..3, row mh..2*mh-1 stores slots 4..7 (or G4 residual RGB) */
+                    if (min_s < 4) {
+                        r->light_grid_px[tidx * 4u + (uint32_t)min_s] = (uint8_t)(li + 1u);
+                    } else {
+                        r->light_grid_px[(tiles + tidx) * 4u + (uint32_t)(min_s - 4)] = (uint8_t)(li + 1u);
+                    }
+                } else if (use_res) {
+                    accum_residual_light(&res_rgb[tidx * 3u], r, w, li, tx, ty, th);
                 }
             }
+        }
+    }
+
+    if (use_res) {
+        for (uint32_t i = 0u; i < tiles; ++i) {
+            float rr = res_rgb[i * 3u + 0u] * 0.25f;
+            float rg = res_rgb[i * 3u + 1u] * 0.25f;
+            float rb = res_rgb[i * 3u + 2u] * 0.25f;
+            uint8_t *dst = &r->light_grid_px[(tiles + i) * 4u];
+            dst[0] = (uint8_t)(sqrtf(rr < 1.0f ? (rr > 0.0f ? rr : 0.0f) : 1.0f) * 255.0f + 0.5f);
+            dst[1] = (uint8_t)(sqrtf(rg < 1.0f ? (rg > 0.0f ? rg : 0.0f) : 1.0f) * 255.0f + 0.5f);
+            dst[2] = (uint8_t)(sqrtf(rb < 1.0f ? (rb > 0.0f ? rb : 0.0f) : 1.0f) * 255.0f + 0.5f);
+            dst[3] = 0u;
         }
     }
 }
@@ -1377,7 +1421,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, r->light_grid_tex);
         if (grid_dirty) {
-            GLsizei gh    = (GLsizei)(use_top4 ? r->map_h : (r->map_h * 2u));
+            GLsizei gh    = (GLsizei)(r->map_h * 2u);
             size_t gbytes = (size_t)r->map_w * (size_t)gh * 4u;
             build_light_grid(r, w, light_n, max_slots);
             r->grid_key_n        = light_n;
