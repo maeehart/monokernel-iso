@@ -48,8 +48,15 @@ struct MK_Renderer {
     uint32_t map_w, map_h;
 
     int           pls_ready;
+    uint32_t      flags;
     MK_GpuProfile profile;
     MK_RenderPath active_path;
+
+    /* Minimal Z-only prepass programs (for optional MK_RF_DEPTH_PREPASS) */
+    GLuint       zonly_terrain_prog;
+    GLuint       zonly_inst_prog;
+    GLint        zt_uViewProj;
+    GLint        zi_uViewProj;
 
     /* Forward multi-light programs (generic reference & fallback) */
     GLuint       fwd_terrain_prog;
@@ -584,6 +591,31 @@ static const char *FWD_INST_FS =
     "    outColor = vec4(lit, 1.0);\n"
     "}\n";
 
+static const char *ZONLY_TERRAIN_VS =
+    "#version 300 es\n"
+    "layout(location=0) in vec3 aPos;\n"
+    "uniform mat4 uViewProj;\n"
+    "void main() {\n"
+    "    gl_Position = uViewProj * vec4(aPos, 1.0);\n"
+    "}\n";
+
+static const char *ZONLY_INST_VS =
+    "#version 300 es\n"
+    "layout(location=0) in vec3 aPos;\n"
+    "layout(location=3) in vec4 aInstPosScale;\n"
+    "layout(location=4) in float aInstYawNorm;\n"
+    "uniform mat4 uViewProj;\n"
+    "void main() {\n"
+    "    float ang = aInstYawNorm * 6.2831853;\n"
+    "    float cs = cos(ang); float sn = sin(ang);\n"
+    "    vec3 lp = aPos * aInstPosScale.w;\n"
+    "    vec3 wp = vec3(lp.x * cs - lp.y * sn, lp.x * sn + lp.y * cs, lp.z) + aInstPosScale.xyz;\n"
+    "    gl_Position = uViewProj * vec4(wp, 1.0);\n"
+    "}\n";
+
+static const char *ZONLY_FS =
+    "#version 300 es\n"
+    "void main() {}\n";
 
 static GLuint compile_shader(GLenum type, const char *src, int quiet) {
     GLuint s = glCreateShader(type);
@@ -697,6 +729,13 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
     fetch_uniforms(r->fwd_terrain_prog, &r->ft_u);
     fetch_uniforms(r->fwd_inst_prog, &r->fi_u);
 
+    r->zonly_terrain_prog = link_program(ZONLY_TERRAIN_VS, ZONLY_FS, 0);
+    r->zonly_inst_prog    = link_program(ZONLY_INST_VS,    ZONLY_FS, 0);
+    if (r->zonly_terrain_prog && r->zonly_inst_prog) {
+        r->zt_uViewProj = glGetUniformLocation(r->zonly_terrain_prog, "uViewProj");
+        r->zi_uViewProj = glGetUniformLocation(r->zonly_inst_prog, "uViewProj");
+    }
+
     r->amd_terrain_prog = link_program(AMD_IGPU_TERRAIN_VS, AMD_IGPU_TERRAIN_FS, 0);
     r->amd_inst_prog    = link_program(AMD_IGPU_INST_VS,    AMD_IGPU_INST_FS,    0);
     if (r->amd_terrain_prog && r->amd_inst_prog) {
@@ -788,6 +827,12 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         r->active_path = MK_PATH_FORWARD;
     }
 
+    /* Auto-enable Z-only depth prepass only on silicon-verified Hi-Z/Early-Z profiles.
+     * Mali TBDR (FPK) already discards occluded fragments inside tile SRAM (measured +0.16 ms slower). */
+    r->flags = (r->profile == MK_PROFILE_AMD_IGPU || r->profile == MK_PROFILE_INTEL_UHD)
+             ? MK_RF_DEPTH_PREPASS
+             : MK_RF_NONE;
+
     build_mega_meshes(r);
 
     glGenTextures(1, &r->fow_tex);
@@ -839,8 +884,18 @@ MK_RenderPath mk_renderer_get_path(const MK_Renderer *r) {
     return r ? r->active_path : MK_PATH_FORWARD;
 }
 
+void mk_renderer_set_flags(MK_Renderer *r, uint32_t flags) {
+    if (r) r->flags = flags;
+}
+
+uint32_t mk_renderer_get_flags(const MK_Renderer *r) {
+    return r ? r->flags : 0u;
+}
+
 void mk_renderer_destroy(MK_Renderer *r) {
     if (!r) return;
+    if (r->zonly_terrain_prog) glDeleteProgram(r->zonly_terrain_prog);
+    if (r->zonly_inst_prog)    glDeleteProgram(r->zonly_inst_prog);
     if (r->fwd_terrain_prog)   glDeleteProgram(r->fwd_terrain_prog);
     if (r->fwd_inst_prog)      glDeleteProgram(r->fwd_inst_prog);
     if (r->amd_terrain_prog)   glDeleteProgram(r->amd_terrain_prog);
@@ -874,11 +929,13 @@ void mk_renderer_destroy(MK_Renderer *r) {
     free(r);
 }
 
-static void draw_instanced_buckets(MK_Renderer *r, uint32_t total_inst, uint32_t *draws) {
+static void draw_instanced_buckets(MK_Renderer *r, uint32_t total_inst, int upload_vbo, uint32_t *draws) {
     if (total_inst == 0u) return;
     glBindVertexArray(r->mega_vao);
     glBindBuffer(GL_ARRAY_BUFFER, r->inst_vbo);
-    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)total_inst * sizeof(MK_Instance)), r->sorted_inst);
+    if (upload_vbo) {
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)total_inst * sizeof(MK_Instance)), r->sorted_inst);
+    }
     for (uint32_t m = 0u; m < MK_MESH_COUNT; ++m) {
         uint32_t cnt = r->mesh_counts[m];
         uint32_t base_inst = r->mesh_offsets[m];
@@ -1119,7 +1176,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         if (total_inst > 0u) {
             glUseProgram(r->pls_inst_prog);
             glUniformMatrix4fv(r->pi_u.uViewProj, 1, GL_FALSE, w->cam.view_proj);
-            draw_instanced_buckets(r, total_inst, &draws);
+            draw_instanced_buckets(r, total_inst, 1, &draws);
         }
 
         /* 3. Resolve pass -> reads PLS tile SRAM, evaluates lights ONCE per pixel! */
@@ -1169,6 +1226,10 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         const float *lpos = r->mali_lpos;
         const float *lcol = r->mali_lcol;
         GLsizei      lcnt = (GLsizei)(light_n + 1u);
+        int          use_zpre = ((r->flags & MK_RF_DEPTH_PREPASS) &&
+                                 r->zonly_terrain_prog && r->zonly_inst_prog);
+        int          inst_uploaded = 0;
+
         glEnable(GL_DEPTH_TEST);
         glDepthMask(GL_TRUE);
         glDepthFunc(GL_LESS);
@@ -1176,6 +1237,26 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         glCullFace(GL_BACK);
         glClearColor(0.055f, 0.068f, 0.095f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        if (use_zpre) {
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            if (total_inst > 0u) {
+                glUseProgram(r->zonly_inst_prog);
+                glUniformMatrix4fv(r->zi_uViewProj, 1, GL_FALSE, w->cam.view_proj);
+                draw_instanced_buckets(r, total_inst, 1, &draws);
+                inst_uploaded = 1;
+            }
+            if (r->terrain_index_count > 0u) {
+                glUseProgram(r->zonly_terrain_prog);
+                glUniformMatrix4fv(r->zt_uViewProj, 1, GL_FALSE, w->cam.view_proj);
+                glBindVertexArray(r->terrain_vao);
+                glDrawElements(GL_TRIANGLES, (GLsizei)r->terrain_index_count, GL_UNSIGNED_INT, NULL);
+                draws++;
+            }
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glDepthMask(GL_FALSE);
+            glDepthFunc(GL_LEQUAL);
+        }
 
         if (r->terrain_index_count > 0u) {
             glUseProgram(t_prog);
@@ -1210,7 +1291,11 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                 glUniform4fv(iu->uLightPosRad, lcnt, lpos);
                 glUniform4fv(iu->uLightColInt, lcnt, lcol);
             }
-            draw_instanced_buckets(r, total_inst, &draws);
+            draw_instanced_buckets(r, total_inst, !inst_uploaded, &draws);
+        }
+        if (use_zpre) {
+            glDepthMask(GL_TRUE);
+            glDepthFunc(GL_LESS);
         }
     } else {
         /* --- Single-Pass Forward Multi-Light Fallback (zero G-buffer DRAM!) --- */
@@ -1249,7 +1334,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                 glUniform4fv(r->fi_u.uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
                 glUniform4fv(r->fi_u.uLightColInt, (GLsizei)light_n, r->light_col_int);
             }
-            draw_instanced_buckets(r, total_inst, &draws);
+            draw_instanced_buckets(r, total_inst, 1, &draws);
         }
     }
 

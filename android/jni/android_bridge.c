@@ -218,6 +218,27 @@ static void run_gpu_ab_bench(void) {
             mali_sub_ms = sub / (double)frames;
             mali_draws = rs.draw_calls;
         }
+        {
+            double zpre_ms = 0.0, zsub = 0.0;
+            uint32_t zdraws = 0u;
+            mk_renderer_set_flags(g_ren, MK_RF_DEPTH_PREPASS);
+            for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+            {
+                double t0 = now_ms();
+                for (int i = 0; i < frames; ++i) {
+                    double s0 = now_ms();
+                    mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs);
+                    zsub += now_ms() - s0;
+                    glFinish();
+                }
+                zpre_ms = (now_ms() - t0) / (double)frames;
+                zsub /= (double)frames;
+                zdraws = rs.draw_calls;
+            }
+            mk_renderer_set_flags(g_ren, MK_RF_NONE);
+            LOGI("GPU_BENCH MALI_ZPRE=%.2fms (sub=%.2f draws=%u vs MALI=%.2fms) | %dx%d | pitch=0.42 | err=0x%x",
+                 zpre_ms, zsub, zdraws, mali_ms, g_vw, g_vh, (unsigned)glGetError());
+        }
     }
 
     snprintf(g_bench_summary, sizeof(g_bench_summary),

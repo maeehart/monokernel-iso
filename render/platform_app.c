@@ -130,7 +130,7 @@ static void add_stress_48_lights(MK_World *w) {
     }
 }
 
-static void build_bench48_scene(MK_World *w, int vw, int vh) {
+static void build_bench48_scene(MK_World *w, int vw, int vh, float pitch_rad) {
     uint32_t seed = 0x517cc1b7u;
     build_compound_3d(w, 0);
     w->cfg.mode = MK_MODE_REALTIME;
@@ -152,13 +152,13 @@ static void build_bench48_scene(MK_World *w, int vw, int vh) {
     }
     add_stress_48_lights(w);
     mk_cam_init_default(&w->cam, 18.0f, 15.0f, 0.35f, (float)vw / (float)vh);
-    w->cam.pitch = 0.42f;
+    w->cam.pitch = pitch_rad;
     w->cam.distance = 17.5f;
     mk_cam_update(&w->cam);
     w->stats.dirty_tiles = w->map_tiles;
 }
 
-static int run_headless(const char *shot_dir, int bench48, int vw, int vh) {
+static int run_headless(const char *shot_dir, int bench48, int vw, int vh, float pitch_rad, int zpre) {
     EGLDisplay dpy;
     EGLConfig cfg;
     EGLContext ctx;
@@ -262,16 +262,20 @@ static int run_headless(const char *shot_dir, int bench48, int vw, int vh) {
     if (bench48) {
         const int warmup = 6, frames = 40;
         double fwd_ms, amd_ms, intel_ms;
-        build_bench48_scene(&w, vw, vh);
+        build_bench48_scene(&w, vw, vh, pitch_rad);
         mk_step_fused_soa(&w, 1.0f / 60.0f);
+        if (zpre >= 0) {
+            mk_renderer_set_flags(ren, zpre ? MK_RF_DEPTH_PREPASS : MK_RF_NONE);
+        }
+        zpre = (mk_renderer_get_flags(ren) & MK_RF_DEPTH_PREPASS) ? 1 : 0;
 
         mk_renderer_set_path(ren, MK_PATH_FORWARD);
         for (int i = 0; i < warmup; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
         t0 = now_ms();
         for (int i = 0; i < frames; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
         fwd_ms = (now_ms() - t0) / (double)frames;
-        printf("GPU_BENCH FWD-48L  | %dx%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | err=0x%x\n",
-               vw, vh, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
+        printf("GPU_BENCH FWD-48L  | %dx%d p=%.2f zpre=%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | err=0x%x\n",
+               vw, vh, pitch_rad, zpre, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
                fwd_ms, 1000.0 / fwd_ms, (unsigned)glGetError());
 
         mk_renderer_set_path(ren, MK_PATH_FWD_CLUSTERED);
@@ -279,8 +283,8 @@ static int run_headless(const char *shot_dir, int bench48, int vw, int vh) {
         t0 = now_ms();
         for (int i = 0; i < frames; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
         amd_ms = (now_ms() - t0) / (double)frames;
-        printf("GPU_BENCH AMD+G8   | %dx%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | speedup=%.2fx | err=0x%x\n",
-               vw, vh, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
+        printf("GPU_BENCH AMD+G8   | %dx%d p=%.2f zpre=%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | speedup=%.2fx | err=0x%x\n",
+               vw, vh, pitch_rad, zpre, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
                amd_ms, 1000.0 / amd_ms, fwd_ms / amd_ms, (unsigned)glGetError());
         if (shot_dir && shot_dir[0] && caps.profile != MK_PROFILE_INTEL_UHD) {
             snprintf(path, sizeof(path), "%s/bench_amd_g8.ppm", shot_dir);
@@ -292,8 +296,8 @@ static int run_headless(const char *shot_dir, int bench48, int vw, int vh) {
             t0 = now_ms();
             for (int i = 0; i < frames; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
             intel_ms = (now_ms() - t0) / (double)frames;
-            printf("GPU_BENCH INTEL+G8 | %dx%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | speedup=%.2fx | err=0x%x\n",
-                   vw, vh, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
+            printf("GPU_BENCH INTEL+G8 | %dx%d p=%.2f zpre=%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | speedup=%.2fx | err=0x%x\n",
+                   vw, vh, pitch_rad, zpre, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
                    intel_ms, 1000.0 / intel_ms, fwd_ms / intel_ms, (unsigned)glGetError());
             if (shot_dir && shot_dir[0] && caps.profile == MK_PROFILE_INTEL_UHD) {
                 snprintf(path, sizeof(path), "%s/bench_intel_g8.ppm", shot_dir);
@@ -530,17 +534,23 @@ static int run_x11(void) {
 }
 
 int main(int argc, char **argv) {
-    int headless = 0, bench48 = 0;
+    int headless = 0, bench48 = 0, zpre = -1;
     int vw = WIN_W, vh = WIN_H;
+    float pitch_rad = 0.42f;
     const char *shots = "build";
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--headless") == 0) headless = 1;
         else if (strcmp(argv[i], "--bench48") == 0) { headless = 1; bench48 = 1; }
+        else if (strcmp(argv[i], "--zpre") == 0) zpre = 1;
+        else if (strcmp(argv[i], "--no-zpre") == 0) zpre = 0;
+        else if (strcmp(argv[i], "--pitch") == 0 && i + 1 < argc) {
+            pitch_rad = (float)atof(argv[++i]);
+        }
         else if (strcmp(argv[i], "--shots") == 0 && i + 1 < argc) shots = argv[++i];
         else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
             int tw = 0, th = 0;
             if (sscanf(argv[++i], "%dx%d", &tw, &th) == 2 && tw > 64 && th > 64) { vw = tw; vh = th; }
         }
     }
-    return headless ? run_headless(shots, bench48, vw, vh) : run_x11();
+    return headless ? run_headless(shots, bench48, vw, vh, pitch_rad, zpre) : run_x11();
 }
