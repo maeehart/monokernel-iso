@@ -70,6 +70,7 @@ int           mk_renderer_set_path(MK_Renderer *r, MK_RenderPath path);
 MK_RenderPath mk_renderer_get_path(const MK_Renderer *r);
 void          mk_renderer_set_flags(MK_Renderer *r, uint32_t flags);
 uint32_t      mk_renderer_get_flags(const MK_Renderer *r);
+void          mk_renderer_set_overlay(MK_Renderer *r, const MK_Instance *inst, uint32_t count);
 void          mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewport_h, MK_RenderStats *out_stats);
 int           mk_renderer_read_ppm(int viewport_w, int viewport_h, const char *path);
 

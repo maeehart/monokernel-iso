@@ -2,6 +2,7 @@
 
 #include "monokernel.h"
 #include "renderer_gles3.h"
+#include "tactical_ui.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -103,6 +104,7 @@ static void build_compound_3d(MK_World *w, int realtime_skirmish) {
         }
     } else {
         w->cfg.mode = MK_MODE_TACTICAL;
+        mk_tac_ui_tune_and_start(w, 0x1337u);
     }
 
     /* Atmospheric dusk tactical lights (+ automatic glowing tracer lights in mk_step_fused_soa) */
@@ -463,6 +465,11 @@ static int run_x11(void) {
     int keys[8] = {0}; /* W,S,A,D,Q,E,R,F */
     int drag_rot = 0, last_mx = 0, last_my = 0;
     float pick_target[3] = { 18.0f, 15.0f, 0.0f };
+    uint32_t tac_target = UINT32_MAX;
+    int32_t tac_goal_x = -1, tac_goal_y = -1;
+    MK_Instance tac_ov[128];
+    char tac_msg[160] = "";
+    char title_buf[256];
     double prev_t;
 
     if (!xdpy) {
@@ -476,7 +483,7 @@ static int run_x11(void) {
                      ButtonReleaseMask | PointerMotionMask | StructureNotifyMask;
     win = XCreateWindow(xdpy, root, 0, 0, WIN_W, WIN_H, 0, CopyFromParent, InputOutput,
                         CopyFromParent, CWEventMask, &swa);
-    XStoreName(xdpy, win, "Monokernel 3D — WASD pan | Q/E or R-drag rotate | R/F tilt | Click move | Space fire | Tab mode");
+    XStoreName(xdpy, win, "Monokernel 3D — Click move/attack | Enter end turn | K reset | WASD/QE/RF | Tab mode");
     wm_delete = XInternAtom(xdpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(xdpy, win, &wm_delete, 1);
     XMapWindow(xdpy, win);
@@ -493,6 +500,13 @@ static int run_x11(void) {
     mk_world_init(&w, &wcfg, mem, req, 0);
     build_compound_3d(&w, 0);
     ren = mk_renderer_create(wcfg.max_instances, wcfg.map_w, wcfg.map_h, &caps);
+    {
+        uint32_t ov_n = mk_tac_ui_build_overlay(&w, tac_target, tac_goal_x, tac_goal_y,
+                                                tac_ov, 128u, tac_msg, sizeof(tac_msg));
+        mk_renderer_set_overlay(ren, tac_ov, ov_n);
+        snprintf(title_buf, sizeof(title_buf), "Monokernel 3D [TACT] %s | Enter=EndTurn K=Reset Tab=Action", tac_msg);
+        XStoreName(xdpy, win, title_buf);
+    }
     printf("Interactive X11 GLES3: %s | %s\n", caps.renderer_str, caps.version_str);
 
     prev_t = now_ms();
@@ -522,7 +536,39 @@ static int run_x11(void) {
                 else if (down && (ks == XK_plus || ks == XK_equal)) mk_cam_zoom(&w.cam, 0.88f);
                 else if (down && ks == XK_minus) mk_cam_zoom(&w.cam, 1.14f);
                 else if (down && (ks == XK_Tab || ks == XK_m)) {
-                    w.cfg.mode = (w.cfg.mode == MK_MODE_TACTICAL) ? MK_MODE_REALTIME : MK_MODE_TACTICAL;
+                    int next_rt = (w.cfg.mode == MK_MODE_TACTICAL) ? 1 : 0;
+                    build_compound_3d(&w, next_rt);
+                    tac_target = UINT32_MAX; tac_goal_x = -1; tac_goal_y = -1;
+                    if (next_rt) {
+                        mk_renderer_set_overlay(ren, NULL, 0u);
+                        XStoreName(xdpy, win, "Monokernel 3D [ACTION] WASD/QE/RF | Click move | Space fire | Tab=Tactical");
+                    } else {
+                        uint32_t ov_n = mk_tac_ui_build_overlay(&w, tac_target, tac_goal_x, tac_goal_y,
+                                                                tac_ov, 128u, tac_msg, sizeof(tac_msg));
+                        mk_renderer_set_overlay(ren, tac_ov, ov_n);
+                        snprintf(title_buf, sizeof(title_buf), "Monokernel 3D [TACT] %s | Enter=EndTurn K=Reset Tab=Action", tac_msg);
+                        XStoreName(xdpy, win, title_buf);
+                    }
+                } else if (down && w.cfg.mode == MK_MODE_TACTICAL && (ks == XK_Return || ks == XK_n)) {
+                    tac_target = UINT32_MAX; tac_goal_x = -1; tac_goal_y = -1;
+                    mk_tac_ui_end_turn_and_ai(&w, tac_msg, sizeof(tac_msg));
+                    {
+                        uint32_t ov_n = mk_tac_ui_build_overlay(&w, tac_target, tac_goal_x, tac_goal_y,
+                                                                tac_ov, 128u, NULL, 0u);
+                        mk_renderer_set_overlay(ren, tac_ov, ov_n);
+                        snprintf(title_buf, sizeof(title_buf), "Monokernel 3D [TACT] %s | Enter=EndTurn K=Reset", tac_msg);
+                        XStoreName(xdpy, win, title_buf);
+                    }
+                } else if (down && w.cfg.mode == MK_MODE_TACTICAL && (ks == XK_k || ks == XK_BackSpace)) {
+                    build_compound_3d(&w, 0);
+                    tac_target = UINT32_MAX; tac_goal_x = -1; tac_goal_y = -1;
+                    {
+                        uint32_t ov_n = mk_tac_ui_build_overlay(&w, tac_target, tac_goal_x, tac_goal_y,
+                                                                tac_ov, 128u, tac_msg, sizeof(tac_msg));
+                        mk_renderer_set_overlay(ren, tac_ov, ov_n);
+                        snprintf(title_buf, sizeof(title_buf), "Monokernel 3D [TACT] %s | Enter=EndTurn K=Reset", tac_msg);
+                        XStoreName(xdpy, win, title_buf);
+                    }
                 } else if (down && ks == XK_space) {
                     float dx = pick_target[0] - w.px[0], dy = pick_target[1] - w.py[0];
                     float dl = sqrtf(dx * dx + dy * dy);
@@ -542,7 +588,44 @@ static int run_x11(void) {
                 } else if (ev.xbutton.button == Button1) {
                     float nx = (2.0f * (float)ev.xbutton.x) / (float)cur_w - 1.0f;
                     float ny = 1.0f - (2.0f * (float)ev.xbutton.y) / (float)cur_h;
-                    if (mk_cam_pick_ground(&w.cam, nx, ny, 0.0f, pick_target)) {
+                    if (w.cfg.mode == MK_MODE_TACTICAL) {
+                        if (mk_tac_ui_pick_world(&w, nx, ny, pick_target)) {
+                            uint32_t act = mk_tactical_active_unit(&w);
+                            uint32_t enemy = mk_tac_ui_find_enemy(&w, pick_target[0], pick_target[1], 0.95f);
+                            if (act != UINT32_MAX && w.team[act] == MK_TEAM_SQUAD && enemy != UINT32_MAX) {
+                                int res = mk_tactical_attack(&w, act, enemy);
+                                if (res != 0) {
+                                    mk_tac_ui_spawn_tracer(&w, act, enemy);
+                                    snprintf(tac_msg, sizeof(tac_msg), "R%u U%u -> E%u %s (AP%.1f)",
+                                             w.tactical.round_index, act, enemy,
+                                             res == 2 ? "KILL!" : (res == 1 ? "HIT" : "MISS"), w.cold[act].ap);
+                                    tac_target = (res == 2) ? UINT32_MAX : enemy;
+                                } else {
+                                    snprintf(tac_msg, sizeof(tac_msg), "R%u U%u: cannot fire at E%u", w.tactical.round_index, act, enemy);
+                                    tac_target = enemy;
+                                }
+                            } else if (act != UINT32_MAX && w.team[act] == MK_TEAM_SQUAD) {
+                                int32_t gx = (int32_t)pick_target[0], gy = (int32_t)pick_target[1];
+                                if (mk_tactical_move(&w, act, gx, gy)) {
+                                    tac_target = UINT32_MAX; tac_goal_x = -1; tac_goal_y = -1;
+                                    snprintf(tac_msg, sizeof(tac_msg), "R%u U%u moved (%d,%d) AP%.1f",
+                                             w.tactical.round_index, act, gx, gy, w.cold[act].ap);
+                                }
+                            }
+                            {
+                                uint32_t ov_n = mk_tac_ui_build_overlay(&w, tac_target, tac_goal_x, tac_goal_y,
+                                                                        tac_ov, 128u, NULL, 0u);
+                                mk_renderer_set_overlay(ren, tac_ov, ov_n);
+                                if (w.tactical.winner_team == MK_TEAM_SQUAD) {
+                                    snprintf(tac_msg, sizeof(tac_msg), "VICTORY in R%u! Press K to reset", w.tactical.round_index);
+                                } else if (w.tactical.winner_team == MK_TEAM_ENEMY) {
+                                    snprintf(tac_msg, sizeof(tac_msg), "DEFEAT in R%u! Press K to reset", w.tactical.round_index);
+                                }
+                                snprintf(title_buf, sizeof(title_buf), "Monokernel 3D [TACT] %s | Enter=EndTurn K=Reset", tac_msg);
+                                XStoreName(xdpy, win, title_buf);
+                            }
+                        }
+                    } else if (mk_cam_pick_ground(&w.cam, nx, ny, 0.0f, pick_target)) {
                         if (mk_get_tile(&w, (int32_t)pick_target[0], (int32_t)pick_target[1]) & MK_TILE_WALKABLE) {
                             w.yaw[0] = atan2f(pick_target[1] - w.py[0], pick_target[0] - w.px[0]);
                             w.px[0]  = pick_target[0];
@@ -553,11 +636,33 @@ static int run_x11(void) {
                 }
             } else if (ev.type == ButtonRelease && ev.xbutton.button == Button3) {
                 drag_rot = 0;
-            } else if (ev.type == MotionNotify && drag_rot) {
-                int dx = ev.xmotion.x - last_mx;
-                int dy = ev.xmotion.y - last_my;
-                last_mx = ev.xmotion.x; last_my = ev.xmotion.y;
-                mk_cam_orbit(&w.cam, -(float)dx * 0.008f, (float)dy * 0.006f);
+            } else if (ev.type == MotionNotify) {
+                if (drag_rot) {
+                    int dx = ev.xmotion.x - last_mx;
+                    int dy = ev.xmotion.y - last_my;
+                    last_mx = ev.xmotion.x; last_my = ev.xmotion.y;
+                    mk_cam_orbit(&w.cam, -(float)dx * 0.008f, (float)dy * 0.006f);
+                } else if (w.cfg.mode == MK_MODE_TACTICAL && w.tactical.winner_team == 0u) {
+                    float nx = (2.0f * (float)ev.xmotion.x) / (float)cur_w - 1.0f;
+                    float ny = 1.0f - (2.0f * (float)ev.xmotion.y) / (float)cur_h;
+                    float hp[3];
+                    if (mk_tac_ui_pick_world(&w, nx, ny, hp)) {
+                        uint32_t enemy = mk_tac_ui_find_enemy(&w, hp[0], hp[1], 0.95f);
+                        int32_t gx = (enemy == UINT32_MAX) ? (int32_t)hp[0] : -1;
+                        int32_t gy = (enemy == UINT32_MAX) ? (int32_t)hp[1] : -1;
+                        if (enemy != tac_target || gx != tac_goal_x || gy != tac_goal_y) {
+                            uint32_t ov_n;
+                            tac_target = enemy;
+                            tac_goal_x = gx;
+                            tac_goal_y = gy;
+                            ov_n = mk_tac_ui_build_overlay(&w, tac_target, tac_goal_x, tac_goal_y,
+                                                           tac_ov, 128u, tac_msg, sizeof(tac_msg));
+                            mk_renderer_set_overlay(ren, tac_ov, ov_n);
+                            snprintf(title_buf, sizeof(title_buf), "Monokernel 3D [TACT] %s | Enter=EndTurn K=Reset", tac_msg);
+                            XStoreName(xdpy, win, title_buf);
+                        }
+                    }
+                }
             }
         }
 

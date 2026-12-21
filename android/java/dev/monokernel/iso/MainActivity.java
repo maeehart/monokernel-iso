@@ -49,13 +49,15 @@ public class MainActivity extends Activity {
     private static native void nativeToggleLights();
     private static native void nativeToggleTop4();
     private static native void nativeToggleShadows();
+    private static native void nativeEndTurn();
+    private static native void nativeResetTactical();
     private static native void nativeRunBench();
     private static native int nativeGetUiState();
     private static native String nativeGetHudText();
 
     private GLSurfaceView glView;
     private TextView hudText;
-    private Button pathBtn, lgtBtn, tierBtn, shdBtn, modeBtn, orbitBtn;
+    private Button pathBtn, lgtBtn, tierBtn, shdBtn, modeBtn, orbitBtn, turnBtn;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private int viewW = 1, viewH = 1;
 
@@ -76,12 +78,13 @@ public class MainActivity extends Activity {
     private void refreshChips() {
         if (pathBtn == null) return;
         int st = nativeGetUiState();
-        boolean isAct   = (st & 1) != 0;
-        boolean is48L   = (st & 2) != 0;
-        boolean isG4    = (st & 4) != 0;
-        boolean isOrbit = (st & 8) != 0;
-        int path        = (st >> 4) & 0xF;
-        boolean isShd   = (st & 256) != 0;
+        boolean isAct    = (st & 1) != 0;
+        boolean is48L    = (st & 2) != 0;
+        boolean isG4     = (st & 4) != 0;
+        boolean isOrbit  = (st & 8) != 0;
+        int path         = (st >> 4) & 0xF;
+        boolean isShd    = (st & 256) != 0;
+        boolean isTacEnd = (st & 512) != 0;
 
         String pathLbl = "FWD";
         if (path == 1) pathLbl = "PLS";
@@ -106,6 +109,12 @@ public class MainActivity extends Activity {
 
         orbitBtn.setText("ORBIT");
         orbitBtn.setBackgroundColor(isOrbit ? CHIP_BG_ON : CHIP_BG_OFF);
+
+        if (turnBtn != null) {
+            turnBtn.setVisibility(isAct ? View.GONE : View.VISIBLE);
+            turnBtn.setText(isTacEnd ? "RST" : "TURN");
+            turnBtn.setBackgroundColor(isTacEnd ? CHIP_BG_WARN : CHIP_BG_ON);
+        }
     }
 
     private void queueAndRefresh(Runnable glTask) {
@@ -191,7 +200,12 @@ public class MainActivity extends Activity {
         modeBtn.setOnClickListener(v -> queueAndRefresh(MainActivity::nativeToggleMode));
         orbitBtn = makeChip("ORBIT");
         orbitBtn.setOnClickListener(v -> queueAndRefresh(MainActivity::nativeToggleAutoOrbit));
-        Button[] btns = new Button[] { pathBtn, lgtBtn, tierBtn, shdBtn, benchBtn, modeBtn, orbitBtn };
+        turnBtn = makeChip("TURN");
+        turnBtn.setOnClickListener(v -> queueAndRefresh(() -> {
+            if ((nativeGetUiState() & 512) != 0) nativeResetTactical();
+            else nativeEndTurn();
+        }));
+        Button[] btns = new Button[] { pathBtn, lgtBtn, tierBtn, shdBtn, benchBtn, modeBtn, orbitBtn, turnBtn };
         for (int i = 0; i < btns.length; ++i) {
             LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);

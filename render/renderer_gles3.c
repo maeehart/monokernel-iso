@@ -160,6 +160,8 @@ struct MK_Renderer {
     /* Pre-allocated CPU staging arrays (zero mallocs per frame!) */
     MK_Instance *sorted_inst;
     MK_Instance *marker_inst;
+    MK_Instance  overlay_inst[128];
+    uint32_t     overlay_count;
     uint32_t     mesh_counts[MK_MESH_COUNT];
     uint32_t     mesh_offsets[MK_MESH_COUNT];
     uint32_t     mesh_cursors[MK_MESH_COUNT];
@@ -1100,6 +1102,17 @@ uint32_t mk_renderer_get_flags(const MK_Renderer *r) {
     return r ? r->flags : 0u;
 }
 
+void mk_renderer_set_overlay(MK_Renderer *r, const MK_Instance *inst, uint32_t count) {
+    if (!r) return;
+    if (!inst || count == 0u) {
+        r->overlay_count = 0u;
+        return;
+    }
+    if (count > 128u) count = 128u;
+    memcpy(r->overlay_inst, inst, (size_t)count * sizeof(MK_Instance));
+    r->overlay_count = count;
+}
+
 void mk_renderer_destroy(MK_Renderer *r) {
     if (!r) return;
     if (r->zonly_terrain_prog) glDeleteProgram(r->zonly_terrain_prog);
@@ -1359,6 +1372,11 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             m->mesh_id   = MK_MESH_MARKER;
             m->yaw_u16   = (uint16_t)(((uint32_t)w->stats.tick_index * 512u) & 0xFFFFu);
             m->rgba_tint = (fl & MK_ENT_FULL_COVER) ? 0xFF70F555u : 0xFF44DCFFu;
+        }
+    }
+    if (r->overlay_count > 0u) {
+        for (uint32_t i = 0u; i < r->overlay_count && (inst_n + marker_cnt) < r->max_instances; ++i) {
+            r->marker_inst[marker_cnt++] = r->overlay_inst[i];
         }
     }
     r->mesh_counts[MK_MESH_MARKER] += marker_cnt;

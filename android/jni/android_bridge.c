@@ -2,6 +2,7 @@
 
 #include "monokernel.h"
 #include "renderer_gles3.h"
+#include "tactical_ui.h"
 
 #include <GLES3/gl3.h>
 #include <android/log.h>
@@ -25,6 +26,11 @@ static int           g_auto_orbit = 1;
 static int           g_realtime_mode = 0;
 static int           g_stress_lights = 0;
 static int           g_bench_pending = 0;
+static uint32_t      g_tac_target = UINT32_MAX;
+static int32_t       g_tac_goal_x = -1;
+static int32_t       g_tac_goal_y = -1;
+static MK_Instance   g_tac_ov[128];
+static char          g_tac_msg[160] = "";
 
 static double   g_prev_ms = 0.0;
 static double   g_win_start_ms = 0.0;
@@ -125,11 +131,31 @@ static void build_scene(int realtime, int stress_lights) {
         }
     } else {
         g_world.cfg.mode = MK_MODE_TACTICAL;
+        mk_tac_ui_tune_and_start(&g_world, 0x1337u);
     }
+
+    g_tac_target = UINT32_MAX;
+    g_tac_goal_x = -1;
+    g_tac_goal_y = -1;
+    g_tac_msg[0] = '\0';
 
     populate_lights(stress_lights);
     mk_cam_init_default(&g_world.cam, 18.0f, 15.0f, 0.35f, (float)g_vw / (float)g_vh);
     g_world.stats.dirty_tiles = g_world.map_tiles;
+}
+
+static void sync_tactical_overlay(void) {
+    if (!g_ren) return;
+    if (g_realtime_mode) {
+        mk_renderer_set_overlay(g_ren, NULL, 0u);
+        g_tac_msg[0] = '\0';
+        return;
+    }
+    {
+        uint32_t ov_n = mk_tac_ui_build_overlay(&g_world, g_tac_target, g_tac_goal_x, g_tac_goal_y,
+                                                g_tac_ov, 128u, g_tac_msg, sizeof(g_tac_msg));
+        mk_renderer_set_overlay(g_ren, g_tac_ov, ov_n);
+    }
 }
 
 static const char *path_name(int p) {
@@ -152,6 +178,7 @@ static void run_gpu_ab_bench(void) {
 
     /* Heavy overdraw + 48 dynamic overlapping point lights stress test */
     build_scene(1, 1);
+    mk_renderer_set_overlay(g_ren, NULL, 0u);
     g_world.cam.pitch = 0.42f;
     g_world.cam.distance = 17.5f;
     mk_cam_update(&g_world.cam);
@@ -287,6 +314,7 @@ static void run_gpu_ab_bench(void) {
 
     build_scene(saved_mode, saved_lgt);
     mk_renderer_set_path(g_ren, saved_path);
+    sync_tactical_overlay();
 }
 
 JNIEXPORT void JNICALL
@@ -312,6 +340,7 @@ Java_dev_monokernel_iso_MainActivity_nativeInit(JNIEnv *env, jclass clazz) {
         LOGE("mk_renderer_create failed");
         return;
     }
+    sync_tactical_overlay();
 
     g_prev_ms = g_win_start_ms = now_ms();
     g_frames = 0u; g_sim_sum_ms = 0.0; g_ren_sum_ms = 0.0;
@@ -375,7 +404,8 @@ Java_dev_monokernel_iso_MainActivity_nativeDraw(JNIEnv *env, jclass clazz) {
                  "%.1f FPS | %s/%s | %s | L=%u\ndraws=%u inst=%u sim=%.3fms sub=%.2fms\n%s",
                  g_last_fps, pn, tier, g_realtime_mode ? "ACTION" : "TACTICAL", g_last_rs.lights_used,
                  g_last_rs.draw_calls, g_last_rs.instances_drawn, g_last_sim_ms, g_last_ren_ms,
-                 g_bench_summary[0] ? g_bench_summary : "tap BENCH for FWD vs PLS GPU test");
+                 (!g_realtime_mode && g_tac_msg[0]) ? g_tac_msg
+                 : (g_bench_summary[0] ? g_bench_summary : "tap BENCH for FWD vs PLS GPU test"));
         LOGI("PERF %.1f fps | path=%s/%s | mode=%s | lights=%u draws=%u inst=%u markers=%u up=%u sim=%.3fms submit=%.3fms err=0x%x",
              g_last_fps, pn, tier, g_realtime_mode ? "action" : "tactical", g_last_rs.lights_used,
              g_last_rs.draw_calls, g_last_rs.instances_drawn, g_last_rs.marker_instances,
@@ -414,6 +444,57 @@ Java_dev_monokernel_iso_MainActivity_nativeTap(JNIEnv *env, jclass clazz, jfloat
     float hit[3];
     (void)env; (void)clazz;
     if (!g_arena) return;
+    if (!g_realtime_mode) {
+        if (!mk_tac_ui_pick_world(&g_world, nx, ny, hit)) return;
+        {
+            uint32_t act = mk_tactical_active_unit(&g_world);
+            uint32_t enemy = mk_tac_ui_find_enemy(&g_world, hit[0], hit[1], 1.1f);
+            if (g_world.tactical.winner_team != 0u) return;
+            if (enemy != UINT32_MAX && act != UINT32_MAX && g_world.team[act] == MK_TEAM_SQUAD) {
+                if (g_tac_target == enemy) {
+                    int res = mk_tactical_attack(&g_world, act, enemy);
+                    if (res != 0) {
+                        mk_tac_ui_spawn_tracer(&g_world, act, enemy);
+                        g_tac_target = (res == 2) ? UINT32_MAX : enemy;
+                        g_tac_goal_x = -1; g_tac_goal_y = -1;
+                        sync_tactical_overlay();
+                        snprintf(g_tac_msg, sizeof(g_tac_msg), "R%u U%u -> E%u %s (AP%.1f)",
+                                 g_world.tactical.round_index, act, enemy,
+                                 res == 2 ? "KILL!" : (res == 1 ? "HIT" : "MISS"), g_world.cold[act].ap);
+                        if (g_world.tactical.winner_team == MK_TEAM_SQUAD) {
+                            snprintf(g_tac_msg, sizeof(g_tac_msg), "VICTORY in R%u! tap RST", g_world.tactical.round_index);
+                        }
+                    } else {
+                        sync_tactical_overlay();
+                        snprintf(g_tac_msg, sizeof(g_tac_msg), "R%u U%u: cannot fire E%u", g_world.tactical.round_index, act, enemy);
+                    }
+                } else {
+                    g_tac_target = enemy;
+                    g_tac_goal_x = -1; g_tac_goal_y = -1;
+                    sync_tactical_overlay();
+                }
+                LOGI("TAC TAP enemy=%u msg=%s", enemy, g_tac_msg);
+            } else if (act != UINT32_MAX && g_world.team[act] == MK_TEAM_SQUAD) {
+                int32_t gx = (int32_t)hit[0], gy = (int32_t)hit[1];
+                if (gx == g_tac_goal_x && gy == g_tac_goal_y) {
+                    if (mk_tactical_move(&g_world, act, gx, gy)) {
+                        g_tac_target = UINT32_MAX; g_tac_goal_x = -1; g_tac_goal_y = -1;
+                        sync_tactical_overlay();
+                        snprintf(g_tac_msg, sizeof(g_tac_msg), "R%u U%u moved (%d,%d) AP%.1f",
+                                 g_world.tactical.round_index, act, gx, gy, g_world.cold[act].ap);
+                    } else {
+                        snprintf(g_tac_msg, sizeof(g_tac_msg), "R%u U%u: blocked or low AP", g_world.tactical.round_index, act);
+                    }
+                } else if (mk_get_tile(&g_world, gx, gy) & MK_TILE_WALKABLE) {
+                    g_tac_target = UINT32_MAX;
+                    g_tac_goal_x = gx; g_tac_goal_y = gy;
+                    sync_tactical_overlay();
+                }
+                LOGI("TAC TAP tile=(%d,%d) msg=%s", gx, gy, g_tac_msg);
+            }
+        }
+        return;
+    }
     if (mk_cam_pick_ground(&g_world.cam, nx, ny, 0.0f, hit)) {
         if (mk_get_tile(&g_world, (int32_t)hit[0], (int32_t)hit[1]) & MK_TILE_WALKABLE) {
             float dx = hit[0] - g_world.px[0], dy = hit[1] - g_world.py[0];
@@ -437,7 +518,32 @@ Java_dev_monokernel_iso_MainActivity_nativeToggleMode(JNIEnv *env, jclass clazz)
     (void)env; (void)clazz;
     if (!g_arena) return;
     build_scene(!g_realtime_mode, g_stress_lights);
+    sync_tactical_overlay();
     LOGI("Switched mode -> %s", g_realtime_mode ? "ACTION" : "TACTICAL");
+}
+
+JNIEXPORT void JNICALL
+Java_dev_monokernel_iso_MainActivity_nativeEndTurn(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    if (!g_arena || g_realtime_mode) return;
+    g_tac_target = UINT32_MAX;
+    g_tac_goal_x = -1; g_tac_goal_y = -1;
+    mk_tac_ui_end_turn_and_ai(&g_world, g_tac_msg, sizeof(g_tac_msg));
+    {
+        uint32_t ov_n = mk_tac_ui_build_overlay(&g_world, g_tac_target, g_tac_goal_x, g_tac_goal_y,
+                                                g_tac_ov, 128u, NULL, 0u);
+        if (g_ren) mk_renderer_set_overlay(g_ren, g_tac_ov, ov_n);
+    }
+    LOGI("TAC END TURN -> %s", g_tac_msg);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_monokernel_iso_MainActivity_nativeResetTactical(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    if (!g_arena) return;
+    build_scene(0, g_stress_lights);
+    sync_tactical_overlay();
+    LOGI("TAC RESET -> %s", g_tac_msg);
 }
 
 JNIEXPORT void JNICALL
@@ -506,6 +612,7 @@ Java_dev_monokernel_iso_MainActivity_nativeGetUiState(JNIEnv *env, jclass clazz)
     if (g_auto_orbit)    st |= 8;
     if (g_ren)           st |= ((int)mk_renderer_get_path(g_ren) & 0xF) << 4;
     if (g_ren && (mk_renderer_get_flags(g_ren) & MK_RF_SHADOWS)) st |= 256;
+    if (!g_realtime_mode && g_arena && g_world.tactical.winner_team != 0u) st |= 512;
     return (jint)st;
 }
 
