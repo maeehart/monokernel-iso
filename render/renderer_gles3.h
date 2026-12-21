@@ -22,14 +22,16 @@ typedef enum MK_RenderPath {
     MK_PATH_PLS_DEFERRED  = 1,
     MK_PATH_PLS_CLUSTERED = 2,
     MK_PATH_FWD_CLUSTERED = 3, /* AMD iGPU / desktop Forward+ world-space clustered */
-    MK_PATH_MALI_FPK      = 4  /* ARM Mali Valhall FPK Forward+ clustered FP16 */
+    MK_PATH_MALI_FPK      = 4, /* ARM Mali Valhall FPK Forward+ clustered FP16 */
+    MK_PATH_INTEL_UHD     = 5  /* Intel Gen12 / Xe-LP Forward+ clustered FP16 */
 } MK_RenderPath;
 
 typedef enum MK_GpuProfile {
     MK_PROFILE_AUTO        = 0,
     MK_PROFILE_GENERIC_FWD = 1,
     MK_PROFILE_MALI_G57    = 2,
-    MK_PROFILE_AMD_IGPU    = 3
+    MK_PROFILE_AMD_IGPU    = 3,
+    MK_PROFILE_INTEL_UHD   = 4
 } MK_GpuProfile;
 
 typedef struct MK_RenderCaps {

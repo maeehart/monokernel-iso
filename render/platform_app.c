@@ -261,7 +261,7 @@ static int run_headless(const char *shot_dir, int bench48, int vw, int vh) {
 
     if (bench48) {
         const int warmup = 6, frames = 40;
-        double fwd_ms, amd_ms;
+        double fwd_ms, amd_ms, intel_ms;
         build_bench48_scene(&w, vw, vh);
         mk_step_fused_soa(&w, 1.0f / 60.0f);
 
@@ -282,9 +282,23 @@ static int run_headless(const char *shot_dir, int bench48, int vw, int vh) {
         printf("GPU_BENCH AMD+G8   | %dx%d | lights=%u inst=%u markers=%u draws=%u | %.3f ms/frame (%.1f fps) | speedup=%.2fx | err=0x%x\n",
                vw, vh, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls,
                amd_ms, 1000.0 / amd_ms, fwd_ms / amd_ms, (unsigned)glGetError());
-        if (shot_dir && shot_dir[0]) {
+        if (shot_dir && shot_dir[0] && caps.profile != MK_PROFILE_INTEL_UHD) {
             snprintf(path, sizeof(path), "%s/bench_amd_g8.ppm", shot_dir);
             mk_renderer_read_ppm(vw, vh, path);
+        }
+
+        if (mk_renderer_set_path(ren, MK_PATH_INTEL_UHD)) {
+            for (int i = 0; i < warmup; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+            t0 = now_ms();
+            for (int i = 0; i < frames; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+            intel_ms = (now_ms() - t0) / (double)frames;
+            printf("GPU_BENCH INTEL+G8 | %dx%d | lights=%u inst=%u markers=%u draws=%u | %.3f ms/frame (%.1f fps) | speedup=%.2fx | err=0x%x\n",
+                   vw, vh, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls,
+                   intel_ms, 1000.0 / intel_ms, fwd_ms / intel_ms, (unsigned)glGetError());
+            if (shot_dir && shot_dir[0] && caps.profile == MK_PROFILE_INTEL_UHD) {
+                snprintf(path, sizeof(path), "%s/bench_intel_g8.ppm", shot_dir);
+                mk_renderer_read_ppm(vw, vh, path);
+            }
         }
     } else {
         build_compound_3d(&w, 0);
