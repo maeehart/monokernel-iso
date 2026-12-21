@@ -1,6 +1,6 @@
 # Hardware Profiles & Verified Benchmarks
 
-Each GPU architecture gets a dedicated kernel module under `render/kernels/<family>/` selected automatically from `GL_RENDERER` (or overridden via `--profile` on Linux).
+Each GPU architecture gets a dedicated kernel module under `render/kernels/<family>/` selected automatically from `GL_RENDERER` (runtime path/flag toggles via `mk_renderer_set_path()` / `mk_renderer_set_flags()` and CLI flags `--zpre`, `--no-zpre`, `--top4`, `--shadows`, `--pitch`).
 
 ## Standard Benchmark Scene (`BENCH-48L`)
 
@@ -8,7 +8,7 @@ Each GPU architecture gets a dedicated kernel module under `render/kernels/<fami
 - **Entities:** `152` active/drawn 3D instanced units + cover shield markers + tracers
 - **Lighting:** `48` overlapping live dynamic point lights + directional sun + hemisphere ambient + FoW shroud + ACES tonemap
 - **Camera:** `pitch = 0.42 rad`, `distance = 17.5` (high 3D wall/unit overdraw)
-- **Timing:** `4` warmup frames + `40` frames with `glFinish()` per frame; must report `err=0x0`
+- **Timing:** `4` warmup (Android) / `6` warmup (Linux) + `40` frames with `glFinish()` per frame; must report `err=0x0`
 
 ---
 
@@ -17,25 +17,29 @@ Each GPU architecture gets a dedicated kernel module under `render/kernels/<fami
 | Profile | Directory | Target Hardware | Key Hardware Techniques |
 |---|---|---|---|
 | `GENERIC_FWD` | `render/renderer_gles3.c` | Any GLES 3.0+ GPU | Single-pass forward 48-light baseline (reference & fallback) |
-| `MALI_G57` | `render/kernels/mali_g57/` | ARM Mali Valhall (`Mali-G57 MC2`, `fpk`) | Forward+ clustered `G8`/`G4` using Valhall FPK (`zpre=0`), pure `mediump` FP16, single `uvec4 uLights[65]` (`unpackHalf2x16`), fused quartic×`inv_d` polynomial, fused `ACES+sqrt` (`lit*rsq(lit²+0.09)`), fused `vAmb+vAlbAo*pSum` varyings, `evalLightFlat`, FoW early-out, dirty-checked FoW & cached light-grid |
-| `INTEL_UHD` | `render/kernels/intel_uhd/` | Intel Gen12 / Xe-LP (`N100 ADL-N`, `UHD`, `Iris Xe`) | Forward+ clustered `G8`/`G4` + **auto Z-only depth prepass** (`zpre=1`), pure `mediump` FP16 (2× throughput on Gen12), single `uvec4 uLights[65]`, fused quartic×`inv_d` polynomial, fused `ACES+sqrt`, `evalLightFlat`, FoW early-out, cached light-grid |
-| `AMD_IGPU` | `render/kernels/amd_igpu/` | AMD RDNA 2/3 iGPU (`radeonsi`, `pls=0`) | `highp` Forward+ clustered `G8`/`G4` + **auto Z-only depth prepass** (`zpre=1`), single `uvec4 uLights[65]`, fused quartic×`inv_d` polynomial (zero per-light `v_rsq_f32`), fused `ACES+sqrt`, fused varyings, `evalLightFlat`, FoW early-out, cached light-grid |
+| `MALI_G57` | `render/kernels/mali_g57/` | ARM Mali Valhall (`Mali-G57 MC2`, `fpk`) | Forward+ clustered `G8`/`G4` using Valhall FPK (`zpre=0`), pure `mediump` FP16, single `uvec4 uLights[65]` (`unpackHalf2x16`), fused quartic×`inv_d` polynomial, fused `ACES+sqrt` (`lit*rsq(lit²+0.09)`), fused `vAmb+vAlbAo*pSum` varyings, `evalLightFlat`, FoW early-out, baked AO, opt-in `512×512` PCF sun shadows, dirty-checked FoW/shadows & cached light-grid |
+| `INTEL_UHD` | `render/kernels/intel_uhd/` | Intel Gen12 / Xe-LP (`N100 ADL-N`, `UHD`, `Iris Xe`) | Forward+ clustered `G8`/`G4` + **auto Z-only depth prepass** (`zpre=1`), pure `mediump` FP16 (2× throughput on Gen12), single `uvec4 uLights[65]`, fused quartic×`inv_d` polynomial, fused `ACES+sqrt`, `evalLightFlat`, FoW early-out, baked AO, opt-in `512×512` PCF sun shadows, cached light-grid |
+| `AMD_IGPU` | `render/kernels/amd_igpu/` | AMD RDNA 2/3 iGPU (`radeonsi`, `pls=0`) | `highp` Forward+ clustered `G8`/`G4` + **auto Z-only depth prepass** (`zpre=1`), single `uvec4 uLights[65]`, fused quartic×`inv_d` polynomial (zero per-light `v_rsq_f32`), fused `ACES+sqrt`, fused varyings, `evalLightFlat`, FoW early-out, baked AO, opt-in `512×512` PCF sun shadows, cached light-grid |
 
 ## Verified `BENCH-48L` Results
 
-| GPU Profile | Device / Driver | Resolution | Baseline (`FWD-48L`) | Stage 3 / v1 | Final Default (`G8`) | Opt-in `G4` | Speedup (`G8` / `G4`) | Draws | GL err |
+| GPU Profile | Device / Driver | Resolution | Baseline (`FWD-48L`) | Final Default (`G8`) | Opt-in `SHD` | Opt-in `G4` | Speedup (`G8` / `SHD` / `G4`) | Draws | GL err |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `MALI_G57` | ARM Mali-G57 MC2 (`GLES 3.2 v1.r38p1`) | `2276×1080` | `50.6 ms` (19.8 fps) | `18.4 ms` (`PLS+G8`) | **`6.93 ms`** (144.3 fps, `zpre=0`) | `4.79 ms` (208.8 fps) | **7.31×** / 10.57× (**2.66×** vs `PLS+G8`) | 5 | `0x0` |
-| `INTEL_UHD` | Intel N100 / ADL-N (`Mesa 25.2.8`) | `1920×1080` | `61.422 ms` (16.3 fps) | `12.517 ms` (`zpre=0`) | **`5.862 ms`** (170.6 fps, `zpre=1`) | `4.197 ms` (238.3 fps) | **10.48×** / 14.64× | 10 | `0x0` |
-| `INTEL_UHD` | Intel N100 / ADL-N (`Mesa 25.2.8`) | `2276×1080` | `65.650 ms` (15.2 fps) | `13.044 ms` (`zpre=0`) | **`6.409 ms`** (156.0 fps, `zpre=1`) | `4.675 ms` (213.9 fps) | **10.24×** / 14.04× | 10 | `0x0` |
-| `AMD_IGPU` | AMD Raphael 2-CU (`radeonsi, Mesa 26.2.2`) | `1920×1080` | `16.985 ms` (58.9 fps) | `7.871 ms` (`v1`, `zpre=0`) | **`1.959 ms`** (510.5 fps, `zpre=1`) | `1.410 ms` (709.2 fps) | **8.67×** / 12.05× | 10 | `0x0` |
-| `AMD_IGPU` | AMD Raphael 2-CU (`radeonsi, Mesa 26.2.2`) | `2276×1080` | `18.063 ms` (55.4 fps) | `8.500 ms` (`v1`, `zpre=0`) | **`2.183 ms`** (458.1 fps, `zpre=1`) | `1.586 ms` (630.7 fps) | **8.27×** / 11.39× | 10 | `0x0` |
+| `MALI_G57` | ARM Mali-G57 MC2 (`GLES 3.2 v1.r38p1`, `7d95de0`) | `2388×1080` | `52.2 ms` (19.2 fps) | **`7.05 ms`** (141.8 fps, `zpre=0`) | `7.27 ms` (`+0.22`) | `4.95 ms` (202.2 fps) | **7.40×** / 7.18× / 10.55× (**2.72×** vs `PLS+G8 19.2 ms`) | 5 | `0x0` |
+| `INTEL_UHD` | Intel N100 / ADL-N (`Mesa 25.2.8`, `0e12e65`*) | `1920×1080` | `61.422 ms` (16.3 fps) | **`5.862 ms`** (170.6 fps, `zpre=1`) | *(untested)* | `4.197 ms` (238.3 fps) | **10.48×** / — / 14.64× | 10 | `0x0` |
+| `INTEL_UHD` | Intel N100 / ADL-N (`Mesa 25.2.8`, `0e12e65`*) | `2276×1080` | `65.650 ms` (15.2 fps) | **`6.409 ms`** (156.0 fps, `zpre=1`) | *(untested)* | `4.675 ms` (213.9 fps) | **10.24×** / — / 14.04× | 10 | `0x0` |
+| `AMD_IGPU` | AMD Raphael 2-CU (`radeonsi, Mesa 26.2.2`, `7d95de0`) | `1920×1080` | `16.721 ms` (59.8 fps) | **`1.920 ms`** (520.9 fps, `zpre=1`) | `1.985 ms` (`+0.065`) | `1.381 ms` (724.2 fps) | **8.71×** / 8.42× / 12.11× | 10 | `0x0` |
+| `AMD_IGPU` | AMD Raphael 2-CU (`radeonsi, Mesa 26.2.2`, `7d95de0`) | `2276×1080` | `17.803 ms` (56.2 fps) | **`2.137 ms`** (467.9 fps, `zpre=1`) | `2.220 ms` (`+0.083`) | `1.547 ms` (646.2 fps) | **8.33×** / 8.02× / 11.50× | 10 | `0x0` |
+
+*\*Intel N100 was measured at `0e12e65`, before baked AO (`30f9c3c`), optional shadows (`a635bf0`), and the cold A* arena slab (`7d95de0`).*
+
+*(Software smoke check via CI / Mesa `llvmpipe` 22.3.6 @ `640×360`, `zpre=1`: `FWD-48L 20.962 ms`, `AMD+G8 7.783 ms`, `INTEL+G8 9.740 ms`, `AMD+G4 7.110 ms`, `INTEL+G4 8.118 ms`, `AMD+SHD 7.939 ms`, `INTL+SHD 9.785 ms`, all `7/7` `err=0x0`.)*
 
 ### Mali-G57 MC2 Hypothesis-by-Hypothesis Notes
 
 | Step | Change | Frame Time | Notes |
 |---|---|---:|---|
-| Baseline | `FWD-48L` (60 live lights) | `50.5 ms` | Brute-force forward |
+| Baseline | `FWD-48L` (60 live lights, `2276×1080`) | `50.5 ms` | Brute-force forward |
 | Stage 3 | `PLS` / `PLS+G8` (on-chip 12 B/px tile SRAM) | `47.6` / `18.6 ms` | Stage 3 reference |
 | Ref | `FWD+G8` (`highp` FP32, zero PLS) | `14.9 ms` | Proved Valhall FPK beats PLS clear/read/`invViewProj` |
 | H1–H6 | `MALI_FPK`: FP16, dummy-slot-0, quartic, VS hoist, FoW early-out | `8.2 ms` | `-6.7 ms` combined |
@@ -49,8 +53,12 @@ Each GPU architecture gets a dedicated kernel module under `render/kernels/<fami
 | F1b (`fc7a485`) | Re-apply F1 polynomial on top of F5+F6 | `7.1 ms` | `-0.2 ms` once uniform bottleneck cleared |
 | Z-prepass *(off)* | `MK_RF_DEPTH_PREPASS` (`draws 5→10`) | `7.15 ms` | `+0.16 ms` slower — Valhall FPK already removes opaque overdraw |
 | Inst-first *(reverted)* | Draw instanced meshes before terrain | `7.07 ms` | Neutral vs `6.99 ms` terrain-first |
-| **Grid cache (`0e12e65`)** | **Dirty-checked FoW + cached `build_light_grid()`** | **`6.93 ms`** | **`sub 0.30→0.11 ms`**, **7.31×** vs FWD, **2.66×** vs `PLS+G8` |
-| *Opt-in tier (`2cc6ffa`)* | `MALI_FPK/G4` (true top-4 strongest lights) | `4.79 ms` | `208.8 fps`, `sub=0.10 ms`, `10.57×` vs FWD |
+| Grid cache (`0e12e65`) | Dirty-checked FoW + cached `build_light_grid()` | `6.93 ms` | `sub 0.30→0.11 ms`, `7.31×` vs FWD (`2276×1080`) |
+| *Opt-in tier (`2cc6ffa`)* | `MALI_FPK/G4` (true top-4 strongest lights) | `4.79 ms` | `208.8 fps`, `sub=0.10 ms`, `10.57×` vs FWD (`2276×1080`) |
+| Cutouts (`4cf0846`) | Edge-to-edge `2388×1080` (`+4.9%` pixels) + active chips | `7.06–7.16 ms` | Eliminated left punch-hole letterbox bar |
+| Baked AO (`30f9c3c`) | Corner/contact AO in terrain vertex colors | `0.00 ms` delta | Zero runtime cost (`2388×1080`) |
+| Sun shadows (`a635bf0`) | Opt-in `512×512` `DEPTH_COMPONENT16` PCF (`MK_RF_SHADOWS`) | `7.47 ms` (`+0.31`) | `0.00 ms` when off; live Tactical `119.4 fps` |
+| **Latest (`7d95de0`)** | **Cold A* / tactical combat slab (`arena=592,704 B`)** | **`7.05 ms`** | `MALI_ZPRE 7.25`, `MALI_G4 4.95`, `MALI_SHD 7.27`, **7.40×** vs `FWD 52.2 ms`, **2.72×** vs `PLS+G8 19.2 ms` (`2388×1080`) |
 
 ### Intel N100 / ADL-N Progression (`1920×1080` / `2276×1080`)
 
@@ -61,26 +69,28 @@ Each GPU architecture gets a dedicated kernel module under `render/kernels/<fami
 | *Probe (reverted)* | Dual `mediump vec4[]` vs `uvec4` | `14.799 ms` | — | `+2.28 ms` slower (`uvec4` wins!) |
 | Dirty uploads (`26dc11a`) | Skip redundant FoW & light-grid `glTexSubImage2D` | `12.272 ms` (81.5 fps) | `12.968 ms` (77.1 fps) | 5.01× / 5.07× |
 | Z-prepass (`d1c4657`) | Auto `MK_RF_DEPTH_PREPASS` (`draws 5→10`, `p=0.25`: `6.142 ms`) | `6.327 ms` (158.1 fps) | `7.196 ms` (139.0 fps) | 9.72× / 9.13× |
-| **Grid cache (`0e12e65`)** | **Skip CPU `build_light_grid()` for static lights** | **`5.862 ms` (170.6 fps)** | **`6.409 ms` (156.0 fps)** | **10.48× / 10.24×** |
+| **Grid cache (`0e12e65`*)** | **Skip CPU `build_light_grid()` for static lights** | **`5.862 ms` (170.6 fps)** | **`6.409 ms` (156.0 fps)** | **10.48× / 10.24×** |
 | *Opt-in tier (`2cc6ffa`)* | `INTEL+G4` (true top-4 strongest lights) | `4.197 ms` (238.3 fps) | `4.675 ms` (213.9 fps) | 14.64× / 14.04× |
 
 ### AMD Raphael 2-CU iGPU Progression (`1920×1080` / `2276×1080`)
 
 | Version | Change | `1920×1080` | `2276×1080` | Speedup |
 |---|---|---:|---:|---:|
-| Baseline | `FWD-48L` | `16.735–17.726 ms` | `17.824–18.831 ms` | 1.00× |
+| Baseline | `FWD-48L` | `16.721–17.726 ms` | `17.803–18.831 ms` | 1.00× |
 | v1 (`2720c54`) | Forward+ clustered top-8, zero `pow()` | `7.871 ms` (127.0 fps) | `8.500 ms` (117.6 fps) | 2.25× / 2.22× |
 | v2 (`3ae5195`) | Dummy-slot-0, quartic, VS hoist, FoW early-out | `5.035 ms` (198.6 fps) | `5.381 ms` (185.8 fps) | 3.49× / 3.49× |
 | v3 (`c1091eb`) | Fused `uvec4 uLights[65]`, varyings, `evalLightFlat`, `ACES+sqrt` | `4.231 ms` (236.3 fps) | `4.504 ms` (222.0 fps) | 3.97× / 3.96× |
 | v4 (`27f6f60`) | Fused quartic×`inv_d` polynomial (zero `v_rsq_f32`) | `3.959 ms` (252.6 fps) | `4.237 ms` (236.0 fps) | 4.23× / 4.21× |
 | Z-prepass (`d1c4657`) | Auto `MK_RF_DEPTH_PREPASS` (`draws 5→10`, `p=0.25`: `1.861 ms`) | `2.036 ms` (491.0 fps) | `2.225 ms` (449.5 fps) | 8.46× / 8.23× |
-| **Grid cache (`0e12e65`)** | **Skip CPU `build_light_grid()` for static lights** | **`1.959 ms` (510.5 fps)** | **`2.183 ms` (458.1 fps)** | **8.67× / 8.27×** |
-| *Opt-in tier (`2cc6ffa`)* | `AMD+G4` (true top-4 strongest lights) | `1.410 ms` (709.2 fps) | `1.586 ms` (630.7 fps) | 12.05× / 11.39× |
+| Grid cache (`0e12e65`) | Skip CPU `build_light_grid()` for static lights | `1.959 ms` (510.5 fps) | `2.183 ms` (458.1 fps) | 8.67× / 8.27× |
+| Baked AO + `SHD` (`a635bf0`) | Baked corner AO (`0.00 ms`) + opt-in `512×512` PCF (`+0.06–0.08 ms`) | `1.985 ms` (`SHD`) | `2.220 ms` (`SHD`) | 8.42× / 8.02× |
+| **Latest (`7d95de0`)** | **Cold A* slab verified (`G8` / `G4`, `INTEL+G8`: `1.905`/`2.116 ms`)** | **`1.920 ms` / `1.381 ms`** | **`2.137 ms` / `1.547 ms`** | **8.71× / 8.33×** |
 
 *(Note: `G8` vs `G4` visual check on the 60-light stress scene measured `mean_abs=7.93/255`, `p99=72.0` on both AMD and Intel — visible tile-edge seams where the 5th–8th weakest lights drop at tile borders. `G8` remains the default.)*
 
-## Wanted Community Profiles (see GitHub Issues)
+## Wanted Community Profiles & Open Optimization Issues
 
 - **Qualcomm Adreno 6xx / 7xx** (`render/kernels/adreno/`, Issue `#3`)
 - **Apple Silicon A/M-series TBDR** (Metal imageblock / MoltenVK, Issue `#5`)
 - **Vulkan 1.3/1.4 `local_read` + subgroup compute cull** (`render/renderer_vk.c`, Issue `#6`)
+- **AMD iGPU FP16 (`mediump`) ALU evaluation** (`render/kernels/amd_igpu/`, Issue `#12`)

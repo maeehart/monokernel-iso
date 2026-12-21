@@ -37,9 +37,9 @@ GL err: 0x0
 ## Adding a New Hardware Profile
 
 1. Run the existing baseline on your hardware:
-   - **Linux:** `make all test && ./build/iso_app --headless --bench48 --size 1920x1080`
+   - **Linux:** `make all test && ./build/iso_app --headless --bench48 --size 1920x1080` *(optional flags: `--pitch <rad>`, `--zpre` / `--no-zpre`, `--top4`, `--shadows`)*
    - **Android:** `make apk`, install, launch with `adb shell am start -n dev.monokernel.iso/.MainActivity --ez bench true`, and read `adb logcat -d -s MonokernelIso`.
-2. Add your specialized shaders/kernel under `render/kernels/<gpu_family>/` (e.g., `adreno/`, `intel_uhd/`, `mali_g78/`).
+2. Add your specialized shaders/kernel under `render/kernels/<gpu_family>/` (e.g., `adreno/`, `apple/`, `mali_g78/`).
 3. Wire auto-detection in `render/renderer_gles3.c` via `MK_GpuProfile` (matching `GL_RENDERER`).
 4. Add your device row and verified numbers to [docs/HARDWARE_PROFILES.md](docs/HARDWARE_PROFILES.md).
 5. Open a PR referencing the corresponding `hardware-profile` issue!
