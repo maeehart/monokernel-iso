@@ -2,6 +2,7 @@ package dev.monokernel.iso;
 
 import android.app.Activity;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
@@ -9,6 +10,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -29,6 +31,11 @@ public class MainActivity extends Activity {
         System.loadLibrary("monokernel_iso");
     }
 
+    private static final int CHIP_BG_OFF   = Color.argb(170, 24, 38, 56);
+    private static final int CHIP_BG_ON    = Color.argb(200, 24, 108, 128);
+    private static final int CHIP_BG_WARN  = Color.argb(210, 160, 96, 20);
+    private static final int CHIP_BG_PLAIN = Color.argb(175, 28, 56, 82);
+
     private static native void nativeInit();
     private static native void nativeResize(int width, int height);
     private static native void nativeDraw();
@@ -42,10 +49,12 @@ public class MainActivity extends Activity {
     private static native void nativeToggleLights();
     private static native void nativeToggleTop4();
     private static native void nativeRunBench();
+    private static native int nativeGetUiState();
     private static native String nativeGetHudText();
 
     private GLSurfaceView glView;
     private TextView hudText;
+    private Button pathBtn, lgtBtn, tierBtn, modeBtn, orbitBtn;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private int viewW = 1, viewH = 1;
 
@@ -58,15 +67,59 @@ public class MainActivity extends Activity {
             if (hudText != null) {
                 hudText.setText(nativeGetHudText());
             }
+            refreshChips();
             uiHandler.postDelayed(this, 500);
         }
     };
+
+    private void refreshChips() {
+        if (pathBtn == null) return;
+        int st = nativeGetUiState();
+        boolean isAct   = (st & 1) != 0;
+        boolean is48L   = (st & 2) != 0;
+        boolean isG4    = (st & 4) != 0;
+        boolean isOrbit = (st & 8) != 0;
+        int path        = (st >> 4) & 0xF;
+
+        String pathLbl = "FWD";
+        if (path == 1) pathLbl = "PLS";
+        else if (path == 2) pathLbl = "PLS+";
+        else if (path == 3) pathLbl = "AMD+";
+        else if (path == 4) pathLbl = "FPK";
+        else if (path == 5) pathLbl = "INTL";
+        pathBtn.setText(pathLbl);
+        pathBtn.setBackgroundColor(path == 0 ? CHIP_BG_OFF : CHIP_BG_ON);
+
+        lgtBtn.setText(is48L ? "48L" : "6L");
+        lgtBtn.setBackgroundColor(is48L ? CHIP_BG_WARN : CHIP_BG_OFF);
+
+        tierBtn.setText(isG4 ? "G4" : "G8");
+        tierBtn.setBackgroundColor(isG4 ? CHIP_BG_WARN : CHIP_BG_ON);
+
+        modeBtn.setText(isAct ? "ACT" : "TACT");
+        modeBtn.setBackgroundColor(isAct ? CHIP_BG_ON : CHIP_BG_OFF);
+
+        orbitBtn.setText("ORBIT");
+        orbitBtn.setBackgroundColor(isOrbit ? CHIP_BG_ON : CHIP_BG_OFF);
+    }
+
+    private void queueAndRefresh(Runnable glTask) {
+        glView.queueEvent(() -> {
+            glTask.run();
+            runOnUiThread(this::refreshChips);
+        });
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (android.os.Build.VERSION.SDK_INT >= 28) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            getWindow().setAttributes(lp);
+        } else if (android.os.Build.VERSION.SDK_INT >= 28) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             getWindow().setAttributes(lp);
@@ -85,6 +138,7 @@ public class MainActivity extends Activity {
             @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
                 nativeInit();
                 if (autoBench) nativeRunBench();
+                runOnUiThread(MainActivity.this::refreshChips);
             }
             @Override public void onSurfaceChanged(GL10 gl, int width, int height) {
                 viewW = Math.max(1, width);
@@ -108,27 +162,28 @@ public class MainActivity extends Activity {
         hudText.setTypeface(Typeface.MONOSPACE);
         hudText.setPadding(18, 10, 18, 10);
         hudText.setText("Initializing GLES3...");
-        FrameLayout.LayoutParams hudLp = new FrameLayout.LayoutParams(
+        final FrameLayout.LayoutParams hudLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START);
         hudLp.setMargins(20, 16, 0, 0);
         root.addView(hudText, hudLp);
 
         // Compact control chips (top-right)
-        LinearLayout bar = new LinearLayout(this);
+        final LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        Button pathBtn = makeChip("PATH");
-        pathBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeTogglePath));
-        Button lgtBtn = makeChip("LGT");
-        lgtBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeToggleLights));
-        Button tierBtn = makeChip("G8/G4");
-        tierBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeToggleTop4));
+        pathBtn = makeChip("FPK");
+        pathBtn.setOnClickListener(v -> queueAndRefresh(MainActivity::nativeTogglePath));
+        lgtBtn = makeChip("6L");
+        lgtBtn.setOnClickListener(v -> queueAndRefresh(MainActivity::nativeToggleLights));
+        tierBtn = makeChip("G8");
+        tierBtn.setOnClickListener(v -> queueAndRefresh(MainActivity::nativeToggleTop4));
         Button benchBtn = makeChip("BENCH");
+        benchBtn.setBackgroundColor(CHIP_BG_PLAIN);
         benchBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeRunBench));
-        Button modeBtn = makeChip("MODE");
-        modeBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeToggleMode));
-        Button orbitBtn = makeChip("ORBIT");
-        orbitBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeToggleAutoOrbit));
+        modeBtn = makeChip("TACT");
+        modeBtn.setOnClickListener(v -> queueAndRefresh(MainActivity::nativeToggleMode));
+        orbitBtn = makeChip("ORBIT");
+        orbitBtn.setOnClickListener(v -> queueAndRefresh(MainActivity::nativeToggleAutoOrbit));
         Button[] btns = new Button[] { pathBtn, lgtBtn, tierBtn, benchBtn, modeBtn, orbitBtn };
         for (int i = 0; i < btns.length; ++i) {
             LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
@@ -136,11 +191,34 @@ public class MainActivity extends Activity {
             if (i > 0) btnLp.setMargins(10, 0, 0, 0);
             bar.addView(btns[i], btnLp);
         }
-        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
+        final FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.END);
         barLp.setMargins(0, 14, 20, 0);
         root.addView(bar, barLp);
+
+        // Keep HUD text and control chips clear of punch-hole/notch camera cutouts while GL draws edge-to-edge.
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int left = 0, top = 0, right = 0;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                Insets cut = insets.getInsets(WindowInsets.Type.displayCutout());
+                left = cut.left;
+                top = cut.top;
+                right = cut.right;
+            } else if (android.os.Build.VERSION.SDK_INT >= 28) {
+                DisplayCutout dc = insets.getDisplayCutout();
+                if (dc != null) {
+                    left = dc.getSafeInsetLeft();
+                    top = dc.getSafeInsetTop();
+                    right = dc.getSafeInsetRight();
+                }
+            }
+            hudLp.setMargins(20 + left, 16 + top, 0, 0);
+            hudText.setLayoutParams(hudLp);
+            barLp.setMargins(0, 14 + top, 20 + right, 0);
+            bar.setLayoutParams(barLp);
+            return insets;
+        });
 
         setContentView(root);
         hideSystemUI();
@@ -151,7 +229,7 @@ public class MainActivity extends Activity {
         b.setText(label);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         b.setTextColor(Color.WHITE);
-        b.setBackgroundColor(Color.argb(170, 28, 56, 82));
+        b.setBackgroundColor(CHIP_BG_OFF);
         b.setPadding(24, 6, 24, 6);
         b.setMinimumHeight(0);
         b.setMinimumWidth(0);

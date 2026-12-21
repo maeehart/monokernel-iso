@@ -469,6 +469,18 @@ Java_dev_monokernel_iso_MainActivity_nativeRunBench(JNIEnv *env, jclass clazz) {
     g_bench_pending = 1;
 }
 
+JNIEXPORT jint JNICALL
+Java_dev_monokernel_iso_MainActivity_nativeGetUiState(JNIEnv *env, jclass clazz) {
+    int st = 0;
+    (void)env; (void)clazz;
+    if (g_realtime_mode) st |= 1;
+    if (g_stress_lights) st |= 2;
+    if (g_ren && (mk_renderer_get_flags(g_ren) & MK_RF_TOP4_LIGHTS)) st |= 4;
+    if (g_auto_orbit)    st |= 8;
+    if (g_ren)           st |= ((int)mk_renderer_get_path(g_ren) & 0xF) << 4;
+    return (jint)st;
+}
+
 JNIEXPORT jstring JNICALL
 Java_dev_monokernel_iso_MainActivity_nativeGetHudText(JNIEnv *env, jclass clazz) {
     (void)clazz;
