@@ -1,6 +1,6 @@
 # Hardware Profiles & Verified Benchmarks
 
-Each GPU architecture gets a dedicated kernel module under `render/kernels/<family>/` selected automatically from `GL_RENDERER` (runtime path/flag toggles via `mk_renderer_set_path()` / `mk_renderer_set_flags()` and CLI flags `--zpre`, `--no-zpre`, `--top4`, `--shadows`, `--pitch`).
+Each GPU architecture gets a dedicated kernel module under `render/kernels/<family>/` selected automatically from `GL_RENDERER` (or overridden via `--profile <auto|generic|mali_g57|intel_uhd|amd_igpu>` / `mk_renderer_set_profile()`, plus `--zpre`, `--no-zpre`, `--top4`, `--shadows`, `--shadows-high`, `--shadows-inst`, `--pitch`).
 
 ## Standard Benchmark Scene (`BENCH-48L`)
 
@@ -25,13 +25,13 @@ Each GPU architecture gets a dedicated kernel module under `render/kernels/<fami
 
 | GPU Profile | Device / Driver | Resolution | Baseline (`FWD-48L`) | Final Default (`G8`) | Opt-in `SHD` | Opt-in `G4` | Speedup (`G8` / `SHD` / `G4`) | Draws | GL err |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `MALI_G57` | ARM Mali-G57 MC2 (`GLES 3.2 v1.r38p1`, `7d95de0`) | `2388×1080` | `52.2 ms` (19.2 fps) | **`7.05 ms`** (141.8 fps, `zpre=0`) | `7.27 ms` (`+0.22`) | `4.95 ms` (202.2 fps) | **7.40×** / 7.18× / 10.55× (**2.72×** vs `PLS+G8 19.2 ms`) | 5 | `0x0` |
+| `MALI_G57` | ARM Mali-G57 MC2 (`GLES 3.2 v1.r38p1`, `71d2ead`) | `2388×1080` | `51.8 ms` (19.3 fps) | **`7.19 ms`** (139.1 fps, `zpre=0`) | `7.44 ms` (`+0.25`) | `5.53 ms` (180.8 fps, `G4+RES`) | **7.20×** / 6.96× / 9.36× (**2.68×** vs `PLS+G8 19.3 ms`) | 5 | `0x0` |
 | `INTEL_UHD` | Intel N100 / ADL-N (`Mesa 25.2.8`, `0e12e65`*) | `1920×1080` | `61.422 ms` (16.3 fps) | **`5.862 ms`** (170.6 fps, `zpre=1`) | *(untested)* | `4.197 ms` (238.3 fps) | **10.48×** / — / 14.64× | 10 | `0x0` |
 | `INTEL_UHD` | Intel N100 / ADL-N (`Mesa 25.2.8`, `0e12e65`*) | `2276×1080` | `65.650 ms` (15.2 fps) | **`6.409 ms`** (156.0 fps, `zpre=1`) | *(untested)* | `4.675 ms` (213.9 fps) | **10.24×** / — / 14.04× | 10 | `0x0` |
-| `AMD_IGPU` | AMD Raphael 2-CU (`radeonsi, Mesa 26.2.2`, `7d95de0`) | `1920×1080` | `16.721 ms` (59.8 fps) | **`1.920 ms`** (520.9 fps, `zpre=1`) | `1.985 ms` (`+0.065`) | `1.381 ms` (724.2 fps) | **8.71×** / 8.42× / 12.11× | 10 | `0x0` |
-| `AMD_IGPU` | AMD Raphael 2-CU (`radeonsi, Mesa 26.2.2`, `7d95de0`) | `2276×1080` | `17.803 ms` (56.2 fps) | **`2.137 ms`** (467.9 fps, `zpre=1`) | `2.220 ms` (`+0.083`) | `1.547 ms` (646.2 fps) | **8.33×** / 8.02× / 11.50× | 10 | `0x0` |
+| `AMD_IGPU` | AMD Raphael 2-CU (`radeonsi, Mesa 26.2.2`, `71d2ead`) | `1920×1080` | `17.181 ms` (58.2 fps) | **`1.965 ms`** (508.8 fps, `zpre=1`) | `2.044 ms` (`+0.079`) | `1.456 ms` (686.6 fps, `G4+RES`) | **8.74×** / 8.41× / 11.80× | 10 | `0x0` |
+| `AMD_IGPU` | AMD Raphael 2-CU (`radeonsi, Mesa 26.2.2`, `71d2ead`) | `2276×1080` | `18.283 ms` (54.7 fps) | **`2.189 ms`** (456.9 fps, `zpre=1`) | `2.286 ms` (`+0.097`) | `1.649 ms` (606.3 fps, `G4+RES`) | **8.35×** / 8.00× / 11.08× | 10 | `0x0` |
 
-*\*Intel N100 was measured at `0e12e65`, before baked AO (`30f9c3c`), optional shadows (`a635bf0`), and the cold A* arena slab (`7d95de0`).*
+*\*Intel N100 was measured at `0e12e65`, before `#8`, `#9`, and `#13`–`#18`.*
 
 *(Software smoke check via CI / Mesa `llvmpipe` 22.3.6 @ `640×360`, `zpre=1`: `FWD-48L 20.962 ms`, `AMD+G8 7.783 ms`, `INTEL+G8 9.740 ms`, `AMD+G4 7.110 ms`, `INTEL+G4 8.118 ms`, `AMD+SHD 7.939 ms`, `INTL+SHD 9.785 ms`, all `7/7` `err=0x0`.)*
 
@@ -59,6 +59,9 @@ Each GPU architecture gets a dedicated kernel module under `render/kernels/<fami
 | Baked AO (`30f9c3c`) | Corner/contact AO in terrain vertex colors | `0.00 ms` delta | Zero runtime cost (`2388×1080`) |
 | Sun shadows (`a635bf0`) | Opt-in `512×512` `DEPTH_COMPONENT16` PCF (`MK_RF_SHADOWS`) | `7.47 ms` (`+0.31`) | `0.00 ms` when off; live Tactical `119.4 fps` |
 | **Latest (`7d95de0`)** | **Cold A* / tactical combat slab (`arena=592,704 B`)** | **`7.05 ms`** | `MALI_ZPRE 7.25`, `MALI_G4 4.95`, `MALI_SHD 7.27`, **7.40×** vs `FWD 52.2 ms`, **2.72×** vs `PLS+G8 19.2 ms` (`2388×1080`) |
+| Tactical UI (`53d287d`) | `mk_renderer_set_overlay()` A\* path & target reticle | `7.09 ms` | `draws=5`, live `119.5 fps` (`markers 2→7`) |
+| Snapped SHD (`8e41842`) | Texel-snapped frustum + `1K` / `+inst` shadow tiers | `6.98 ms` (`G8`) | `SHD 7.20`, `SHD1K 7.24`, `SHDI 7.92`, `SHD1KI 7.87 ms` |
+| **`G4+RES` (`71d2ead`)** | **Residual RGB row 1 (`p99` `73→45`, `-38%`)** | **`7.19 ms` / `5.53 ms` (`G4+RES`)** | `G4+RES` `+0.65 ms` (narrow tex pipe); still `9.36×` vs `FWD 51.8`, `-23%` vs `G8` |
 
 ### Intel N100 / ADL-N Progression (`1920×1080` / `2276×1080`)
 
@@ -84,9 +87,11 @@ Each GPU architecture gets a dedicated kernel module under `render/kernels/<fami
 | Z-prepass (`d1c4657`) | Auto `MK_RF_DEPTH_PREPASS` (`draws 5→10`, `p=0.25`: `1.861 ms`) | `2.036 ms` (491.0 fps) | `2.225 ms` (449.5 fps) | 8.46× / 8.23× |
 | Grid cache (`0e12e65`) | Skip CPU `build_light_grid()` for static lights | `1.959 ms` (510.5 fps) | `2.183 ms` (458.1 fps) | 8.67× / 8.27× |
 | Baked AO + `SHD` (`a635bf0`) | Baked corner AO (`0.00 ms`) + opt-in `512×512` PCF (`+0.06–0.08 ms`) | `1.985 ms` (`SHD`) | `2.220 ms` (`SHD`) | 8.42× / 8.02× |
-| **Latest (`7d95de0`)** | **Cold A* slab verified (`G8` / `G4`, `INTEL+G8`: `1.905`/`2.116 ms`)** | **`1.920 ms` / `1.381 ms`** | **`2.137 ms` / `1.547 ms`** | **8.71× / 8.33×** |
+| Cold A* slab (`7d95de0`) | Cold A* / tactical slab verified (`G8` / `G4`, `INTEL+G8`: `1.905`/`2.116 ms`) | `1.920 ms` / `1.381 ms` | `2.137 ms` / `1.547 ms` | 8.71× / 8.33× |
+| Snapped SHD (`8e41842`) | `SHD1K` `2.038`/`2.265`, `SHDI` `2.080`/`2.321`, `SHD1KI` `2.098`/`2.341 ms` | `1.966 ms` (`G8`) | `2.191 ms` (`G8`) | 8.73× / 8.34× |
+| **`G4+RES` (`71d2ead`)** | **Residual RGB row 1 (`p99` `73→45`, `--profile mali_g57`: `4.110 ms` `zpre=0`)** | **`1.965 ms` / `1.456 ms` (`G4+RES`)** | **`2.189 ms` / `1.649 ms` (`G4+RES`)** | **8.74× / 8.35×** |
 
-*(Note: `G8` vs `G4` visual check on the 60-light stress scene measured `mean_abs=7.93/255`, `p99=72.0` on both AMD and Intel — visible tile-edge seams where the 5th–8th weakest lights drop at tile borders. `G8` remains the default.)*
+*(Note: `G8` vs `G4+RES` visual check on the 60-light stress scene improved from `mean_abs=7.97 / p95=42 / p99=73 / max=204` down to `mean_abs=6.98 / p95=31 / p99=45 / max=160` (`+5.53/255` positive bias vs `G8` from recovering dropped lights 9–60). `G8` remains the default.)*
 
 ## Wanted Community Profiles & Open Optimization Issues
 
