@@ -19,7 +19,7 @@ Each GPU architecture gets a dedicated kernel module under `render/kernels/<fami
 | `GENERIC_FWD` | `render/renderer_gles3.c` | Any GLES 3.0+ GPU | Single-pass forward 48-light baseline (reference & fallback) |
 | `MALI_G57` | `render/kernels/mali_g57/` | ARM Mali Valhall (`Mali-G57 MC2`, `fpk`) | Forward+ clustered `G8`/`G4` using Valhall FPK (`zpre=0`), pure `mediump` FP16, single `uvec4 uLights[65]` (`unpackHalf2x16`), fused quartic×`inv_d` polynomial, fused `ACES+sqrt` (`lit*rsq(lit²+0.09)`), fused `vAmb+vAlbAo*pSum` varyings, `evalLightFlat`, FoW early-out, baked AO, opt-in `512×512` PCF sun shadows, dirty-checked FoW/shadows & cached light-grid |
 | `INTEL_UHD` | `render/kernels/intel_uhd/` | Intel Gen12 / Xe-LP (`N100 ADL-N`, `UHD`, `Iris Xe`) | Forward+ clustered `G8`/`G4` + **auto Z-only depth prepass** (`zpre=1`), pure `mediump` FP16 (2× throughput on Gen12), single `uvec4 uLights[65]`, fused quartic×`inv_d` polynomial, fused `ACES+sqrt`, `evalLightFlat`, FoW early-out, baked AO, opt-in `512×512` PCF sun shadows, cached light-grid |
-| `AMD_IGPU` | `render/kernels/amd_igpu/` | AMD RDNA 2/3 iGPU (`radeonsi`, `pls=0`) | `highp` Forward+ clustered `G8`/`G4` + **auto Z-only depth prepass** (`zpre=1`), single `uvec4 uLights[65]`, fused quartic×`inv_d` polynomial (zero per-light `v_rsq_f32`), fused `ACES+sqrt`, fused varyings, `evalLightFlat`, FoW early-out, baked AO, opt-in `512×512` PCF sun shadows, cached light-grid |
+| `AMD_IGPU` | `render/kernels/amd_igpu/` | AMD RDNA 2/3 iGPU (`radeonsi`, `pls=0`) | `mediump` FP16 Forward+ clustered `G8`/`G4+RES` (`v_pk_*_f16`, `VGPRS 32→24`, `highp` `vWorldXY`/`uMapSize`/`vShadCoord`) + **auto Z-only depth prepass** (`zpre=1`), single `uvec4 uLights[65]`, fused quartic×`inv_d` polynomial, fused `ACES+sqrt`, fused varyings, `evalLightFlat`, FoW early-out, baked AO, opt-in PCF sun shadows, cached light-grid |
 
 ## Verified `BENCH-48L` Results
 
@@ -28,8 +28,8 @@ Each GPU architecture gets a dedicated kernel module under `render/kernels/<fami
 | `MALI_G57` | ARM Mali-G57 MC2 (`GLES 3.2 v1.r38p1`, `71d2ead`) | `2388×1080` | `51.8 ms` (19.3 fps) | **`7.19 ms`** (139.1 fps, `zpre=0`) | `7.44 ms` (`+0.25`) | `5.53 ms` (180.8 fps, `G4+RES`) | **7.20×** / 6.96× / 9.36× (**2.68×** vs `PLS+G8 19.3 ms`) | 5 | `0x0` |
 | `INTEL_UHD` | Intel N100 / ADL-N (`Mesa 25.2.8`, `0e12e65`*) | `1920×1080` | `61.422 ms` (16.3 fps) | **`5.862 ms`** (170.6 fps, `zpre=1`) | *(untested)* | `4.197 ms` (238.3 fps) | **10.48×** / — / 14.64× | 10 | `0x0` |
 | `INTEL_UHD` | Intel N100 / ADL-N (`Mesa 25.2.8`, `0e12e65`*) | `2276×1080` | `65.650 ms` (15.2 fps) | **`6.409 ms`** (156.0 fps, `zpre=1`) | *(untested)* | `4.675 ms` (213.9 fps) | **10.24×** / — / 14.04× | 10 | `0x0` |
-| `AMD_IGPU` | AMD Raphael 2-CU (`radeonsi, Mesa 26.2.2`, `71d2ead`) | `1920×1080` | `17.181 ms` (58.2 fps) | **`1.965 ms`** (508.8 fps, `zpre=1`) | `2.044 ms` (`+0.079`) | `1.456 ms` (686.6 fps, `G4+RES`) | **8.74×** / 8.41× / 11.80× | 10 | `0x0` |
-| `AMD_IGPU` | AMD Raphael 2-CU (`radeonsi, Mesa 26.2.2`, `71d2ead`) | `2276×1080` | `18.283 ms` (54.7 fps) | **`2.189 ms`** (456.9 fps, `zpre=1`) | `2.286 ms` (`+0.097`) | `1.649 ms` (606.3 fps, `G4+RES`) | **8.35×** / 8.00× / 11.08× | 10 | `0x0` |
+| `AMD_IGPU` | AMD Raphael 2-CU (`radeonsi, Mesa 26.2.2`, `#12` FP16) | `1920×1080` | `16.730 ms` (59.8 fps) | **`1.906 ms`** (524.7 fps, `zpre=1`) | `1.977 ms` (`+0.071`) | `1.420 ms` (704.4 fps, `G4+RES`) | **8.78×** / 8.46× / 11.79× | 10 | `0x0` |
+| `AMD_IGPU` | AMD Raphael 2-CU (`radeonsi, Mesa 26.2.2`, `#12` FP16) | `2276×1080` | `17.813 ms` (56.1 fps) | **`2.111 ms`** (473.7 fps, `zpre=1`) | `2.207 ms` (`+0.096`) | `1.585 ms` (630.9 fps, `G4+RES`) | **8.44×** / 8.07× / 11.24× | 10 | `0x0` |
 
 *\*Intel N100 was measured at `0e12e65`, before `#8`, `#9`, and `#13`–`#18`.*
 
@@ -89,7 +89,8 @@ Each GPU architecture gets a dedicated kernel module under `render/kernels/<fami
 | Baked AO + `SHD` (`a635bf0`) | Baked corner AO (`0.00 ms`) + opt-in `512×512` PCF (`+0.06–0.08 ms`) | `1.985 ms` (`SHD`) | `2.220 ms` (`SHD`) | 8.42× / 8.02× |
 | Cold A* slab (`7d95de0`) | Cold A* / tactical slab verified (`G8` / `G4`, `INTEL+G8`: `1.905`/`2.116 ms`) | `1.920 ms` / `1.381 ms` | `2.137 ms` / `1.547 ms` | 8.71× / 8.33× |
 | Snapped SHD (`8e41842`) | `SHD1K` `2.038`/`2.265`, `SHDI` `2.080`/`2.321`, `SHD1KI` `2.098`/`2.341 ms` | `1.966 ms` (`G8`) | `2.191 ms` (`G8`) | 8.73× / 8.34× |
-| **`G4+RES` (`71d2ead`)** | **Residual RGB row 1 (`p99` `73→45`, `--profile mali_g57`: `4.110 ms` `zpre=0`)** | **`1.965 ms` / `1.456 ms` (`G4+RES`)** | **`2.189 ms` / `1.649 ms` (`G4+RES`)** | **8.74× / 8.35×** |
+| `G4+RES` (`71d2ead`) | Residual RGB row 1 (`p99` `73→45`, `--profile mali_g57`: `4.110 ms` `zpre=0`) | `1.965 ms` / `1.456 ms` (`G4+RES`) | `2.189 ms` / `1.649 ms` (`G4+RES`) | 8.74× / 8.35× |
+| **`#12` FP16** | **`mediump` ALU + `vWorldPosM` (`v_pk_*_f16`, `VGPRS 32→24`, `zpre=0`: `3.817`/`4.054 ms`)** | **`1.906 ms` / `1.420 ms`** | **`2.111 ms` / `1.585 ms`** | **8.78× / 8.44×** |
 
 *(Note: `G8` vs `G4+RES` visual check on the 60-light stress scene improved from `mean_abs=7.97 / p95=42 / p99=73 / max=204` down to `mean_abs=6.98 / p95=31 / p99=45 / max=160` (`+5.53/255` positive bias vs `G8` from recovering dropped lights 9–60). `G8` remains the default.)*
 

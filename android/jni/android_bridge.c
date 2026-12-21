@@ -193,7 +193,7 @@ static void run_gpu_ab_bench(void) {
         fwd_ms = (now_ms() - t0) / (double)frames;
     }
 
-    /* 2. Forward+ clustered top-8 light grid (highp FP32 reference) */
+    /* 2. Forward+ clustered top-8 light grid (AMD_IGPU FP16 reference) */
     if (mk_renderer_set_path(g_ren, MK_PATH_FWD_CLUSTERED)) {
         for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
         {

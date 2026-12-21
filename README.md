@@ -113,7 +113,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs two jobs on every push and PR:
 | `FWD-48L` (brute-force forward) | 51.8 ms (19.3 fps) | 1.00× | — | 5 | Evaluates all 60 lights per fragment |
 | `PLS-48L` (on-chip PLS deferred, 12 B/px) | 49.6 ms (20.2 fps) | 1.04× | — | 7 | Valhall FPK already cuts most overdraw |
 | `PLS+G8` (PLS + top-8 cluster grid) | 19.3 ms (51.8 fps) | 2.68× | 1.00× | 7 | Zero G-buffer DRAM; PLS clear/read + `invViewProj` overhead |
-| `FWD+G8` (`highp` FP32, fused `AMD_IGPU`) | 8.7 ms (114.9 fps) | 5.95× | 2.22× | 5 | `highp` reference on Mali |
+| `FWD+G8` (`AMD_IGPU`, pre-`#12` `highp`) | 8.7 ms (114.9 fps) | 5.95× | 2.22× | 5 | Earlier `highp` reference on Mali |
 | **`MALI_FPK/G8` (`render/kernels/mali_g57/`, default)** | **7.19 ms (139.1 fps)** | **7.20×** | **2.68×** | **5** | Pure FP16, `uvec4` `unpackHalf2x16`, fused quartic×`inv_d`, `ACES+sqrt`, VS varyings, `evalLightFlat`, FoW early-out, baked AO, cached grid (`sub=0.11 ms`) |
 | `MALI_FPK/G8 + SHD` *(opt-in `512` terrain)* | 7.44 ms (134.5 fps) | 6.96× | 2.59× | 5 | Texel-snapped dirty-checked PCF (`+0.25 ms`; `1024×1024` `7.41 ms`, `+inst` `8.01 ms`) |
 | `MALI_FPK/G4+RES` *(opt-in low-power tier)* | 5.53 ms (180.8 fps) | 9.36× | 3.49× | 5 | Top-4 + energy-conserving residual RGB row (`p99` seam `73→45`, `sub=0.11 ms`) |
@@ -160,16 +160,16 @@ GitHub Actions (`.github/workflows/ci.yml`) runs two jobs on every push and PR:
 
 *Tactical CPU micro-benchmarks (Ryzen 7 7800X3D):* A\* `40×40` short `0.35 µs` / medium (`30t`) `13.85 µs` / blocked `68.54 µs`; A\* `128×128` short `0.37 µs` / medium (`80t`) `83.66 µs` / blocked `2.05 ms`; 3D LoS `27.4 ns/ray` (`40×40`) / `121.2 ns/ray` (`128×128`); 4v4 enemy AI `70.76 µs/turn`.
 
-**AMD Raphael iGPU (2-CU integrated GPU, headless GLES 3.2 `radeonsi`, Mesa 26.2.2, `zpre=1`, `up=0`, `err=0x0`, verified on `71d2ead`):**
+**AMD Raphael iGPU (2-CU integrated GPU, headless GLES 3.2 `radeonsi`, Mesa 26.2.2 ACO, `zpre=1`, `up=0`, `err=0x0`, 3-repeat medians after `#12` FP16):**
 - Light scene (6 lights, 7 units, `960×540`, earlier run): `9.39 ms` first frame (incl. terrain build), **`0.91 ms`** steady rotated frame (**~1,100 fps**), `5` draw calls, `err=0x0`.
 - **`BENCH-48L` (`48` static + `12` projectile lights = `60` total, `152` units, `pitch=0.42`, `6` warmup + `40` frames `glFinish`):**
 
-| Resolution | `FWD-48L` (baseline) | **`AMD+G8` (`zpre=1`, default)** | `AMD+SHD` *(opt-in)* | `AMD+G4+RES` *(opt-in)* | Speedup (`G8` / `SHD` / `G4`) | Draws (`G8`) |
+| Resolution | `FWD-48L` (baseline) | **`AMD+G8` (`zpre=1`, FP16)** | `AMD+SHD` *(opt-in)* | `AMD+G4+RES` *(opt-in)* | Speedup (`G8` / `SHD` / `G4`) | Draws (`G8`) |
 |---:|---:|---:|---:|---:|---:|---:|
-| `1920×1080` | 17.181 ms (58.2 fps) | **1.965 ms (508.8 fps)** | 2.044 ms (489.3 fps) | 1.456 ms (686.6 fps) | **8.74×** / 8.41× / 11.80× | 10 |
-| `2276×1080` | 18.283 ms (54.7 fps) | **2.189 ms (456.9 fps)** | 2.286 ms (437.4 fps) | 1.649 ms (606.3 fps) | **8.35×** / 8.00× / 11.08× | 10 |
+| `1920×1080` | 16.730 ms (59.8 fps) | **1.906 ms (524.7 fps)** | 1.977 ms (505.9 fps) | 1.420 ms (704.4 fps) | **8.78×** / 8.46× / 11.79× | 10 |
+| `2276×1080` | 17.813 ms (56.1 fps) | **2.111 ms (473.7 fps)** | 2.207 ms (453.1 fps) | 1.585 ms (630.9 fps) | **8.44×** / 8.07× / 11.24× | 10 |
 
-*(With `zpre=0` via `--profile mali_g57` @ `1080p`: `AMD+G8 3.967 ms`, `INTEL+G8 3.898 ms`, `MALI+G8 4.110 ms` — FP16 evaluation tracked in `#12`. Optional shadow tiers at `8e41842` @ `1080p`: `SHD1K 2.038 ms`, `SHDI 2.080 ms`, `SHD1KI 2.098 ms`.)*
+*(`#12` `mediump` FP16 + `vWorldPosM` cut `VGPRS 32→24`, `Code Size 10,340→9,988 B`, `74` `v_pk_*_f16` ops, improving `AMD+G8` by `-3.3–6.1%` across `zpre=0/1` with `mean_abs=0.104/255, p99=1` vs `highp`. With `zpre=0`: `3.817 ms` @ `1080p`, `4.054 ms` @ `2276×1080`. Earlier `8.7 ms` Mali `FWD+G8` row above was measured at `71d2ead` prior to `#12`.)*
 
 *(Quality note on opt-in `G4+RES`: reusing row 1 of `uLightGridTex` for sqrt-encoded residual RGB irradiance of dropped 5th+ lights cuts tile-edge seams vs `G8` from `mean_abs=7.97 / p95=42 / p99=73 / max=204` down to `mean_abs=6.98 / p95=31 / p99=45 / max=160` (`p99 -38%`; `+5.53/255` positive bias vs `G8` from recovering lights 9–60). `G8` remains the default; `G4+RES` is bit-identical whenever `<= 4` lights overlap.)*
 
