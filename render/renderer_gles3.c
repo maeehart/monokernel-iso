@@ -138,6 +138,9 @@ struct MK_Renderer {
     uint8_t *light_grid_prev;
     int      grid_valid;
     int      grid_prev_top4;
+    uint32_t grid_key_n;
+    uint32_t grid_key_rebuilds;
+    float    grid_key_lights[MK_MAX_LIGHTS * 5u];
     float   *light_grid_sc;
 
     /* Pre-allocated CPU staging arrays (zero mallocs per frame!) */
@@ -1008,7 +1011,7 @@ static void build_light_grid(MK_Renderer *r, const MK_World *w, uint32_t light_n
         float ly = r->light_pos_rad[li * 4u + 1u];
         float lz = r->light_pos_rad[li * 4u + 2u];
         float rad = r->light_pos_rad[li * 4u + 3u];
-        float inten = r->light_col_int[li * 4u + 3u];
+        float inten = w->lights[li].intensity;
         float r2 = rad * rad;
         int32_t x0 = (int32_t)floorf(lx - rad);
         int32_t x1 = (int32_t)ceilf(lx + rad);
@@ -1133,18 +1136,36 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
 
     if (use_grid || pack_pre) {
         int max_slots = use_top4 ? 4 : 8;
-        GLsizei gh    = (GLsizei)(use_top4 ? r->map_h : (r->map_h * 2u));
-        size_t gbytes = (size_t)r->map_w * (size_t)gh * 4u;
-        build_light_grid(r, w, light_n, max_slots);
+        int grid_dirty = (!r->grid_valid || r->grid_prev_top4 != use_top4 ||
+                          r->grid_key_n != light_n || r->grid_key_rebuilds != r->terrain_rebuilds);
+        for (uint32_t i = 0u; i < light_n; ++i) {
+            const MK_Light *l = &w->lights[i];
+            float *k = &r->grid_key_lights[i * 5u];
+            if (!grid_dirty && (k[0] != l->wx || k[1] != l->wy || k[2] != l->wz ||
+                                k[3] != l->radius || k[4] != l->intensity)) {
+                grid_dirty = 1;
+            }
+            if (grid_dirty) {
+                k[0] = l->wx; k[1] = l->wy; k[2] = l->wz; k[3] = l->radius; k[4] = l->intensity;
+            }
+        }
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, r->light_grid_tex);
-        if (!r->grid_valid || r->grid_prev_top4 != use_top4 || memcmp(r->light_grid_px, r->light_grid_prev, gbytes) != 0) {
-            memcpy(r->light_grid_prev, r->light_grid_px, gbytes);
-            r->grid_valid = 1;
+        if (grid_dirty) {
+            GLsizei gh    = (GLsizei)(use_top4 ? r->map_h : (r->map_h * 2u));
+            size_t gbytes = (size_t)r->map_w * (size_t)gh * 4u;
+            build_light_grid(r, w, light_n, max_slots);
+            r->grid_key_n        = light_n;
+            r->grid_key_rebuilds = r->terrain_rebuilds;
+            if (!r->grid_valid || r->grid_prev_top4 != use_top4 ||
+                memcmp(r->light_grid_px, r->light_grid_prev, gbytes) != 0) {
+                memcpy(r->light_grid_prev, r->light_grid_px, gbytes);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, gh,
+                                GL_RGBA, GL_UNSIGNED_BYTE, r->light_grid_px);
+                tex_uploads++;
+            }
+            r->grid_valid     = 1;
             r->grid_prev_top4 = use_top4;
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, gh,
-                            GL_RGBA, GL_UNSIGNED_BYTE, r->light_grid_px);
-            tex_uploads++;
         }
         glActiveTexture(GL_TEXTURE0);
     }
