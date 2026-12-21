@@ -226,8 +226,8 @@ static void run_gpu_ab_bench(void) {
              fwd_ms / (mali_ms > 0.001 ? mali_ms : 0.001),
              grid_ms > 0.001 ? grid_ms / (mali_ms > 0.001 ? mali_ms : 0.001) : 0.0);
 
-    LOGI("GPU_BENCH %s | %dx%d | pitch=0.42 | sub(pls=%.2f mali=%.2f) draws(pls=%u mali=%u) err=0x%x",
-         g_bench_summary, g_vw, g_vh, grid_sub_ms, mali_sub_ms, grid_draws, mali_draws, (unsigned)glGetError());
+    LOGI("GPU_BENCH %s | %dx%d | pitch=0.42 | sub(pls=%.2f mali=%.2f) draws(pls=%u mali=%u) up=%u err=0x%x",
+         g_bench_summary, g_vw, g_vh, grid_sub_ms, mali_sub_ms, grid_draws, mali_draws, rs.tex_uploads, (unsigned)glGetError());
 
     build_scene(saved_mode, saved_lgt);
     mk_renderer_set_path(g_ren, saved_path);
@@ -319,10 +319,10 @@ Java_dev_monokernel_iso_MainActivity_nativeDraw(JNIEnv *env, jclass clazz) {
                  g_last_fps, pn, g_realtime_mode ? "ACTION" : "TACTICAL", g_last_rs.lights_used,
                  g_last_rs.draw_calls, g_last_rs.instances_drawn, g_last_sim_ms, g_last_ren_ms,
                  g_bench_summary[0] ? g_bench_summary : "tap BENCH for FWD vs PLS GPU test");
-        LOGI("PERF %.1f fps | path=%s | mode=%s | lights=%u draws=%u inst=%u markers=%u sim=%.3fms submit=%.3fms err=0x%x",
+        LOGI("PERF %.1f fps | path=%s | mode=%s | lights=%u draws=%u inst=%u markers=%u up=%u sim=%.3fms submit=%.3fms err=0x%x",
              g_last_fps, pn, g_realtime_mode ? "action" : "tactical", g_last_rs.lights_used,
              g_last_rs.draw_calls, g_last_rs.instances_drawn, g_last_rs.marker_instances,
-             g_last_sim_ms, g_last_ren_ms, (unsigned)glGetError());
+             g_last_rs.tex_uploads, g_last_sim_ms, g_last_ren_ms, (unsigned)glGetError());
         g_win_start_ms = t2;
         g_frames = 0u;
         g_sim_sum_ms = 0.0;

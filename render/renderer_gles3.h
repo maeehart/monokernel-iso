@@ -51,6 +51,7 @@ typedef struct MK_RenderStats {
     uint32_t instances_drawn;
     uint32_t marker_instances;
     uint32_t lights_used;
+    uint32_t tex_uploads;
     int      active_path;
 } MK_RenderStats;
 

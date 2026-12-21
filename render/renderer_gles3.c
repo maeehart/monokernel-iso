@@ -121,8 +121,12 @@ struct MK_Renderer {
     /* Fog-of-war R8 texture (16 KB) & top-8 light grid RGBA8 texture (map_w x map_h*2) */
     GLuint   fow_tex;
     uint8_t *fow_pixels;
+    uint8_t *fow_prev;
+    int      fow_valid;
     GLuint   light_grid_tex;
     uint8_t *light_grid_px;
+    uint8_t *light_grid_prev;
+    int      grid_valid;
     float   *light_grid_sc;
 
     /* Pre-allocated CPU staging arrays (zero mallocs per frame!) */
@@ -673,10 +677,13 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
 
     r->sorted_inst   = (MK_Instance *)malloc((size_t)max_instances * sizeof(MK_Instance));
     r->marker_inst   = (MK_Instance *)malloc((size_t)max_instances * sizeof(MK_Instance));
-    r->fow_pixels    = (uint8_t *)malloc((size_t)map_w * (size_t)map_h);
-    r->light_grid_px = (uint8_t *)malloc((size_t)map_w * (size_t)map_h * 8u);
-    r->light_grid_sc = (float *)malloc((size_t)map_w * (size_t)map_h * 8u * sizeof(float));
-    if (!r->sorted_inst || !r->marker_inst || !r->fow_pixels || !r->light_grid_px || !r->light_grid_sc) {
+    r->fow_pixels      = (uint8_t *)malloc((size_t)map_w * (size_t)map_h);
+    r->fow_prev        = (uint8_t *)malloc((size_t)map_w * (size_t)map_h);
+    r->light_grid_px   = (uint8_t *)malloc((size_t)map_w * (size_t)map_h * 8u);
+    r->light_grid_prev = (uint8_t *)malloc((size_t)map_w * (size_t)map_h * 8u);
+    r->light_grid_sc   = (float *)malloc((size_t)map_w * (size_t)map_h * 8u * sizeof(float));
+    if (!r->sorted_inst || !r->marker_inst || !r->fow_pixels || !r->fow_prev ||
+        !r->light_grid_px || !r->light_grid_prev || !r->light_grid_sc) {
         mk_renderer_destroy(r);
         return NULL;
     }
@@ -860,7 +867,9 @@ void mk_renderer_destroy(MK_Renderer *r) {
     free(r->sorted_inst);
     free(r->marker_inst);
     free(r->fow_pixels);
+    free(r->fow_prev);
     free(r->light_grid_px);
+    free(r->light_grid_prev);
     free(r->light_grid_sc);
     free(r);
 }
@@ -945,7 +954,7 @@ static void build_light_grid(MK_Renderer *r, const MK_World *w, uint32_t light_n
 void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewport_h, MK_RenderStats *out_stats) {
     const float sun_dir[3] = { -0.58222f, -0.44168f, 0.68260f };
     float sim_time = (float)w->stats.tick_index * (1.0f / 60.0f);
-    uint32_t draws = 0u, marker_cnt = 0u, inst_n = w->instance_count;
+    uint32_t draws = 0u, tex_uploads = 0u, marker_cnt = 0u, inst_n = w->instance_count;
     uint32_t total_inst;
     uint32_t light_n = w->light_count;
     int use_grid     = (r->active_path == MK_PATH_PLS_CLUSTERED && r->pls_ready && r->pls_cluster_prog);
@@ -1009,16 +1018,27 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
     }
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, r->fow_tex);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, (GLsizei)r->map_h,
-                    GL_RED, GL_UNSIGNED_BYTE, r->fow_pixels);
+    if (!r->fow_valid || memcmp(r->fow_pixels, r->fow_prev, (size_t)w->map_tiles) != 0) {
+        memcpy(r->fow_prev, r->fow_pixels, (size_t)w->map_tiles);
+        r->fow_valid = 1;
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, (GLsizei)r->map_h,
+                        GL_RED, GL_UNSIGNED_BYTE, r->fow_pixels);
+        tex_uploads++;
+    }
 
     if (use_grid || pack_pre) {
+        size_t gbytes = (size_t)r->map_w * (size_t)r->map_h * 8u;
         build_light_grid(r, w, light_n);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, r->light_grid_tex);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, (GLsizei)(r->map_h * 2u),
-                        GL_RGBA, GL_UNSIGNED_BYTE, r->light_grid_px);
+        if (!r->grid_valid || memcmp(r->light_grid_px, r->light_grid_prev, gbytes) != 0) {
+            memcpy(r->light_grid_prev, r->light_grid_px, gbytes);
+            r->grid_valid = 1;
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, (GLsizei)(r->map_h * 2u),
+                            GL_RGBA, GL_UNSIGNED_BYTE, r->light_grid_px);
+            tex_uploads++;
+        }
         glActiveTexture(GL_TEXTURE0);
     }
 
@@ -1242,6 +1262,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         out_stats->instances_drawn  = inst_n;
         out_stats->marker_instances = marker_cnt;
         out_stats->lights_used      = light_n;
+        out_stats->tex_uploads      = tex_uploads;
         out_stats->active_path      = use_grid ? MK_PATH_PLS_CLUSTERED
                                     : (use_pls ? MK_PATH_PLS_DEFERRED
                                     : (use_mali_fpk ? MK_PATH_MALI_FPK
