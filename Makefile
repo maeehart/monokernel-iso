@@ -20,7 +20,7 @@ build/test_core: $(CORE_SRC) tests/test_core.c core/monokernel.h | build
 build/bench_core: $(CORE_SRC) bench/bench_core.c core/monokernel.h | build
 	$(CC) $(CFLAGS) -march=native -Icore $(CORE_SRC) bench/bench_core.c -o $@ $(LDFLAGS)
 
-build/iso_app: $(CORE_SRC) $(RENDER_SRC) core/monokernel.h render/renderer_gles3.h | build
+build/iso_app: $(CORE_SRC) $(RENDER_SRC) core/monokernel.h render/renderer_gles3.h $(wildcard render/kernels/*/*.h) | build
 	$(CC) $(BASE_CFLAGS) -Icore -Irender $(CORE_SRC) $(RENDER_SRC) -o $@ $(GL_LDFLAGS)
 
 test: build/test_core

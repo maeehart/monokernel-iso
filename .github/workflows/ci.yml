@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build and Mesa GLES3/EGL dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            libgles2-mesa-dev \
+            libegl1-mesa-dev \
+            libgl1-mesa-dri \
+            libx11-dev \
+            mesa-utils
+
+      - name: Build and run core C99 tests (-Werror -Wpedantic)
+        run: make -B all test
+
+      - name: Headless Mesa llvmpipe render check
+        run: |
+          mkdir -p /tmp/ci_shots
+          LIBGL_ALWAYS_SOFTWARE=1 ./build/iso_app --headless --shots /tmp/ci_shots | tee /tmp/ci_headless.log
+          grep -q "err=0x0" /tmp/ci_headless.log
+          for f in shot_0_yaw45.ppm shot_1_yaw160.ppm shot_2_lowpitch.ppm shot_3_realtime.ppm; do
+            test -s "/tmp/ci_shots/$f"
+          done
+
+      - name: Smoke-test G8/G4 and zpre/no-zpre shader paths (llvmpipe)
+        run: |
+          for flag in --zpre --no-zpre; do
+            LIBGL_ALWAYS_SOFTWARE=1 ./build/iso_app --bench48 --size 640x360 "$flag" | tee /tmp/ci_bench.log
+            count=$(grep -c "GPU_BENCH .* err=0x0" /tmp/ci_bench.log)
+            test "$count" -eq 5
+          done
