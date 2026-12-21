@@ -42,3 +42,35 @@ jobs:
             count=$(grep -c "GPU_BENCH .* err=0x0" /tmp/ci_bench.log)
             test "$count" -eq 7
           done
+
+  android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Android SDK 34, build-tools 34.0.0, and NDK r28
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKM="${SDK}/cmdline-tools/latest/bin/sdkmanager"
+          echo "ANDROID_SDK_ROOT=${SDK}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=${SDK}/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" --install "build-tools;34.0.0" "platforms;android-34" "ndk;28.2.13676358" >/dev/null
+
+      - name: Build zero-Gradle ARM64 APK
+        run: make apk
+
+      - name: Verify APK/.so outputs and record sizes
+        run: |
+          APK="build/android/monokernel-iso-debug.apk"
+          SO="build/android/apk/lib/arm64-v8a/libmonokernel_iso.so"
+          test -s "$APK"
+          test -s "$SO"
+          APK_BYTES=$(stat -c%s "$APK")
+          SO_BYTES=$(stat -c%s "$SO")
+          {
+            echo "### Android ARM64 Build"
+            echo "- \`libmonokernel_iso.so\`: **${SO_BYTES} bytes**"
+            echo "- \`monokernel-iso-debug.apk\`: **${APK_BYTES} bytes**"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
