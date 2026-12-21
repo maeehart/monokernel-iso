@@ -238,6 +238,24 @@ static void run_gpu_ab_bench(void) {
             mk_renderer_set_flags(g_ren, MK_RF_NONE);
             LOGI("GPU_BENCH MALI_ZPRE=%.2fms (sub=%.2f draws=%u vs MALI=%.2fms) | %dx%d | pitch=0.42 | err=0x%x",
                  zpre_ms, zsub, zdraws, mali_ms, g_vw, g_vh, (unsigned)glGetError());
+
+            mk_renderer_set_flags(g_ren, MK_RF_TOP4_LIGHTS);
+            for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+            {
+                double t0 = now_ms(), g4sub = 0.0;
+                for (int i = 0; i < frames; ++i) {
+                    double s0 = now_ms();
+                    mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs);
+                    g4sub += now_ms() - s0;
+                    glFinish();
+                }
+                double g4_ms = (now_ms() - t0) / (double)frames;
+                g4sub /= (double)frames;
+                LOGI("GPU_BENCH MALI_G4=%.2fms (%.1f fps, %.2fx vs FWD, sub=%.2f draws=%u up=%u) | %dx%d | pitch=0.42 | err=0x%x",
+                     g4_ms, 1000.0 / g4_ms, fwd_ms / (g4_ms > 0.001 ? g4_ms : 0.001),
+                     g4sub, rs.draw_calls, rs.tex_uploads, g_vw, g_vh, (unsigned)glGetError());
+            }
+            mk_renderer_set_flags(g_ren, MK_RF_NONE);
         }
     }
 
@@ -332,16 +350,17 @@ Java_dev_monokernel_iso_MainActivity_nativeDraw(JNIEnv *env, jclass clazz) {
     if (t2 - g_win_start_ms >= 1000.0 && g_frames > 0u) {
         double elapsed_s = (t2 - g_win_start_ms) * 0.001;
         const char *pn = path_name(g_last_rs.active_path);
+        const char *tier = (mk_renderer_get_flags(g_ren) & MK_RF_TOP4_LIGHTS) ? "G4" : "G8";
         g_last_fps    = (float)((double)g_frames / elapsed_s);
         g_last_sim_ms = (float)(g_sim_sum_ms / (double)g_frames);
         g_last_ren_ms = (float)(g_ren_sum_ms / (double)g_frames);
         snprintf(g_hud, sizeof(g_hud),
-                 "%.1f FPS | %s | %s | L=%u\ndraws=%u inst=%u sim=%.3fms sub=%.2fms\n%s",
-                 g_last_fps, pn, g_realtime_mode ? "ACTION" : "TACTICAL", g_last_rs.lights_used,
+                 "%.1f FPS | %s/%s | %s | L=%u\ndraws=%u inst=%u sim=%.3fms sub=%.2fms\n%s",
+                 g_last_fps, pn, tier, g_realtime_mode ? "ACTION" : "TACTICAL", g_last_rs.lights_used,
                  g_last_rs.draw_calls, g_last_rs.instances_drawn, g_last_sim_ms, g_last_ren_ms,
                  g_bench_summary[0] ? g_bench_summary : "tap BENCH for FWD vs PLS GPU test");
-        LOGI("PERF %.1f fps | path=%s | mode=%s | lights=%u draws=%u inst=%u markers=%u up=%u sim=%.3fms submit=%.3fms err=0x%x",
-             g_last_fps, pn, g_realtime_mode ? "action" : "tactical", g_last_rs.lights_used,
+        LOGI("PERF %.1f fps | path=%s/%s | mode=%s | lights=%u draws=%u inst=%u markers=%u up=%u sim=%.3fms submit=%.3fms err=0x%x",
+             g_last_fps, pn, tier, g_realtime_mode ? "action" : "tactical", g_last_rs.lights_used,
              g_last_rs.draw_calls, g_last_rs.instances_drawn, g_last_rs.marker_instances,
              g_last_rs.tex_uploads, g_last_sim_ms, g_last_ren_ms, (unsigned)glGetError());
         g_win_start_ms = t2;
@@ -432,6 +451,16 @@ Java_dev_monokernel_iso_MainActivity_nativeToggleLights(JNIEnv *env, jclass claz
     g_stress_lights = !g_stress_lights;
     populate_lights(g_stress_lights);
     LOGI("Stress lights -> %d (static=%u)", g_stress_lights, g_world.static_light_count);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_monokernel_iso_MainActivity_nativeToggleTop4(JNIEnv *env, jclass clazz) {
+    uint32_t f;
+    (void)env; (void)clazz;
+    if (!g_ren) return;
+    f = mk_renderer_get_flags(g_ren) ^ MK_RF_TOP4_LIGHTS;
+    mk_renderer_set_flags(g_ren, f);
+    LOGI("Light cluster tier -> %s", (f & MK_RF_TOP4_LIGHTS) ? "G4 (top-4)" : "G8 (top-8)");
 }
 
 JNIEXPORT void JNICALL

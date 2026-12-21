@@ -64,23 +64,26 @@ struct MK_Renderer {
     ProgUniforms ft_u;
     ProgUniforms fi_u;
 
-    /* AMD RDNA 2/3 iGPU specialized Forward+ clustered programs */
+    /* AMD RDNA 2/3 iGPU specialized Forward+ clustered programs (G8 & G4 tiers) */
     GLuint       amd_terrain_prog;
     GLuint       amd_inst_prog;
-    ProgUniforms at_u;
-    ProgUniforms ai_u;
+    GLuint       amd_terrain_g4_prog;
+    GLuint       amd_inst_g4_prog;
+    ProgUniforms at_u, ai_u, at4_u, ai4_u;
 
-    /* ARM Mali-G57 MC2 FPK Forward+ clustered FP16 programs */
+    /* ARM Mali-G57 MC2 FPK Forward+ clustered FP16 programs (G8 & G4 tiers) */
     GLuint       mali_terrain_prog;
     GLuint       mali_inst_prog;
-    ProgUniforms mt_u;
-    ProgUniforms mi_u;
+    GLuint       mali_terrain_g4_prog;
+    GLuint       mali_inst_g4_prog;
+    ProgUniforms mt_u, mi_u, mt4_u, mi4_u;
 
-    /* Intel Gen12 / Xe-LP iGPU Forward+ clustered FP16 programs */
+    /* Intel Gen12 / Xe-LP iGPU Forward+ clustered FP16 programs (G8 & G4 tiers) */
     GLuint       intel_terrain_prog;
     GLuint       intel_inst_prog;
-    ProgUniforms it_u;
-    ProgUniforms ii_u;
+    GLuint       intel_terrain_g4_prog;
+    GLuint       intel_inst_g4_prog;
+    ProgUniforms it_u, ii_u, it4_u, ii4_u;
 
     /* On-chip tile-SRAM PLS deferred programs (zero G-buffer DRAM bytes!) */
     GLuint       pls_clear_prog;
@@ -134,6 +137,7 @@ struct MK_Renderer {
     uint8_t *light_grid_px;
     uint8_t *light_grid_prev;
     int      grid_valid;
+    int      grid_prev_top4;
     float   *light_grid_sc;
 
     /* Pre-allocated CPU staging arrays (zero mallocs per frame!) */
@@ -617,10 +621,11 @@ static const char *ZONLY_FS =
     "#version 300 es\n"
     "void main() {}\n";
 
-static GLuint compile_shader(GLenum type, const char *src, int quiet) {
+static GLuint compile_shader_hdr(GLenum type, const char *hdr, const char *src, int quiet) {
     GLuint s = glCreateShader(type);
+    const char *parts[2] = { hdr, src };
     GLint ok = 0;
-    glShaderSource(s, 1, &src, NULL);
+    glShaderSource(s, hdr ? 2 : 1, hdr ? parts : &src, NULL);
     glCompileShader(s);
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok) {
@@ -633,9 +638,13 @@ static GLuint compile_shader(GLenum type, const char *src, int quiet) {
     return s;
 }
 
-static GLuint link_program(const char *vs_src, const char *fs_src, int quiet) {
+static GLuint compile_shader(GLenum type, const char *src, int quiet) {
+    return compile_shader_hdr(type, NULL, src, quiet);
+}
+
+static GLuint link_program_hdr(const char *vs_src, const char *fs_hdr, const char *fs_src, int quiet) {
     GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_src, quiet);
-    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_src, quiet);
+    GLuint fs = compile_shader_hdr(GL_FRAGMENT_SHADER, fs_hdr, fs_src, quiet);
     GLuint p;
     GLint ok = 0;
     if (!vs || !fs) {
@@ -658,6 +667,10 @@ static GLuint link_program(const char *vs_src, const char *fs_src, int quiet) {
         return 0;
     }
     return p;
+}
+
+static GLuint link_program(const char *vs_src, const char *fs_src, int quiet) {
+    return link_program_hdr(vs_src, NULL, fs_src, quiet);
 }
 
 static void fetch_uniforms(GLuint p, ProgUniforms *u) {
@@ -736,25 +749,48 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         r->zi_uViewProj = glGetUniformLocation(r->zonly_inst_prog, "uViewProj");
     }
 
-    r->amd_terrain_prog = link_program(AMD_IGPU_TERRAIN_VS, AMD_IGPU_TERRAIN_FS, 0);
-    r->amd_inst_prog    = link_program(AMD_IGPU_INST_VS,    AMD_IGPU_INST_FS,    0);
-    if (r->amd_terrain_prog && r->amd_inst_prog) {
-        fetch_uniforms(r->amd_terrain_prog, &r->at_u);
-        fetch_uniforms(r->amd_inst_prog, &r->ai_u);
-    }
+    {
+        const char *hdr_g8 = "#version 300 es\n";
+        const char *hdr_g4 = "#version 300 es\n#define MK_TOP4 1\n";
 
-    r->mali_terrain_prog = link_program(MALI_FWD_TERRAIN_VS, MALI_FWD_TERRAIN_FS, 0);
-    r->mali_inst_prog    = link_program(MALI_FWD_INST_VS,    MALI_FWD_INST_FS,    0);
-    if (r->mali_terrain_prog && r->mali_inst_prog) {
-        fetch_uniforms(r->mali_terrain_prog, &r->mt_u);
-        fetch_uniforms(r->mali_inst_prog, &r->mi_u);
-    }
+        r->amd_terrain_prog    = link_program_hdr(AMD_IGPU_TERRAIN_VS, hdr_g8, AMD_IGPU_TERRAIN_FS, 0);
+        r->amd_inst_prog       = link_program_hdr(AMD_IGPU_INST_VS,    hdr_g8, AMD_IGPU_INST_FS,    0);
+        r->amd_terrain_g4_prog = link_program_hdr(AMD_IGPU_TERRAIN_VS, hdr_g4, AMD_IGPU_TERRAIN_FS, 0);
+        r->amd_inst_g4_prog    = link_program_hdr(AMD_IGPU_INST_VS,    hdr_g4, AMD_IGPU_INST_FS,    0);
+        if (r->amd_terrain_prog && r->amd_inst_prog) {
+            fetch_uniforms(r->amd_terrain_prog, &r->at_u);
+            fetch_uniforms(r->amd_inst_prog, &r->ai_u);
+        }
+        if (r->amd_terrain_g4_prog && r->amd_inst_g4_prog) {
+            fetch_uniforms(r->amd_terrain_g4_prog, &r->at4_u);
+            fetch_uniforms(r->amd_inst_g4_prog, &r->ai4_u);
+        }
 
-    r->intel_terrain_prog = link_program(INTEL_UHD_TERRAIN_VS, INTEL_UHD_TERRAIN_FS, 0);
-    r->intel_inst_prog    = link_program(INTEL_UHD_INST_VS,    INTEL_UHD_INST_FS,    0);
-    if (r->intel_terrain_prog && r->intel_inst_prog) {
-        fetch_uniforms(r->intel_terrain_prog, &r->it_u);
-        fetch_uniforms(r->intel_inst_prog, &r->ii_u);
+        r->mali_terrain_prog    = link_program_hdr(MALI_FWD_TERRAIN_VS, hdr_g8, MALI_FWD_TERRAIN_FS, 0);
+        r->mali_inst_prog       = link_program_hdr(MALI_FWD_INST_VS,    hdr_g8, MALI_FWD_INST_FS,    0);
+        r->mali_terrain_g4_prog = link_program_hdr(MALI_FWD_TERRAIN_VS, hdr_g4, MALI_FWD_TERRAIN_FS, 0);
+        r->mali_inst_g4_prog    = link_program_hdr(MALI_FWD_INST_VS,    hdr_g4, MALI_FWD_INST_FS,    0);
+        if (r->mali_terrain_prog && r->mali_inst_prog) {
+            fetch_uniforms(r->mali_terrain_prog, &r->mt_u);
+            fetch_uniforms(r->mali_inst_prog, &r->mi_u);
+        }
+        if (r->mali_terrain_g4_prog && r->mali_inst_g4_prog) {
+            fetch_uniforms(r->mali_terrain_g4_prog, &r->mt4_u);
+            fetch_uniforms(r->mali_inst_g4_prog, &r->mi4_u);
+        }
+
+        r->intel_terrain_prog    = link_program_hdr(INTEL_UHD_TERRAIN_VS, hdr_g8, INTEL_UHD_TERRAIN_FS, 0);
+        r->intel_inst_prog       = link_program_hdr(INTEL_UHD_INST_VS,    hdr_g8, INTEL_UHD_INST_FS,    0);
+        r->intel_terrain_g4_prog = link_program_hdr(INTEL_UHD_TERRAIN_VS, hdr_g4, INTEL_UHD_TERRAIN_FS, 0);
+        r->intel_inst_g4_prog    = link_program_hdr(INTEL_UHD_INST_VS,    hdr_g4, INTEL_UHD_INST_FS,    0);
+        if (r->intel_terrain_prog && r->intel_inst_prog) {
+            fetch_uniforms(r->intel_terrain_prog, &r->it_u);
+            fetch_uniforms(r->intel_inst_prog, &r->ii_u);
+        }
+        if (r->intel_terrain_g4_prog && r->intel_inst_g4_prog) {
+            fetch_uniforms(r->intel_terrain_g4_prog, &r->it4_u);
+            fetch_uniforms(r->intel_inst_g4_prog, &r->ii4_u);
+        }
     }
 
     glGetIntegerv(GL_NUM_EXTENSIONS, &num_ext);
@@ -898,12 +934,18 @@ void mk_renderer_destroy(MK_Renderer *r) {
     if (r->zonly_inst_prog)    glDeleteProgram(r->zonly_inst_prog);
     if (r->fwd_terrain_prog)   glDeleteProgram(r->fwd_terrain_prog);
     if (r->fwd_inst_prog)      glDeleteProgram(r->fwd_inst_prog);
-    if (r->amd_terrain_prog)   glDeleteProgram(r->amd_terrain_prog);
-    if (r->amd_inst_prog)      glDeleteProgram(r->amd_inst_prog);
-    if (r->mali_terrain_prog)  glDeleteProgram(r->mali_terrain_prog);
-    if (r->mali_inst_prog)     glDeleteProgram(r->mali_inst_prog);
-    if (r->intel_terrain_prog) glDeleteProgram(r->intel_terrain_prog);
-    if (r->intel_inst_prog)    glDeleteProgram(r->intel_inst_prog);
+    if (r->amd_terrain_prog)      glDeleteProgram(r->amd_terrain_prog);
+    if (r->amd_inst_prog)         glDeleteProgram(r->amd_inst_prog);
+    if (r->amd_terrain_g4_prog)   glDeleteProgram(r->amd_terrain_g4_prog);
+    if (r->amd_inst_g4_prog)      glDeleteProgram(r->amd_inst_g4_prog);
+    if (r->mali_terrain_prog)     glDeleteProgram(r->mali_terrain_prog);
+    if (r->mali_inst_prog)        glDeleteProgram(r->mali_inst_prog);
+    if (r->mali_terrain_g4_prog)  glDeleteProgram(r->mali_terrain_g4_prog);
+    if (r->mali_inst_g4_prog)     glDeleteProgram(r->mali_inst_g4_prog);
+    if (r->intel_terrain_prog)    glDeleteProgram(r->intel_terrain_prog);
+    if (r->intel_inst_prog)       glDeleteProgram(r->intel_inst_prog);
+    if (r->intel_terrain_g4_prog) glDeleteProgram(r->intel_terrain_g4_prog);
+    if (r->intel_inst_g4_prog)    glDeleteProgram(r->intel_inst_g4_prog);
     if (r->pls_clear_prog)   glDeleteProgram(r->pls_clear_prog);
     if (r->pls_terrain_prog) glDeleteProgram(r->pls_terrain_prog);
     if (r->pls_inst_prog)    glDeleteProgram(r->pls_inst_prog);
@@ -953,12 +995,13 @@ static void draw_instanced_buckets(MK_Renderer *r, uint32_t total_inst, int uplo
     }
 }
 
-/* Build 12.8 KB top-8 world-space light cluster grid (zero mallocs, bounding-box sparse scatter) */
-static void build_light_grid(MK_Renderer *r, const MK_World *w, uint32_t light_n) {
+/* Build 12.8 KB top-8 (or 6.4 KB top-4) world-space light cluster grid (zero mallocs, sparse scatter) */
+static void build_light_grid(MK_Renderer *r, const MK_World *w, uint32_t light_n, int max_slots) {
     uint32_t mw = r->map_w, mh = r->map_h;
     uint32_t tiles = mw * mh;
-    memset(r->light_grid_px, 0, (size_t)tiles * 8u);
-    memset(r->light_grid_sc, 0, (size_t)tiles * 8u * sizeof(float));
+    size_t row_bytes = (size_t)tiles * ((max_slots <= 4) ? 4u : 8u);
+    memset(r->light_grid_px, 0, row_bytes);
+    memset(r->light_grid_sc, 0, (size_t)tiles * (size_t)max_slots * sizeof(float));
 
     for (uint32_t li = 0u; li < light_n; ++li) {
         float lx = r->light_pos_rad[li * 4u + 0u];
@@ -989,13 +1032,13 @@ static void build_light_grid(MK_Renderer *r, const MK_World *w, uint32_t light_n
                 if (d2 >= r2) continue;
                 att = 1.0f - d2 / r2;
                 score = inten * (att * att) / (1.0f + d2 * 0.22f);
-                min_v = r->light_grid_sc[tidx * 8u + 0u];
-                for (int s = 1; s < 8; ++s) {
-                    float sv = r->light_grid_sc[tidx * 8u + (uint32_t)s];
+                min_v = r->light_grid_sc[tidx * (uint32_t)max_slots + 0u];
+                for (int s = 1; s < max_slots; ++s) {
+                    float sv = r->light_grid_sc[tidx * (uint32_t)max_slots + (uint32_t)s];
                     if (sv < min_v) { min_v = sv; min_s = s; }
                 }
                 if (score > min_v) {
-                    r->light_grid_sc[tidx * 8u + (uint32_t)min_s] = score;
+                    r->light_grid_sc[tidx * (uint32_t)max_slots + (uint32_t)min_s] = score;
                     /* Row 0..mh-1 stores slots 0..3, row mh..2*mh-1 stores slots 4..7 */
                     if (min_s < 4) {
                         r->light_grid_px[(uint32_t)tidx * 4u + (uint32_t)min_s] = (uint8_t)(li + 1u);
@@ -1021,6 +1064,10 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
     int use_amd_grid = (!use_pls && !use_mali_fpk && !use_intel && r->active_path == MK_PATH_FWD_CLUSTERED && r->amd_terrain_prog && r->amd_inst_prog);
 
     int pack_pre     = (use_mali_fpk || use_intel || use_amd_grid);
+    int use_top4     = (pack_pre && (r->flags & MK_RF_TOP4_LIGHTS) &&
+                        ((use_mali_fpk && r->mali_terrain_g4_prog && r->mali_inst_g4_prog) ||
+                         (use_intel && r->intel_terrain_g4_prog && r->intel_inst_g4_prog) ||
+                         (use_amd_grid && r->amd_terrain_g4_prog && r->amd_inst_g4_prog)));
 
     if (inst_n > r->max_instances) inst_n = r->max_instances;
     if (light_n > MK_MAX_LIGHTS)   light_n = MK_MAX_LIGHTS;
@@ -1085,14 +1132,17 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
     }
 
     if (use_grid || pack_pre) {
-        size_t gbytes = (size_t)r->map_w * (size_t)r->map_h * 8u;
-        build_light_grid(r, w, light_n);
+        int max_slots = use_top4 ? 4 : 8;
+        GLsizei gh    = (GLsizei)(use_top4 ? r->map_h : (r->map_h * 2u));
+        size_t gbytes = (size_t)r->map_w * (size_t)gh * 4u;
+        build_light_grid(r, w, light_n, max_slots);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, r->light_grid_tex);
-        if (!r->grid_valid || memcmp(r->light_grid_px, r->light_grid_prev, gbytes) != 0) {
+        if (!r->grid_valid || r->grid_prev_top4 != use_top4 || memcmp(r->light_grid_px, r->light_grid_prev, gbytes) != 0) {
             memcpy(r->light_grid_prev, r->light_grid_px, gbytes);
             r->grid_valid = 1;
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, (GLsizei)(r->map_h * 2u),
+            r->grid_prev_top4 = use_top4;
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, gh,
                             GL_RGBA, GL_UNSIGNED_BYTE, r->light_grid_px);
             tex_uploads++;
         }
@@ -1217,12 +1267,18 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         glDepthMask(GL_TRUE);
     } else if (pack_pre) {
         /* --- Specialized Forward+ Clustered (Mali FPK FP16, Intel Xe-LP FP16, or AMD RDNA 2/3) --- */
-        GLuint t_prog = use_mali_fpk ? r->mali_terrain_prog
-                      : (use_intel ? r->intel_terrain_prog : r->amd_terrain_prog);
-        GLuint i_prog = use_mali_fpk ? r->mali_inst_prog
-                      : (use_intel ? r->intel_inst_prog : r->amd_inst_prog);
-        const ProgUniforms *tu = use_mali_fpk ? &r->mt_u : (use_intel ? &r->it_u : &r->at_u);
-        const ProgUniforms *iu = use_mali_fpk ? &r->mi_u : (use_intel ? &r->ii_u : &r->ai_u);
+        GLuint t_prog = use_mali_fpk ? (use_top4 ? r->mali_terrain_g4_prog : r->mali_terrain_prog)
+                      : (use_intel   ? (use_top4 ? r->intel_terrain_g4_prog : r->intel_terrain_prog)
+                                     : (use_top4 ? r->amd_terrain_g4_prog : r->amd_terrain_prog));
+        GLuint i_prog = use_mali_fpk ? (use_top4 ? r->mali_inst_g4_prog : r->mali_inst_prog)
+                      : (use_intel   ? (use_top4 ? r->intel_inst_g4_prog : r->intel_inst_prog)
+                                     : (use_top4 ? r->amd_inst_g4_prog : r->amd_inst_prog));
+        const ProgUniforms *tu = use_mali_fpk ? (use_top4 ? &r->mt4_u : &r->mt_u)
+                               : (use_intel   ? (use_top4 ? &r->it4_u : &r->it_u)
+                                              : (use_top4 ? &r->at4_u : &r->at_u));
+        const ProgUniforms *iu = use_mali_fpk ? (use_top4 ? &r->mi4_u : &r->mi_u)
+                               : (use_intel   ? (use_top4 ? &r->ii4_u : &r->ii_u)
+                                              : (use_top4 ? &r->ai4_u : &r->ai_u));
         const float *lpos = r->mali_lpos;
         const float *lcol = r->mali_lcol;
         GLsizei      lcnt = (GLsizei)(light_n + 1u);

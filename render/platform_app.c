@@ -158,7 +158,7 @@ static void build_bench48_scene(MK_World *w, int vw, int vh, float pitch_rad) {
     w->stats.dirty_tiles = w->map_tiles;
 }
 
-static int run_headless(const char *shot_dir, int bench48, int vw, int vh, float pitch_rad, int zpre) {
+static int run_headless(const char *shot_dir, int bench48, int vw, int vh, float pitch_rad, int zpre, int top4) {
     EGLDisplay dpy;
     EGLConfig cfg;
     EGLContext ctx;
@@ -259,6 +259,10 @@ static int run_headless(const char *shot_dir, int bench48, int vw, int vh, float
     printf("GLES3 Ready: %s | %s | fb_fetch=%d pls=%d pls_ready=%d aniso=%d\n",
            caps.renderer_str, caps.version_str, caps.has_fb_fetch, caps.has_pls, caps.pls_ready, caps.has_anisotropy);
 
+    if (top4) {
+        mk_renderer_set_flags(ren, mk_renderer_get_flags(ren) | MK_RF_TOP4_LIGHTS);
+    }
+
     if (bench48) {
         const int warmup = 6, frames = 40;
         double fwd_ms, amd_ms, intel_ms;
@@ -304,6 +308,36 @@ static int run_headless(const char *shot_dir, int bench48, int vw, int vh, float
                 mk_renderer_read_ppm(vw, vh, path);
             }
         }
+
+        /* Explicit Top-4 (G4) quality tier comparison (never conflated with official Top-8 G8!) */
+        mk_renderer_set_flags(ren, (zpre ? MK_RF_DEPTH_PREPASS : 0u) | MK_RF_TOP4_LIGHTS);
+        mk_renderer_set_path(ren, MK_PATH_FWD_CLUSTERED);
+        for (int i = 0; i < warmup; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+        t0 = now_ms();
+        for (int i = 0; i < frames; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+        amd_ms = (now_ms() - t0) / (double)frames;
+        printf("GPU_BENCH AMD+G4   | %dx%d p=%.2f zpre=%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | speedup=%.2fx | err=0x%x\n",
+               vw, vh, pitch_rad, zpre, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
+               amd_ms, 1000.0 / amd_ms, fwd_ms / amd_ms, (unsigned)glGetError());
+        if (shot_dir && shot_dir[0] && caps.profile != MK_PROFILE_INTEL_UHD) {
+            snprintf(path, sizeof(path), "%s/bench_amd_g4.ppm", shot_dir);
+            mk_renderer_read_ppm(vw, vh, path);
+        }
+
+        if (mk_renderer_set_path(ren, MK_PATH_INTEL_UHD)) {
+            for (int i = 0; i < warmup; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+            t0 = now_ms();
+            for (int i = 0; i < frames; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+            intel_ms = (now_ms() - t0) / (double)frames;
+            printf("GPU_BENCH INTEL+G4 | %dx%d p=%.2f zpre=%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | speedup=%.2fx | err=0x%x\n",
+                   vw, vh, pitch_rad, zpre, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
+                   intel_ms, 1000.0 / intel_ms, fwd_ms / intel_ms, (unsigned)glGetError());
+            if (shot_dir && shot_dir[0] && caps.profile == MK_PROFILE_INTEL_UHD) {
+                snprintf(path, sizeof(path), "%s/bench_intel_g4.ppm", shot_dir);
+                mk_renderer_read_ppm(vw, vh, path);
+            }
+        }
+        mk_renderer_set_flags(ren, zpre ? MK_RF_DEPTH_PREPASS : MK_RF_NONE);
     } else {
         build_compound_3d(&w, 0);
         mk_step_fused_soa(&w, 1.0f / 60.0f);
@@ -534,7 +568,7 @@ static int run_x11(void) {
 }
 
 int main(int argc, char **argv) {
-    int headless = 0, bench48 = 0, zpre = -1;
+    int headless = 0, bench48 = 0, zpre = -1, top4 = 0;
     int vw = WIN_W, vh = WIN_H;
     float pitch_rad = 0.42f;
     const char *shots = "build";
@@ -543,6 +577,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--bench48") == 0) { headless = 1; bench48 = 1; }
         else if (strcmp(argv[i], "--zpre") == 0) zpre = 1;
         else if (strcmp(argv[i], "--no-zpre") == 0) zpre = 0;
+        else if (strcmp(argv[i], "--top4") == 0) top4 = 1;
         else if (strcmp(argv[i], "--pitch") == 0 && i + 1 < argc) {
             pitch_rad = (float)atof(argv[++i]);
         }
@@ -552,5 +587,5 @@ int main(int argc, char **argv) {
             if (sscanf(argv[++i], "%dx%d", &tw, &th) == 2 && tw > 64 && th > 64) { vw = tw; vh = th; }
         }
     }
-    return headless ? run_headless(shots, bench48, vw, vh, pitch_rad, zpre) : run_x11();
+    return headless ? run_headless(shots, bench48, vw, vh, pitch_rad, zpre, top4) : run_x11();
 }

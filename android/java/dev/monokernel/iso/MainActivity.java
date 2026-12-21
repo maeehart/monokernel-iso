@@ -40,6 +40,7 @@ public class MainActivity extends Activity {
     private static native void nativeToggleAutoOrbit();
     private static native void nativeTogglePath();
     private static native void nativeToggleLights();
+    private static native void nativeToggleTop4();
     private static native void nativeRunBench();
     private static native String nativeGetHudText();
 
@@ -120,13 +121,15 @@ public class MainActivity extends Activity {
         pathBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeTogglePath));
         Button lgtBtn = makeChip("LGT");
         lgtBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeToggleLights));
+        Button tierBtn = makeChip("G8/G4");
+        tierBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeToggleTop4));
         Button benchBtn = makeChip("BENCH");
         benchBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeRunBench));
         Button modeBtn = makeChip("MODE");
         modeBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeToggleMode));
         Button orbitBtn = makeChip("ORBIT");
         orbitBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeToggleAutoOrbit));
-        Button[] btns = new Button[] { pathBtn, lgtBtn, benchBtn, modeBtn, orbitBtn };
+        Button[] btns = new Button[] { pathBtn, lgtBtn, tierBtn, benchBtn, modeBtn, orbitBtn };
         for (int i = 0; i < btns.length; ++i) {
             LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
