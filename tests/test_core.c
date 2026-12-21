@@ -189,11 +189,125 @@ static int test_determinism_and_soa_aos_parity(void) {
     return 0;
 }
 
+static int test_astar_pathfinding(void) {
+    MK_Config cfg = { 256u, 40u, 40u, 20u, 20u, 2.0f, 256u, MK_MODE_TACTICAL };
+    size_t req = mk_required_bytes(&cfg, 0);
+    void *mem = malloc(req);
+    MK_World w;
+    int32_t path[256];
+    float cost = 0.0f, cost_rough = 0.0f;
+    uint32_t steps;
+
+    CHECK(mem && mk_world_init(&w, &cfg, mem, req, 0), "init failed");
+    build_test_map(&w);
+
+    /* Route around bunker wall at y=20 (openings at x=20..22) */
+    steps = mk_find_path(&w, 15, 18, 15, 22, path, 128u, &cost);
+    CHECK(steps > 4u && cost > 4.0f, "path around wall must detour through doorway");
+    for (uint32_t i = 0u; i < steps; ++i) {
+        uint8_t t = mk_get_tile(&w, path[i * 2u], path[i * 2u + 1u]);
+        CHECK((t & MK_TILE_WALKABLE) && !(t & (MK_TILE_HIGH_COVER | MK_TILE_LOW_COVER)),
+              "path step must land on walkable unblocked tile");
+    }
+    CHECK(path[(steps - 1u) * 2u] == 15 && path[(steps - 1u) * 2u + 1u] == 22,
+          "path must terminate at exact goal");
+
+    /* Difficult rubble at (24..26, 10) increases movement cost */
+    steps = mk_find_path(&w, 25, 9, 25, 10, path, 128u, &cost_rough);
+    CHECK(steps == 1u && fabsf(cost_rough - 2.0f) < 1e-4f, "difficult terrain step must cost 2.0 AP");
+
+    /* High sheer sniper deck (z=2.8 > 1.5 step height) is unreachable on foot */
+    steps = mk_find_path(&w, 24, 13, 26, 13, path, 128u, &cost);
+    CHECK(steps == 0u, "sheer 2.8m cliff must block A* pathfinding");
+
+    /* Corner-cutting diagonal check around wall end (x=9 open, x=10 wall at y=20) */
+    steps = mk_find_path(&w, 9, 19, 10, 21, path, 128u, &cost);
+    CHECK(steps >= 2u, "path around wall corner must succeed without cutting through wall");
+    for (uint32_t i = 0u; i < steps; ++i) {
+        CHECK(!(path[i * 2u] == 10 && path[i * 2u + 1u] == 20), "path must never enter wall tile");
+    }
+
+    free(mem);
+    return 0;
+}
+
+static int run_tactical_sim(uint32_t seed, uint64_t *out_hash, uint32_t *out_winner, uint32_t *out_events) {
+    MK_Config cfg = { 256u, 40u, 40u, 20u, 20u, 2.0f, 256u, MK_MODE_TACTICAL };
+    size_t req = mk_required_bytes(&cfg, 0);
+    void *mem = malloc(req);
+    MK_World w;
+    uint32_t sq_front, sq_flank, sq_sniper, enemy;
+    MK_ShotPreview pv_cov, pv_flank, pv_high;
+
+    CHECK(mem && mk_world_init(&w, &cfg, mem, req, 0), "init failed");
+    build_test_map(&w);
+
+    /* Enemy tucked behind low-cover barricade at y=16 (tile 16,17) */
+    sq_front  = mk_spawn_entity(&w, 16.5f, 13.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 100.0f, 14.0f,
+                                MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+    sq_flank  = mk_spawn_entity(&w, 18.5f, 17.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 100.0f, 14.0f,
+                                MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+    sq_sniper = mk_spawn_entity(&w, 26.5f, 13.5f, 2.8f, 0.0f, 0.0f, 0.0f, 0.4f, 100.0f, 18.0f,
+                                MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+    enemy     = mk_spawn_entity(&w, 16.5f, 17.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 26.0f, 12.0f,
+                                MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
+    w.cold[sq_sniper].weapon_range = 14.0f;
+    w.cold[sq_front].weapon_range  = 10.0f;
+    w.cold[sq_flank].weapon_range  = 10.0f;
+    w.cold[enemy].weapon_range     = 10.0f;
+
+    CHECK(mk_calc_shot_preview(&w, sq_front, enemy, &pv_cov), "frontal shot must be valid over low cover");
+    CHECK(pv_cov.cover_tier == 1 && pv_cov.flanked == 0, "frontal shot must respect low cover");
+    CHECK(mk_calc_shot_preview(&w, sq_flank, enemy, &pv_flank), "flank shot must be valid");
+    CHECK(pv_flank.cover_tier == 0 && pv_flank.flanked == 1, "side shot must flank cover");
+    CHECK(pv_flank.hit_chance > pv_cov.hit_chance + 0.15f, "flanking must significantly raise hit chance");
+    CHECK(mk_calc_shot_preview(&w, sq_sniper, enemy, &pv_high), "sniper high-ground shot must be valid");
+    CHECK(pv_high.high_ground == 1 && pv_high.expected_dmg > pv_cov.expected_dmg,
+          "high ground must grant damage bonus");
+
+    mk_tactical_start(&w, seed);
+    CHECK(mk_tactical_active_unit(&w) == sq_front, "squad unit 0 must act first");
+    CHECK(mk_tactical_move(&w, enemy, 17, 17) == 0, "out-of-turn move must be rejected");
+    CHECK(mk_tactical_move(&w, sq_front, 16, 14) == 1, "valid 1-tile move must succeed");
+    CHECK(w.cold[sq_front].ap < w.cold[sq_front].max_ap, "move must spend AP");
+
+    /* Run deterministic rounds until squad wins or cap reached */
+    for (int step = 0; step < 64 && w.tactical.winner_team == 0u; ++step) {
+        uint32_t u = mk_tactical_active_unit(&w);
+        if (u == UINT32_MAX) break;
+        if (w.team[u] == MK_TEAM_ENEMY) {
+            mk_tactical_step_enemy_ai(&w, u);
+        } else {
+            mk_tactical_attack(&w, u, enemy);
+            mk_tactical_attack(&w, u, enemy);
+        }
+        mk_tactical_end_turn(&w);
+    }
+    CHECK(w.tactical.winner_team == MK_TEAM_SQUAD, "3-unit squad must defeat single enemy");
+    *out_hash   = mk_world_hash(&w);
+    *out_winner = w.tactical.winner_team;
+    *out_events = w.event_count;
+    free(mem);
+    return 0;
+}
+
+static int test_tactical_combat_and_ai(void) {
+    uint64_t h1 = 0u, h2 = 0u;
+    uint32_t w1 = 0u, w2 = 0u, e1 = 0u, e2 = 0u;
+    if (run_tactical_sim(0xC0FFEE42u, &h1, &w1, &e1) != 0) return 1;
+    if (run_tactical_sim(0xC0FFEE42u, &h2, &w2, &e2) != 0) return 1;
+    CHECK(h1 == h2 && w1 == w2 && e1 == e2 && e1 > 0u,
+          "tactical turn combat + enemy AI must be bit-for-bit deterministic");
+    return 0;
+}
+
 int main(void) {
     if (test_struct_packing_and_arena() != 0) return 1;
     if (test_3d_camera_orbit_frustum_and_pick() != 0) return 1;
     if (test_cover_elevation_los_and_fow() != 0) return 1;
     if (test_determinism_and_soa_aos_parity() != 0) return 1;
-    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS)\n");
+    if (test_astar_pathfinding() != 0) return 1;
+    if (test_tactical_combat_and_ai() != 0) return 1;
+    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI)\n");
     return 0;
 }

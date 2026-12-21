@@ -23,11 +23,14 @@ extern "C" {
 #endif
 
 /* ---- Limits & alignment ---- */
-#define MK_CACHE_LINE   64u
-#define MK_MAX_EVENTS   4096u
-#define MK_MAX_LIGHTS   64u
-#define MK_MAX_NEIGHBOR 8u
-#define MK_PI_F         3.14159265358979323846f
+#define MK_CACHE_LINE          64u
+#define MK_MAX_EVENTS          4096u
+#define MK_MAX_LIGHTS          64u
+#define MK_MAX_NEIGHBOR        8u
+#define MK_MAX_TACTICAL_UNITS  64u
+#define MK_TACTICAL_AP_SHOT    4.0f
+#define MK_MAX_STEP_HEIGHT     1.5f
+#define MK_PI_F                3.14159265358979323846f
 
 /* ---- Simulation modes ---- */
 typedef enum MK_Mode {
@@ -78,8 +81,33 @@ typedef struct MK_Event {
     uint32_t attacker_id;
     uint32_t target_id;
     float    damage;
-    uint32_t kind; /* 1=hit, 2=kill, 3=blocked_wall */
+    uint32_t kind; /* 1=hit, 2=kill, 3=blocked_wall, 4=miss */
 } MK_Event;
+
+/* ---- Deterministic tactical shot preview ---- */
+typedef struct MK_ShotPreview {
+    int   valid;
+    int   has_los;
+    int   in_range;
+    int   flanked;
+    int   cover_tier;   /* 0=none/flanked, 1=low cover, 2=high cover */
+    int   high_ground;  /* +1 attacker elevated, -1 target elevated, 0=level */
+    float distance;
+    float hit_chance;   /* [0.05 .. 0.95] */
+    float expected_dmg;
+    float ap_cost;
+} MK_ShotPreview;
+
+/* ---- Cold turn-based combat state (never touched in mk_step_fused_soa hot loop) ---- */
+typedef struct MK_TacticalState {
+    uint32_t active;
+    uint32_t round_index;
+    uint32_t turn_cursor;
+    uint32_t order_count;
+    uint32_t order_ids[MK_MAX_TACTICAL_UNITS];
+    uint32_t winner_team; /* 0=in progress, MK_TEAM_SQUAD, MK_TEAM_ENEMY, 255=draw */
+    uint32_t rng_state;   /* Deterministic xorshift32 state */
+} MK_TacticalState;
 
 /* ---- Compact dynamic point light (32 bytes = two vec4s) ---- */
 typedef struct MK_Light {
@@ -239,6 +267,18 @@ typedef struct MK_World {
     uint32_t     static_light_count;
     uint32_t     light_count;
 
+    /* Zero-alloc stamped A* pathfinding scratch buffers (cold, untouched by hot loop) */
+    float    *pf_g;              /* [map_tiles] */
+    uint32_t *pf_parent;         /* [map_tiles] */
+    uint32_t *pf_seen;           /* [map_tiles] generation stamp */
+    uint32_t *pf_closed;         /* [map_tiles] generation stamp */
+    uint32_t *pf_heap;           /* [map_tiles] binary min-heap tile ids */
+    float    *pf_heap_f;         /* [map_tiles] parallel f-score keys */
+    uint32_t  pf_gen;
+
+    /* Cold turn-based combat state */
+    MK_TacticalState tactical;
+
     /* Optional AoS mirror for head-to-head benchmarking */
     MK_EntityAoS *aos_entities;
     uint32_t     *aos_cell_head;
@@ -301,6 +341,18 @@ uint64_t mk_aos_hash(const MK_World *w);
 
 /* ---- Utility: mark static 3D terrain mesh clean after GPU re-bake ---- */
 void mk_clear_dirty_atlas_bits(MK_World *w);
+
+/* ---- Deterministic 3D LoS, zero-alloc A* pathfinding, & tactical turn combat ---- */
+int      mk_has_los_3d(const MK_World *w, float x0, float y0, float z0, float x1, float y1, float z1);
+uint32_t mk_find_path(MK_World *w, int32_t sx, int32_t sy, int32_t gx, int32_t gy,
+                      int32_t *out_xy, uint32_t max_steps, float *out_cost);
+int      mk_calc_shot_preview(const MK_World *w, uint32_t attacker_id, uint32_t target_id, MK_ShotPreview *out);
+void     mk_tactical_start(MK_World *w, uint32_t seed);
+uint32_t mk_tactical_active_unit(const MK_World *w);
+int      mk_tactical_move(MK_World *w, uint32_t unit_id, int32_t gx, int32_t gy);
+int      mk_tactical_attack(MK_World *w, uint32_t attacker_id, uint32_t target_id);
+int      mk_tactical_end_turn(MK_World *w);
+int      mk_tactical_step_enemy_ai(MK_World *w, uint32_t unit_id);
 
 #ifdef __cplusplus
 }

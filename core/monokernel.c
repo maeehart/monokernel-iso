@@ -328,6 +328,14 @@ static size_t calc_layout(const MK_Config *cfg, int include_aos_bench) {
     off = align_up(off, MK_CACHE_LINE) + (size_t)cfg->max_instances * sizeof(MK_Instance);
     off = align_up(off, MK_CACHE_LINE) + (size_t)MK_MAX_EVENTS * sizeof(MK_Event);
 
+    /* Cold stamped A* pathfinding scratch arrays */
+    off = align_up(off, MK_CACHE_LINE) + tiles * sizeof(float);    /* pf_g */
+    off = align_up(off, MK_CACHE_LINE) + tiles * sizeof(uint32_t); /* pf_parent */
+    off = align_up(off, MK_CACHE_LINE) + tiles * sizeof(uint32_t); /* pf_seen */
+    off = align_up(off, MK_CACHE_LINE) + tiles * sizeof(uint32_t); /* pf_closed */
+    off = align_up(off, MK_CACHE_LINE) + tiles * sizeof(uint32_t); /* pf_heap */
+    off = align_up(off, MK_CACHE_LINE) + tiles * sizeof(float);    /* pf_heap_f */
+
     if (include_aos_bench) {
         off = align_up(off, MK_CACHE_LINE) + max_e * sizeof(MK_EntityAoS);
         off = align_up(off, MK_CACHE_LINE) + cells * sizeof(uint32_t);
@@ -412,6 +420,13 @@ int mk_world_init(MK_World *w, const MK_Config *cfg, void *backing, size_t backi
 
     SLICE(w->instances, cfg->max_instances, MK_Instance);
     SLICE(w->events,    MK_MAX_EVENTS,      MK_Event);
+
+    SLICE(w->pf_g,      tiles, float);
+    SLICE(w->pf_parent, tiles, uint32_t);
+    SLICE(w->pf_seen,   tiles, uint32_t);
+    SLICE(w->pf_closed, tiles, uint32_t);
+    SLICE(w->pf_heap,   tiles, uint32_t);
+    SLICE(w->pf_heap_f, tiles, float);
 
     if (include_aos_bench) {
         SLICE(w->aos_entities,  max_e, MK_EntityAoS);
@@ -1187,4 +1202,488 @@ uint64_t mk_aos_hash(const MK_World *w) {
     h = fnv_bytes(h, w->visible_bits, (size_t)w->bitset_words * sizeof(uint64_t));
     h = fnv_bytes(h, w->explored_bits, (size_t)w->bitset_words * sizeof(uint64_t));
     return h;
+}
+
+/* =========================================================================
+ * DETERMINISTIC 3D LoS, ZERO-ALLOC STAMPED A*, & TACTICAL COMBAT (Issue #9)
+ * ========================================================================= */
+
+static uint32_t tac_rng_next(uint32_t *state) {
+    uint32_t x = (*state == 0u) ? 0x6D2B79F5u : *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    return x;
+}
+
+static int is_tile_walkable(const MK_World *w, int32_t tx, int32_t ty) {
+    uint8_t t = mk_get_tile(w, tx, ty);
+    return ((t & MK_TILE_WALKABLE) && !(t & (MK_TILE_LOW_COVER | MK_TILE_HIGH_COVER))) ? 1 : 0;
+}
+
+static int tile_occupied_by_other(const MK_World *w, int32_t tx, int32_t ty, uint32_t ignore_id) {
+    for (uint32_t i = 0u; i < w->entity_count; ++i) {
+        if (i == ignore_id) continue;
+        if (!(w->flags[i] & MK_ENT_ALIVE)) continue;
+        if (w->team[i] != MK_TEAM_SQUAD && w->team[i] != MK_TEAM_ENEMY) continue;
+        if ((int32_t)w->px[i] == tx && (int32_t)w->py[i] == ty) return 1;
+    }
+    return 0;
+}
+
+int mk_has_los_3d(const MK_World *w, float x0, float y0, float z0, float x1, float y1, float z1) {
+    int32_t ix0 = (int32_t)x0, iy0 = (int32_t)y0;
+    int32_t ix1 = (int32_t)x1, iy1 = (int32_t)y1;
+    int32_t adx = ix1 >= ix0 ? (ix1 - ix0) : (ix0 - ix1);
+    int32_t ady = iy1 >= iy0 ? (iy1 - iy0) : (iy0 - iy1);
+    int32_t sx  = ix0 < ix1 ? 1 : -1;
+    int32_t sy  = iy0 < iy1 ? 1 : -1;
+    int32_t err = adx - ady;
+    int32_t cx = ix0, cy = iy0;
+    int32_t steps_total = adx > ady ? adx : ady;
+    int32_t step = 0;
+    float ez0 = z0 + 1.45f, ez1 = z1 + 1.45f;
+    uint32_t mw = w->cfg.map_w, mh = w->cfg.map_h;
+
+    if (steps_total == 0) return 1;
+    for (;;) {
+        if (!(cx == ix0 && cy == iy0) && !(cx == ix1 && cy == iy1)) {
+            if (cx < 0 || cy < 0 || cx >= (int32_t)mw || cy >= (int32_t)mh) return 0;
+            {
+                uint32_t idx = (uint32_t)cy * mw + (uint32_t)cx;
+                uint8_t tile = w->tiles[idx];
+                if (tile & MK_TILE_HIGH_COVER) {
+                    float t = (float)step / (float)steps_total;
+                    float ray_z = ez0 + (ez1 - ez0) * t;
+                    float top_z = w->tile_height[idx] + 2.4f;
+                    if (top_z > ray_z) return 0;
+                }
+            }
+        }
+        if (cx == ix1 && cy == iy1) break;
+        {
+            int32_t e2 = err * 2;
+            if (e2 > -ady) { err -= ady; cx += sx; }
+            if (e2 <  adx) { err += adx; cy += sy; }
+        }
+        ++step;
+    }
+    return 1;
+}
+
+static void pf_heap_push(MK_World *w, uint32_t *heap_len, uint32_t tid, float f) {
+    uint32_t i = (*heap_len)++;
+    w->pf_heap[i]   = tid;
+    w->pf_heap_f[i] = f;
+    while (i > 0u) {
+        uint32_t p = (i - 1u) >> 1;
+        if (w->pf_heap_f[p] <= w->pf_heap_f[i]) break;
+        {
+            uint32_t ti = w->pf_heap[p]; float tf = w->pf_heap_f[p];
+            w->pf_heap[p] = w->pf_heap[i]; w->pf_heap_f[p] = w->pf_heap_f[i];
+            w->pf_heap[i] = ti;            w->pf_heap_f[i] = tf;
+        }
+        i = p;
+    }
+}
+
+static uint32_t pf_heap_pop(MK_World *w, uint32_t *heap_len) {
+    uint32_t top = w->pf_heap[0];
+    uint32_t n = --(*heap_len);
+    if (n > 0u) {
+        uint32_t i = 0u;
+        w->pf_heap[0]   = w->pf_heap[n];
+        w->pf_heap_f[0] = w->pf_heap_f[n];
+        for (;;) {
+            uint32_t l = (i << 1) + 1u, r = l + 1u, m = i;
+            if (l < n && w->pf_heap_f[l] < w->pf_heap_f[m]) m = l;
+            if (r < n && w->pf_heap_f[r] < w->pf_heap_f[m]) m = r;
+            if (m == i) break;
+            {
+                uint32_t ti = w->pf_heap[m]; float tf = w->pf_heap_f[m];
+                w->pf_heap[m] = w->pf_heap[i]; w->pf_heap_f[m] = w->pf_heap_f[i];
+                w->pf_heap[i] = ti;            w->pf_heap_f[i] = tf;
+            }
+            i = m;
+        }
+    }
+    return top;
+}
+
+static float pf_octile_h(int32_t x, int32_t y, int32_t gx, int32_t gy) {
+    float dx = (float)(gx >= x ? (gx - x) : (x - gx));
+    float dy = (float)(gy >= y ? (gy - y) : (y - gy));
+    float mn = dx < dy ? dx : dy;
+    float mx = dx > dy ? dx : dy;
+    return (mx - mn) + mn * 1.41421356f;
+}
+
+uint32_t mk_find_path(MK_World *w, int32_t sx, int32_t sy, int32_t gx, int32_t gy,
+                      int32_t *out_xy, uint32_t max_steps, float *out_cost) {
+    static const int8_t DX[8] = {  1, -1,  0,  0,  1, -1,  1, -1 };
+    static const int8_t DY[8] = {  0,  0,  1, -1,  1,  1, -1, -1 };
+    uint32_t mw = w->cfg.map_w, mh = w->cfg.map_h;
+    uint32_t start_id, goal_id, heap_len = 0u, gen;
+    int found = 0;
+
+    if (out_cost) *out_cost = 0.0f;
+    if (!w || !is_tile_walkable(w, sx, sy) || !is_tile_walkable(w, gx, gy)) return 0u;
+    if (sx == gx && sy == gy) return 0u;
+
+    gen = ++w->pf_gen;
+    if (gen == 0u) {
+        memset(w->pf_seen,   0, (size_t)w->map_tiles * sizeof(uint32_t));
+        memset(w->pf_closed, 0, (size_t)w->map_tiles * sizeof(uint32_t));
+        gen = w->pf_gen = 1u;
+    }
+
+    start_id = (uint32_t)sy * mw + (uint32_t)sx;
+    goal_id  = (uint32_t)gy * mw + (uint32_t)gx;
+
+    w->pf_seen[start_id]   = gen;
+    w->pf_g[start_id]      = 0.0f;
+    w->pf_parent[start_id] = start_id;
+    pf_heap_push(w, &heap_len, start_id, pf_octile_h(sx, sy, gx, gy));
+
+    while (heap_len > 0u) {
+        uint32_t cur = pf_heap_pop(w, &heap_len);
+        int32_t cx, cy;
+        float cur_h, cur_g;
+        if (w->pf_closed[cur] == gen) continue;
+        w->pf_closed[cur] = gen;
+        if (cur == goal_id) { found = 1; break; }
+
+        cx = (int32_t)(cur % mw);
+        cy = (int32_t)(cur / mw);
+        cur_h = w->tile_height[cur];
+        cur_g = w->pf_g[cur];
+
+        for (int d = 0; d < 8; ++d) {
+            int32_t nx = cx + DX[d];
+            int32_t ny = cy + DY[d];
+            uint32_t nid;
+            float nh, step_len, move_mul, ng;
+            if (nx < 0 || ny < 0 || nx >= (int32_t)mw || ny >= (int32_t)mh) continue;
+            if (!is_tile_walkable(w, nx, ny)) continue;
+            if (d >= 4) {
+                /* Forbid diagonal corner-cutting across cover/walls */
+                if (!is_tile_walkable(w, cx + DX[d], cy) || !is_tile_walkable(w, cx, cy + DY[d])) {
+                    continue;
+                }
+            }
+            nid = (uint32_t)ny * mw + (uint32_t)nx;
+            if (w->pf_closed[nid] == gen) continue;
+            nh = w->tile_height[nid];
+            if (fabsf(nh - cur_h) > MK_MAX_STEP_HEIGHT) continue;
+
+            step_len = (d < 4) ? 1.0f : 1.41421356f;
+            move_mul = (w->tiles[nid] & MK_TILE_DIFFICULT) ? 2.0f : 1.0f;
+            ng = cur_g + step_len * move_mul;
+
+            if (w->pf_seen[nid] != gen || ng < w->pf_g[nid]) {
+                w->pf_seen[nid]   = gen;
+                w->pf_g[nid]      = ng;
+                w->pf_parent[nid] = cur;
+                pf_heap_push(w, &heap_len, nid, ng + pf_octile_h(nx, ny, gx, gy));
+            }
+        }
+    }
+
+    if (!found) return 0u;
+    if (out_cost) *out_cost = w->pf_g[goal_id];
+
+    {
+        uint32_t len = 0u, cur = goal_id;
+        while (cur != start_id) {
+            cur = w->pf_parent[cur];
+            ++len;
+        }
+        if (out_xy && len <= max_steps) {
+            uint32_t idx = len;
+            cur = goal_id;
+            while (cur != start_id) {
+                --idx;
+                out_xy[idx * 2u + 0u] = (int32_t)(cur % mw);
+                out_xy[idx * 2u + 1u] = (int32_t)(cur / mw);
+                cur = w->pf_parent[cur];
+            }
+            return len;
+        }
+        return (out_xy == NULL) ? len : 0u;
+    }
+}
+
+int mk_calc_shot_preview(const MK_World *w, uint32_t attacker_id, uint32_t target_id, MK_ShotPreview *out) {
+    static const int8_t OX[4] = { 1, -1, 0, 0 };
+    static const int8_t OY[4] = { 0,  0, 1, -1 };
+    float dx, dy, dist, dz, chance, dmg;
+    int32_t tx, ty;
+    int best_cover = 0, any_cover = 0;
+
+    if (!w || !out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (attacker_id >= w->entity_count || target_id >= w->entity_count || attacker_id == target_id) return 0;
+    if (!(w->flags[attacker_id] & MK_ENT_ALIVE) || !(w->flags[target_id] & MK_ENT_ALIVE)) return 0;
+    if (w->team[attacker_id] == w->team[target_id]) return 0;
+    if (w->team[attacker_id] != MK_TEAM_SQUAD && w->team[attacker_id] != MK_TEAM_ENEMY) return 0;
+    if (w->team[target_id]   != MK_TEAM_SQUAD && w->team[target_id]   != MK_TEAM_ENEMY) return 0;
+
+    dx = w->px[attacker_id] - w->px[target_id];
+    dy = w->py[attacker_id] - w->py[target_id];
+    dz = w->pz[attacker_id] - w->pz[target_id];
+    dist = sqrtf(dx * dx + dy * dy);
+    out->distance = dist;
+    out->ap_cost  = MK_TACTICAL_AP_SHOT;
+    out->in_range = (dist <= w->cold[attacker_id].weapon_range) ? 1 : 0;
+    out->has_los  = mk_has_los_3d(w, w->px[attacker_id], w->py[attacker_id], w->pz[attacker_id],
+                                  w->px[target_id], w->py[target_id], w->pz[target_id]);
+
+    /* Directional cover check: cover protects only when facing the attacker */
+    tx = (int32_t)w->px[target_id];
+    ty = (int32_t)w->py[target_id];
+    for (int d = 0; d < 4; ++d) {
+        uint8_t nt = mk_get_tile(w, tx + OX[d], ty + OY[d]);
+        int tier = (nt & MK_TILE_HIGH_COVER) ? 2 : ((nt & MK_TILE_LOW_COVER) ? 1 : 0);
+        if (tier > 0) {
+            any_cover = 1;
+            if (dist > 1e-4f) {
+                float align = (dx * (float)OX[d] + dy * (float)OY[d]) / dist;
+                if (align > 0.35f && tier > best_cover) best_cover = tier;
+            }
+        }
+    }
+    out->cover_tier = best_cover;
+    out->flanked    = (any_cover && best_cover == 0) ? 1 : 0;
+
+    chance = 0.80f;
+    dmg    = w->cold[attacker_id].damage;
+    if (dist > w->cold[attacker_id].weapon_range * 0.5f) {
+        float excess = (dist - w->cold[attacker_id].weapon_range * 0.5f) /
+                       fmaxf(w->cold[attacker_id].weapon_range * 0.5f, 1.0f);
+        chance -= clampf(excess, 0.0f, 1.0f) * 0.20f;
+    }
+    if (dz > 0.8f) {
+        out->high_ground = 1;
+        chance += 0.15f;
+        dmg    += 2.0f;
+    } else if (dz < -0.8f) {
+        out->high_ground = -1;
+        chance -= 0.10f;
+    }
+    if (best_cover == 1) chance -= 0.25f;
+    else if (best_cover == 2) chance -= 0.45f;
+
+    out->hit_chance   = clampf(chance, 0.05f, 0.95f);
+    out->expected_dmg = dmg;
+    out->valid        = (out->has_los && out->in_range) ? 1 : 0;
+    return out->valid;
+}
+
+static void tac_update_winner(MK_World *w) {
+    int squad_alive = 0, enemy_alive = 0;
+    for (uint32_t i = 0u; i < w->entity_count; ++i) {
+        if (!(w->flags[i] & MK_ENT_ALIVE)) continue;
+        if (w->team[i] == MK_TEAM_SQUAD) squad_alive = 1;
+        else if (w->team[i] == MK_TEAM_ENEMY) enemy_alive = 1;
+    }
+    if (!squad_alive && !enemy_alive) w->tactical.winner_team = 255u;
+    else if (!enemy_alive)            w->tactical.winner_team = MK_TEAM_SQUAD;
+    else if (!squad_alive)            w->tactical.winner_team = MK_TEAM_ENEMY;
+    else                              w->tactical.winner_team = 0u;
+}
+
+void mk_tactical_start(MK_World *w, uint32_t seed) {
+    uint32_t cnt = 0u;
+    if (!w) return;
+    w->cfg.mode = MK_MODE_TACTICAL;
+    memset(&w->tactical, 0, sizeof(w->tactical));
+    w->tactical.active      = 1u;
+    w->tactical.round_index = 1u;
+    w->tactical.rng_state   = seed ? seed : 0xA341316Cu;
+
+    for (uint32_t i = 0u; i < w->entity_count && cnt < MK_MAX_TACTICAL_UNITS; ++i) {
+        if (!(w->flags[i] & MK_ENT_ALIVE)) continue;
+        if (w->team[i] != MK_TEAM_SQUAD && w->team[i] != MK_TEAM_ENEMY) continue;
+        w->cold[i].ap = w->cold[i].max_ap;
+        w->flags[i] = (uint8_t)((w->flags[i] & (uint8_t)~(MK_ENT_IN_COVER | MK_ENT_FULL_COVER)) |
+                                eval_cover_flags(w, (int32_t)w->px[i], (int32_t)w->py[i]));
+        w->tactical.order_ids[cnt++] = i;
+    }
+    /* Deterministic insertion sort: max_ap desc, squad before enemy, entity_id asc */
+    for (uint32_t i = 1u; i < cnt; ++i) {
+        uint32_t key = w->tactical.order_ids[i];
+        int32_t j = (int32_t)i - 1;
+        while (j >= 0) {
+            uint32_t prev = w->tactical.order_ids[j];
+            int swap = 0;
+            if (w->cold[key].max_ap > w->cold[prev].max_ap) swap = 1;
+            else if (w->cold[key].max_ap == w->cold[prev].max_ap &&
+                     w->team[key] < w->team[prev]) swap = 1;
+            else if (w->cold[key].max_ap == w->cold[prev].max_ap &&
+                     w->team[key] == w->team[prev] && key < prev) swap = 1;
+            if (!swap) break;
+            w->tactical.order_ids[j + 1] = prev;
+            --j;
+        }
+        w->tactical.order_ids[j + 1] = key;
+    }
+    w->tactical.order_count = cnt;
+    w->tactical.turn_cursor = 0u;
+    tac_update_winner(w);
+}
+
+uint32_t mk_tactical_active_unit(const MK_World *w) {
+    if (!w || !w->tactical.active || w->tactical.order_count == 0u || w->tactical.winner_team != 0u) {
+        return UINT32_MAX;
+    }
+    return w->tactical.order_ids[w->tactical.turn_cursor];
+}
+
+int mk_tactical_move(MK_World *w, uint32_t unit_id, int32_t gx, int32_t gy) {
+    int32_t sx, sy;
+    float cost = 0.0f;
+    uint32_t steps;
+    if (!w || !w->tactical.active || w->tactical.winner_team != 0u) return 0;
+    if (mk_tactical_active_unit(w) != unit_id) return 0;
+    if (!is_tile_walkable(w, gx, gy) || tile_occupied_by_other(w, gx, gy, unit_id)) return 0;
+
+    sx = (int32_t)w->px[unit_id];
+    sy = (int32_t)w->py[unit_id];
+    steps = mk_find_path(w, sx, sy, gx, gy, NULL, w->map_tiles, &cost);
+    if (steps == 0u || cost > w->cold[unit_id].ap + 1e-4f) return 0;
+
+    w->yaw[unit_id]      = atan2f((float)(gy - sy), (float)(gx - sx));
+    w->px[unit_id]       = (float)gx + 0.5f;
+    w->py[unit_id]       = (float)gy + 0.5f;
+    w->pz[unit_id]       = mk_sample_ground_z(w, w->px[unit_id], w->py[unit_id]);
+    w->ent_cell[unit_id] = world_to_cell(&w->cfg, w->px[unit_id], w->py[unit_id]);
+    w->cold[unit_id].ap  = fmaxf(0.0f, w->cold[unit_id].ap - cost);
+    w->flags[unit_id]    = (uint8_t)((w->flags[unit_id] & (uint8_t)~(MK_ENT_IN_COVER | MK_ENT_FULL_COVER)) |
+                                     eval_cover_flags(w, gx, gy));
+    return 1;
+}
+
+int mk_tactical_attack(MK_World *w, uint32_t attacker_id, uint32_t target_id) {
+    MK_ShotPreview pv;
+    float roll;
+    if (!w || !w->tactical.active || w->tactical.winner_team != 0u) return 0;
+    if (mk_tactical_active_unit(w) != attacker_id) return 0;
+    if (!mk_calc_shot_preview(w, attacker_id, target_id, &pv)) return 0;
+    if (w->cold[attacker_id].ap + 1e-4f < pv.ap_cost) return 0;
+
+    w->yaw[attacker_id]     = atan2f(w->py[target_id] - w->py[attacker_id],
+                                     w->px[target_id] - w->px[attacker_id]);
+    w->cold[attacker_id].ap = fmaxf(0.0f, w->cold[attacker_id].ap - pv.ap_cost);
+
+    roll = (float)(tac_rng_next(&w->tactical.rng_state) & 0x00FFFFFFu) / (float)0x01000000u;
+    if (roll <= pv.hit_chance) {
+        w->hp[target_id] -= pv.expected_dmg;
+        if (w->hp[target_id] <= 0.0f) {
+            w->hp[target_id] = 0.0f;
+            w->flags[target_id] &= (uint8_t)~(MK_ENT_ALIVE | MK_ENT_ACTIVE);
+            push_event(w, attacker_id, target_id, pv.expected_dmg, 2u);
+            tac_update_winner(w);
+            return 2; /* kill */
+        }
+        push_event(w, attacker_id, target_id, pv.expected_dmg, 1u);
+        return 1; /* hit */
+    }
+    push_event(w, attacker_id, target_id, 0.0f, 4u);
+    return -1; /* miss (valid shot executed) */
+}
+
+int mk_tactical_end_turn(MK_World *w) {
+    uint32_t cnt, tried = 0u;
+    if (!w || !w->tactical.active || w->tactical.order_count == 0u) return 0;
+    tac_update_winner(w);
+    if (w->tactical.winner_team != 0u) return 0;
+
+    cnt = w->tactical.order_count;
+    while (tried < cnt) {
+        uint32_t next_id;
+        w->tactical.turn_cursor++;
+        if (w->tactical.turn_cursor >= cnt) {
+            w->tactical.turn_cursor = 0u;
+            w->tactical.round_index++;
+        }
+        next_id = w->tactical.order_ids[w->tactical.turn_cursor];
+        if (w->flags[next_id] & MK_ENT_ALIVE) {
+            w->cold[next_id].ap = w->cold[next_id].max_ap;
+            return 1;
+        }
+        ++tried;
+    }
+    return 0;
+}
+
+int mk_tactical_step_enemy_ai(MK_World *w, uint32_t unit_id) {
+    int actions = 0;
+    uint32_t best_target = UINT32_MAX;
+    float best_score = -1.0f;
+    uint32_t nearest_sq = UINT32_MAX;
+    float nearest_d2 = 1e30f;
+
+    if (!w || !w->tactical.active || w->tactical.winner_team != 0u) return 0;
+    if (mk_tactical_active_unit(w) != unit_id) return 0;
+    if (w->team[unit_id] != MK_TEAM_ENEMY || !(w->flags[unit_id] & MK_ENT_ALIVE)) return 0;
+
+    for (uint32_t i = 0u; i < w->entity_count; ++i) {
+        MK_ShotPreview pv;
+        float dx, dy, d2;
+        if (!(w->flags[i] & MK_ENT_ALIVE) || w->team[i] != MK_TEAM_SQUAD) continue;
+        dx = w->px[i] - w->px[unit_id];
+        dy = w->py[i] - w->py[unit_id];
+        d2 = dx * dx + dy * dy;
+        if (d2 < nearest_d2) { nearest_d2 = d2; nearest_sq = i; }
+        if (mk_calc_shot_preview(w, unit_id, i, &pv) && w->cold[unit_id].ap >= pv.ap_cost) {
+            float sc = pv.hit_chance * pv.expected_dmg;
+            if (sc > best_score) { best_score = sc; best_target = i; }
+        }
+    }
+    if (best_target != UINT32_MAX) {
+        if (mk_tactical_attack(w, unit_id, best_target) != 0) ++actions;
+        return actions;
+    }
+    if (nearest_sq == UINT32_MAX) return 0;
+
+    /* Move toward nearest squad member preferring tiles adjacent to cover with LoS */
+    {
+        int32_t ux = (int32_t)w->px[unit_id], uy = (int32_t)w->py[unit_id];
+        int32_t tx = (int32_t)w->px[nearest_sq], ty = (int32_t)w->py[nearest_sq];
+        int32_t best_x = ux, best_y = uy;
+        float best_tile_sc = -1e9f;
+        float cur_dist = sqrtf(nearest_d2);
+        int32_t max_r = (int32_t)fminf(w->cold[unit_id].ap, 6.0f);
+
+        for (int32_t dy = -max_r; dy <= max_r; ++dy) {
+            for (int32_t dx = -max_r; dx <= max_r; ++dx) {
+                int32_t cx = ux + dx, cy = uy + dy;
+                float cost = 0.0f, nd, tsc;
+                uint8_t cf;
+                if (cx == ux && cy == uy) continue;
+                if (!is_tile_walkable(w, cx, cy) || tile_occupied_by_other(w, cx, cy, unit_id)) continue;
+                if (mk_find_path(w, ux, uy, cx, cy, NULL, w->map_tiles, &cost) == 0u) continue;
+                if (cost > w->cold[unit_id].ap + 1e-4f) continue;
+
+                nd = sqrtf((float)((tx - cx) * (tx - cx) + (ty - cy) * (ty - cy)));
+                tsc = (cur_dist - nd) * 2.0f;
+                cf = eval_cover_flags(w, cx, cy);
+                if (cf & MK_ENT_FULL_COVER) tsc += 3.0f;
+                else if (cf & MK_ENT_IN_COVER) tsc += 2.0f;
+                if (mk_has_los_3d(w, (float)cx + 0.5f, (float)cy + 0.5f, mk_get_tile_height(w, cx, cy),
+                                  w->px[nearest_sq], w->py[nearest_sq], w->pz[nearest_sq]) &&
+                    nd <= w->cold[unit_id].weapon_range &&
+                    (w->cold[unit_id].ap - cost) >= MK_TACTICAL_AP_SHOT) {
+                    tsc += 8.0f;
+                }
+                if (tsc > best_tile_sc) { best_tile_sc = tsc; best_x = cx; best_y = cy; }
+            }
+        }
+        if ((best_x != ux || best_y != uy) && mk_tactical_move(w, unit_id, best_x, best_y)) {
+            ++actions;
+            if (mk_tactical_attack(w, unit_id, nearest_sq) != 0) ++actions;
+        }
+    }
+    return actions;
 }
