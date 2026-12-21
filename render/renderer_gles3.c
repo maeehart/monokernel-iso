@@ -166,6 +166,13 @@ struct MK_Renderer {
     MK_Instance *marker_inst;
     MK_Instance  overlay_inst[128];
     uint32_t     overlay_count;
+    uint32_t    *tile_colors;
+    uint32_t     tile_color_count;
+    uint32_t     tile_color_cap;
+    int          terrain_dirty;
+    uint32_t    *entity_tints;
+    uint32_t     entity_tint_count;
+    uint32_t     entity_tint_cap;
     uint32_t     mesh_counts[MK_MESH_COUNT];
     uint32_t     mesh_offsets[MK_MESH_COUNT];
     uint32_t     mesh_cursors[MK_MESH_COUNT];
@@ -459,7 +466,16 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
             float gr, gg, gb;
             float checker = ((tx + ty) & 1u) ? 0.032f : 0.0f;
 
-            if (tile & MK_TILE_DIFFICULT) {
+            if (r->tile_colors && idx < r->tile_color_count && (r->tile_colors[idx] >> 24) != 0u) {
+                uint32_t tc = r->tile_colors[idx];
+                float br = (float)(tc & 0xFFu) / 255.0f;
+                float bg = (float)((tc >> 8) & 0xFFu) / 255.0f;
+                float bb = (float)((tc >> 16) & 0xFFu) / 255.0f;
+                gr = br + checker; gg = bg + checker; gb = bb + checker;
+                if (gr > 1.0f) gr = 1.0f;
+                if (gg > 1.0f) gg = 1.0f;
+                if (gb > 1.0f) gb = 1.0f;
+            } else if (tile & MK_TILE_DIFFICULT) {
                 gr = 0.44f + checker; gg = 0.34f + checker * 0.8f; gb = 0.24f + checker * 0.5f;
             } else if (h > 0.25f) {
                 gr = 0.34f + checker; gg = 0.37f + checker; gb = 0.40f + checker;
@@ -481,31 +497,39 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
                 float hs = mk_get_tile_height(w, (int32_t)tx, (int32_t)ty - 1);
                 float he = mk_get_tile_height(w, (int32_t)tx + 1, (int32_t)ty);
                 float hw = mk_get_tile_height(w, (int32_t)tx - 1, (int32_t)ty);
+                int has_c = (r->tile_colors && idx < r->tile_color_count && (r->tile_colors[idx] >> 24) != 0u);
+                float sr = has_c ? gr * 0.72f : 0.25f;
+                float sg = has_c ? gg * 0.72f : 0.26f;
+                float sb = has_c ? gb * 0.72f : 0.28f;
                 if (h > hs + 0.01f) {
                     float a[3]={x0,y0,hs}, b[3]={x1,y0,hs}, c[3]={x1,y0,h}, d[3]={x0,y0,h};
-                    add_quad_ao(&dv, a, b, c, d, 0.0f, -1.0f, 0.0f, 0.25f, 0.26f, 0.28f, 0.50f, 0.50f, 1.0f, 1.0f);
+                    add_quad_ao(&dv, a, b, c, d, 0.0f, -1.0f, 0.0f, sr, sg, sb, 0.50f, 0.50f, 1.0f, 1.0f);
                 }
                 if (h > hn + 0.01f) {
                     float a[3]={x1,y1,hn}, b[3]={x0,y1,hn}, c[3]={x0,y1,h}, d[3]={x1,y1,h};
-                    add_quad_ao(&dv, a, b, c, d, 0.0f,  1.0f, 0.0f, 0.21f, 0.22f, 0.25f, 0.50f, 0.50f, 1.0f, 1.0f);
+                    add_quad_ao(&dv, a, b, c, d, 0.0f,  1.0f, 0.0f, sr * 0.86f, sg * 0.86f, sb * 0.90f, 0.50f, 0.50f, 1.0f, 1.0f);
                 }
                 if (h > he + 0.01f) {
                     float a[3]={x1,y0,he}, b[3]={x1,y1,he}, c[3]={x1,y1,h}, d[3]={x1,y0,h};
-                    add_quad_ao(&dv, a, b, c, d, 1.0f,  0.0f, 0.0f, 0.23f, 0.24f, 0.27f, 0.50f, 0.50f, 1.0f, 1.0f);
+                    add_quad_ao(&dv, a, b, c, d, 1.0f,  0.0f, 0.0f, sr * 0.92f, sg * 0.92f, sb * 0.96f, 0.50f, 0.50f, 1.0f, 1.0f);
                 }
                 if (h > hw + 0.01f) {
                     float a[3]={x0,y1,hw}, b[3]={x0,y0,hw}, c[3]={x0,y0,h}, d[3]={x0,y1,h};
-                    add_quad_ao(&dv, a, b, c, d,-1.0f,  0.0f, 0.0f, 0.19f, 0.20f, 0.23f, 0.50f, 0.50f, 1.0f, 1.0f);
+                    add_quad_ao(&dv, a, b, c, d,-1.0f,  0.0f, 0.0f, sr * 0.78f, sg * 0.78f, sb * 0.82f, 0.50f, 0.50f, 1.0f, 1.0f);
                 }
             }
             if (tile & MK_TILE_HIGH_COVER) {
-                add_box_ao(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.96f, 0.96f, 2.22f, 0.56f, 0.55f, 0.53f, 1.12f, 0.62f, 0.62f);
-                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 2.22f, 1.00f, 1.00f, 0.18f, 0.66f, 0.64f, 0.60f, 1.08f, 0.72f);
-                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h, 1.00f, 1.00f, 0.16f, 0.22f, 0.22f, 0.23f, 1.0f, 0.8f);
+                int has_c = (r->tile_colors && idx < r->tile_color_count && (r->tile_colors[idx] >> 24) != 0u);
+                float wr = has_c ? gr : 0.56f, wg = has_c ? gg : 0.55f, wb = has_c ? gb : 0.53f;
+                add_box_ao(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.96f, 0.96f, 2.22f, wr, wg, wb, 1.12f, 0.62f, 0.62f);
+                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 2.22f, 1.00f, 1.00f, 0.18f, wr * 1.12f > 1.0f ? 1.0f : wr * 1.12f, wg * 1.12f > 1.0f ? 1.0f : wg * 1.12f, wb * 1.12f > 1.0f ? 1.0f : wb * 1.12f, 1.08f, 0.72f);
+                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h, 1.00f, 1.00f, 0.16f, wr * 0.42f, wg * 0.42f, wb * 0.44f, 1.0f, 0.8f);
             } else if (tile & MK_TILE_LOW_COVER) {
-                add_box_ao(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.88f, 0.64f, 0.82f, 0.68f, 0.48f, 0.26f, 1.15f, 0.64f, 0.66f);
-                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.82f, 0.92f, 0.68f, 0.13f, 0.78f, 0.58f, 0.34f, 1.06f, 0.72f);
-                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.25f, 0.90f, 0.12f, 0.30f, 0.34f, 0.28f, 0.22f, 1.0f, 0.8f);
+                int has_c = (r->tile_colors && idx < r->tile_color_count && (r->tile_colors[idx] >> 24) != 0u);
+                float cr = has_c ? gr : 0.68f, cg = has_c ? gg : 0.48f, cb = has_c ? gb : 0.26f;
+                add_box_ao(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.88f, 0.64f, 0.82f, cr, cg, cb, 1.15f, 0.64f, 0.66f);
+                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.82f, 0.92f, 0.68f, 0.13f, cr * 1.14f > 1.0f ? 1.0f : cr * 1.14f, cg * 1.14f > 1.0f ? 1.0f : cg * 1.14f, cb * 1.14f > 1.0f ? 1.0f : cb * 1.14f, 1.06f, 0.72f);
+                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.25f, 0.90f, 0.12f, 0.30f, cr * 0.52f, cg * 0.52f, cb * 0.54f, 1.0f, 0.8f);
             }
         }
     }
@@ -531,6 +555,7 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
 
     r->terrain_index_count = dv.icount;
     r->terrain_rebuilds++;
+    r->terrain_dirty = 0;
     dv_free(&dv);
     mk_clear_dirty_atlas_bits(w);
 }
@@ -1186,6 +1211,40 @@ void mk_renderer_set_overlay(MK_Renderer *r, const MK_Instance *inst, uint32_t c
     r->overlay_count = count;
 }
 
+void mk_renderer_set_tile_colors(MK_Renderer *r, const uint32_t *rgba_abgr, uint32_t count) {
+    if (!r) return;
+    if (!rgba_abgr || count == 0u) {
+        r->tile_color_count = 0u;
+        r->terrain_dirty = 1;
+        return;
+    }
+    if (count > r->tile_color_cap) {
+        uint32_t *p = (uint32_t *)realloc(r->tile_colors, (size_t)count * sizeof(uint32_t));
+        if (!p) return;
+        r->tile_colors = p;
+        r->tile_color_cap = count;
+    }
+    memcpy(r->tile_colors, rgba_abgr, (size_t)count * sizeof(uint32_t));
+    r->tile_color_count = count;
+    r->terrain_dirty = 1;
+}
+
+void mk_renderer_set_entity_tints(MK_Renderer *r, const uint32_t *rgba_abgr, uint32_t count) {
+    if (!r) return;
+    if (!rgba_abgr || count == 0u) {
+        r->entity_tint_count = 0u;
+        return;
+    }
+    if (count > r->entity_tint_cap) {
+        uint32_t *p = (uint32_t *)realloc(r->entity_tints, (size_t)count * sizeof(uint32_t));
+        if (!p) return;
+        r->entity_tints = p;
+        r->entity_tint_cap = count;
+    }
+    memcpy(r->entity_tints, rgba_abgr, (size_t)count * sizeof(uint32_t));
+    r->entity_tint_count = count;
+}
+
 void mk_renderer_destroy(MK_Renderer *r) {
     if (!r) return;
     if (r->zonly_terrain_prog) glDeleteProgram(r->zonly_terrain_prog);
@@ -1227,6 +1286,8 @@ void mk_renderer_destroy(MK_Renderer *r) {
     if (r->terrain_ibo)      glDeleteBuffers(1, &r->terrain_ibo);
     if (r->fow_tex)          glDeleteTextures(1, &r->fow_tex);
     if (r->light_grid_tex)   glDeleteTextures(1, &r->light_grid_tex);
+    free(r->tile_colors);
+    free(r->entity_tints);
     free(r->sorted_inst);
     free(r->marker_inst);
     free(r->fow_pixels);
@@ -1420,7 +1481,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         }
     }
 
-    if (!r->terrain_vao || w->stats.dirty_tiles > 0u) {
+    if (!r->terrain_vao || r->terrain_dirty || w->stats.dirty_tiles > 0u) {
         rebuild_terrain_mesh(r, w);
     }
 
@@ -1510,9 +1571,13 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         total_inst = off;
     }
     for (uint32_t i = 0u; i < inst_n; ++i) {
-        const MK_Instance *in = &w->instances[i];
-        uint16_t mid = in->mesh_id < MK_MESH_COUNT ? in->mesh_id : MK_MESH_BOX;
-        r->sorted_inst[r->mesh_cursors[mid]++] = *in;
+        MK_Instance dst = w->instances[i];
+        uint16_t mid = dst.mesh_id < MK_MESH_COUNT ? dst.mesh_id : MK_MESH_BOX;
+        if (r->entity_tints && dst.entity_id < r->entity_tint_count) {
+            uint32_t tint = r->entity_tints[dst.entity_id];
+            if ((tint >> 24) != 0u) dst.rgba_tint = tint;
+        }
+        r->sorted_inst[r->mesh_cursors[mid]++] = dst;
     }
     for (uint32_t i = 0u; i < marker_cnt; ++i) {
         r->sorted_inst[r->mesh_cursors[MK_MESH_MARKER]++] = r->marker_inst[i];
