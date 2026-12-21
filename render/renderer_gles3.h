@@ -58,7 +58,8 @@ typedef struct MK_RenderStats {
 typedef enum MK_RenderFlags {
     MK_RF_NONE          = 0u,
     MK_RF_DEPTH_PREPASS = 1u << 0,
-    MK_RF_TOP4_LIGHTS   = 1u << 1
+    MK_RF_TOP4_LIGHTS   = 1u << 1,
+    MK_RF_SHADOWS       = 1u << 2
 } MK_RenderFlags;
 
 typedef struct MK_Renderer MK_Renderer;

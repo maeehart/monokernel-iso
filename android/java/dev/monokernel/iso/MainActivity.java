@@ -48,13 +48,14 @@ public class MainActivity extends Activity {
     private static native void nativeTogglePath();
     private static native void nativeToggleLights();
     private static native void nativeToggleTop4();
+    private static native void nativeToggleShadows();
     private static native void nativeRunBench();
     private static native int nativeGetUiState();
     private static native String nativeGetHudText();
 
     private GLSurfaceView glView;
     private TextView hudText;
-    private Button pathBtn, lgtBtn, tierBtn, modeBtn, orbitBtn;
+    private Button pathBtn, lgtBtn, tierBtn, shdBtn, modeBtn, orbitBtn;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private int viewW = 1, viewH = 1;
 
@@ -80,6 +81,7 @@ public class MainActivity extends Activity {
         boolean isG4    = (st & 4) != 0;
         boolean isOrbit = (st & 8) != 0;
         int path        = (st >> 4) & 0xF;
+        boolean isShd   = (st & 256) != 0;
 
         String pathLbl = "FWD";
         if (path == 1) pathLbl = "PLS";
@@ -95,6 +97,9 @@ public class MainActivity extends Activity {
 
         tierBtn.setText(isG4 ? "G4" : "G8");
         tierBtn.setBackgroundColor(isG4 ? CHIP_BG_WARN : CHIP_BG_ON);
+
+        shdBtn.setText("SHD");
+        shdBtn.setBackgroundColor(isShd ? CHIP_BG_ON : CHIP_BG_OFF);
 
         modeBtn.setText(isAct ? "ACT" : "TACT");
         modeBtn.setBackgroundColor(isAct ? CHIP_BG_ON : CHIP_BG_OFF);
@@ -177,6 +182,8 @@ public class MainActivity extends Activity {
         lgtBtn.setOnClickListener(v -> queueAndRefresh(MainActivity::nativeToggleLights));
         tierBtn = makeChip("G8");
         tierBtn.setOnClickListener(v -> queueAndRefresh(MainActivity::nativeToggleTop4));
+        shdBtn = makeChip("SHD");
+        shdBtn.setOnClickListener(v -> queueAndRefresh(MainActivity::nativeToggleShadows));
         Button benchBtn = makeChip("BENCH");
         benchBtn.setBackgroundColor(CHIP_BG_PLAIN);
         benchBtn.setOnClickListener(v -> glView.queueEvent(MainActivity::nativeRunBench));
@@ -184,7 +191,7 @@ public class MainActivity extends Activity {
         modeBtn.setOnClickListener(v -> queueAndRefresh(MainActivity::nativeToggleMode));
         orbitBtn = makeChip("ORBIT");
         orbitBtn.setOnClickListener(v -> queueAndRefresh(MainActivity::nativeToggleAutoOrbit));
-        Button[] btns = new Button[] { pathBtn, lgtBtn, tierBtn, benchBtn, modeBtn, orbitBtn };
+        Button[] btns = new Button[] { pathBtn, lgtBtn, tierBtn, shdBtn, benchBtn, modeBtn, orbitBtn };
         for (int i = 0; i < btns.length; ++i) {
             LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);

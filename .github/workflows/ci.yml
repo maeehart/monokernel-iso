@@ -40,5 +40,5 @@ jobs:
           for flag in --zpre --no-zpre; do
             LIBGL_ALWAYS_SOFTWARE=1 ./build/iso_app --bench48 --size 640x360 "$flag" | tee /tmp/ci_bench.log
             count=$(grep -c "GPU_BENCH .* err=0x0" /tmp/ci_bench.log)
-            test "$count" -eq 5
+            test "$count" -eq 7
           done

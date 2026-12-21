@@ -255,6 +255,23 @@ static void run_gpu_ab_bench(void) {
                      g4_ms, 1000.0 / g4_ms, fwd_ms / (g4_ms > 0.001 ? g4_ms : 0.001),
                      g4sub, rs.draw_calls, rs.tex_uploads, g_vw, g_vh, (unsigned)glGetError());
             }
+
+            mk_renderer_set_flags(g_ren, MK_RF_SHADOWS);
+            for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+            {
+                double t0 = now_ms(), shsub = 0.0;
+                for (int i = 0; i < frames; ++i) {
+                    double s0 = now_ms();
+                    mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs);
+                    shsub += now_ms() - s0;
+                    glFinish();
+                }
+                double sh_ms = (now_ms() - t0) / (double)frames;
+                shsub /= (double)frames;
+                LOGI("GPU_BENCH MALI_SHD=%.2fms (%.1f fps, %.2fx vs FWD, delta=%+.2fms, sub=%.2f draws=%u up=%u) | %dx%d | pitch=0.42 | err=0x%x",
+                     sh_ms, 1000.0 / sh_ms, fwd_ms / (sh_ms > 0.001 ? sh_ms : 0.001),
+                     sh_ms - mali_ms, shsub, rs.draw_calls, rs.tex_uploads, g_vw, g_vh, (unsigned)glGetError());
+            }
             mk_renderer_set_flags(g_ren, MK_RF_NONE);
         }
     }
@@ -464,6 +481,16 @@ Java_dev_monokernel_iso_MainActivity_nativeToggleTop4(JNIEnv *env, jclass clazz)
 }
 
 JNIEXPORT void JNICALL
+Java_dev_monokernel_iso_MainActivity_nativeToggleShadows(JNIEnv *env, jclass clazz) {
+    uint32_t f;
+    (void)env; (void)clazz;
+    if (!g_ren) return;
+    f = mk_renderer_get_flags(g_ren) ^ MK_RF_SHADOWS;
+    mk_renderer_set_flags(g_ren, f);
+    LOGI("Directional sun shadows -> %s", (f & MK_RF_SHADOWS) ? "ON" : "OFF");
+}
+
+JNIEXPORT void JNICALL
 Java_dev_monokernel_iso_MainActivity_nativeRunBench(JNIEnv *env, jclass clazz) {
     (void)env; (void)clazz;
     g_bench_pending = 1;
@@ -478,6 +505,7 @@ Java_dev_monokernel_iso_MainActivity_nativeGetUiState(JNIEnv *env, jclass clazz)
     if (g_ren && (mk_renderer_get_flags(g_ren) & MK_RF_TOP4_LIGHTS)) st |= 4;
     if (g_auto_orbit)    st |= 8;
     if (g_ren)           st |= ((int)mk_renderer_get_path(g_ren) & 0xF) << 4;
+    if (g_ren && (mk_renderer_get_flags(g_ren) & MK_RF_SHADOWS)) st |= 256;
     return (jint)st;
 }
 
