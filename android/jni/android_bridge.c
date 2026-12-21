@@ -299,6 +299,54 @@ static void run_gpu_ab_bench(void) {
                      sh_ms, 1000.0 / sh_ms, fwd_ms / (sh_ms > 0.001 ? sh_ms : 0.001),
                      sh_ms - mali_ms, shsub, rs.draw_calls, rs.tex_uploads, g_vw, g_vh, (unsigned)glGetError());
             }
+            mk_renderer_set_flags(g_ren, MK_RF_SHADOWS | MK_RF_SHADOWS_INST);
+            for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+            {
+                double t0 = now_ms(), sisub = 0.0;
+                for (int i = 0; i < frames; ++i) {
+                    double s0 = now_ms();
+                    mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs);
+                    sisub += now_ms() - s0;
+                    glFinish();
+                }
+                double si_ms = (now_ms() - t0) / (double)frames;
+                sisub /= (double)frames;
+                LOGI("GPU_BENCH MALI_SHDI=%.2fms (%.1f fps, %.2fx vs FWD, delta=%+.2fms, sub=%.2f draws=%u up=%u) | %dx%d | pitch=0.42 | err=0x%x",
+                     si_ms, 1000.0 / si_ms, fwd_ms / (si_ms > 0.001 ? si_ms : 0.001),
+                     si_ms - mali_ms, sisub, rs.draw_calls, rs.tex_uploads, g_vw, g_vh, (unsigned)glGetError());
+            }
+            mk_renderer_set_flags(g_ren, MK_RF_SHADOWS | MK_RF_SHADOWS_HIGH);
+            for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+            {
+                double t0 = now_ms(), sh1sub = 0.0;
+                for (int i = 0; i < frames; ++i) {
+                    double s0 = now_ms();
+                    mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs);
+                    sh1sub += now_ms() - s0;
+                    glFinish();
+                }
+                double sh1_ms = (now_ms() - t0) / (double)frames;
+                sh1sub /= (double)frames;
+                LOGI("GPU_BENCH MALI_SHD1K=%.2fms (%.1f fps, %.2fx vs FWD, delta=%+.2fms, sub=%.2f draws=%u up=%u) | %dx%d | pitch=0.42 | err=0x%x",
+                     sh1_ms, 1000.0 / sh1_ms, fwd_ms / (sh1_ms > 0.001 ? sh1_ms : 0.001),
+                     sh1_ms - mali_ms, sh1sub, rs.draw_calls, rs.tex_uploads, g_vw, g_vh, (unsigned)glGetError());
+            }
+            mk_renderer_set_flags(g_ren, MK_RF_SHADOWS | MK_RF_SHADOWS_HIGH | MK_RF_SHADOWS_INST);
+            for (int i = 0; i < 4; ++i) { mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs); glFinish(); }
+            {
+                double t0 = now_ms(), s1isub = 0.0;
+                for (int i = 0; i < frames; ++i) {
+                    double s0 = now_ms();
+                    mk_renderer_render(g_ren, &g_world, g_vw, g_vh, &rs);
+                    s1isub += now_ms() - s0;
+                    glFinish();
+                }
+                double s1i_ms = (now_ms() - t0) / (double)frames;
+                s1isub /= (double)frames;
+                LOGI("GPU_BENCH MALI_SHD1KI=%.2fms (%.1f fps, %.2fx vs FWD, delta=%+.2fms, sub=%.2f draws=%u up=%u) | %dx%d | pitch=0.42 | err=0x%x",
+                     s1i_ms, 1000.0 / s1i_ms, fwd_ms / (s1i_ms > 0.001 ? s1i_ms : 0.001),
+                     s1i_ms - mali_ms, s1isub, rs.draw_calls, rs.tex_uploads, g_vw, g_vh, (unsigned)glGetError());
+            }
             mk_renderer_set_flags(g_ren, MK_RF_NONE);
         }
     }
