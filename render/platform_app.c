@@ -160,7 +160,25 @@ static void build_bench48_scene(MK_World *w, int vw, int vh, float pitch_rad) {
     w->stats.dirty_tiles = w->map_tiles;
 }
 
-static int run_headless(const char *shot_dir, int bench48, int vw, int vh, float pitch_rad, int zpre, int top4, int shadows, int shd_high, int shd_inst) {
+static const char *profile_name(MK_GpuProfile p) {
+    if (p == MK_PROFILE_GENERIC_FWD) return "generic";
+    if (p == MK_PROFILE_MALI_G57)    return "mali_g57";
+    if (p == MK_PROFILE_INTEL_UHD)   return "intel_uhd";
+    if (p == MK_PROFILE_AMD_IGPU)    return "amd_igpu";
+    return "auto";
+}
+
+static int parse_profile(const char *s, MK_GpuProfile *out) {
+    if (!s || !out) return 0;
+    if (strcmp(s, "auto") == 0)     { *out = MK_PROFILE_AUTO; return 1; }
+    if (strcmp(s, "generic") == 0)  { *out = MK_PROFILE_GENERIC_FWD; return 1; }
+    if (strcmp(s, "mali_g57") == 0) { *out = MK_PROFILE_MALI_G57; return 1; }
+    if (strcmp(s, "intel_uhd") == 0){ *out = MK_PROFILE_INTEL_UHD; return 1; }
+    if (strcmp(s, "amd_igpu") == 0) { *out = MK_PROFILE_AMD_IGPU; return 1; }
+    return 0;
+}
+
+static int run_headless(const char *shot_dir, int bench48, int vw, int vh, float pitch_rad, int zpre, int top4, int shadows, int shd_high, int shd_inst, MK_GpuProfile req_profile) {
     EGLDisplay dpy;
     EGLConfig cfg;
     EGLContext ctx;
@@ -258,8 +276,24 @@ static int run_headless(const char *shot_dir, int bench48, int vw, int vh, float
         return 1;
     }
 
-    printf("GLES3 Ready: %s | %s | fb_fetch=%d pls=%d pls_ready=%d aniso=%d\n",
-           caps.renderer_str, caps.version_str, caps.has_fb_fetch, caps.has_pls, caps.pls_ready, caps.has_anisotropy);
+    if (req_profile != MK_PROFILE_AUTO) {
+        if (!mk_renderer_set_profile(ren, req_profile)) {
+            fprintf(stderr, "Requested profile '%s' is not supported on this GLES3 context\n", profile_name(req_profile));
+            mk_renderer_destroy(ren);
+            if (use_fbo) { glDeleteRenderbuffers(1, &depth_rb); glDeleteRenderbuffers(1, &color_rb); glDeleteFramebuffers(1, &fbo); }
+            eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            eglDestroyContext(dpy, ctx);
+            if (surf != EGL_NO_SURFACE) eglDestroySurface(dpy, surf);
+            eglTerminate(dpy);
+            free(mem);
+            return 1;
+        }
+        caps.profile = mk_renderer_get_profile(ren);
+    }
+
+    printf("GLES3 Ready: %s | %s | fb_fetch=%d pls=%d pls_ready=%d aniso=%d | profile=%s\n",
+           caps.renderer_str, caps.version_str, caps.has_fb_fetch, caps.has_pls, caps.pls_ready, caps.has_anisotropy,
+           profile_name(mk_renderer_get_profile(ren)));
 
     if (top4) {
         mk_renderer_set_flags(ren, mk_renderer_get_flags(ren) | MK_RF_TOP4_LIGHTS);
@@ -397,6 +431,15 @@ static int run_headless(const char *shot_dir, int bench48, int vw, int vh, float
                 }
             }
         }
+        if (req_profile == MK_PROFILE_MALI_G57 && mk_renderer_set_path(ren, MK_PATH_MALI_FPK)) {
+            for (int i = 0; i < warmup; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+            t0 = now_ms();
+            for (int i = 0; i < frames; ++i) { mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+            amd_ms = (now_ms() - t0) / (double)frames;
+            printf("GPU_BENCH MALI+G8  | %dx%d p=%.2f zpre=%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | speedup=%.2fx | err=0x%x\n",
+                   vw, vh, pitch_rad, zpre, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
+                   amd_ms, 1000.0 / amd_ms, fwd_ms / amd_ms, (unsigned)glGetError());
+        }
         mk_renderer_set_flags(ren, zpre ? MK_RF_DEPTH_PREPASS : MK_RF_NONE);
     } else {
         build_compound_3d(&w, 0);
@@ -466,7 +509,7 @@ static int run_headless(const char *shot_dir, int bench48, int vw, int vh, float
     return 0;
 }
 
-static int run_x11(void) {
+static int run_x11(MK_GpuProfile req_profile) {
     Display *xdpy = XOpenDisplay(NULL);
     Window root, win;
     XSetWindowAttributes swa;
@@ -530,6 +573,18 @@ static int run_x11(void) {
     mk_world_init(&w, &wcfg, mem, req, 0);
     build_compound_3d(&w, 0);
     ren = mk_renderer_create(wcfg.max_instances, wcfg.map_w, wcfg.map_h, &caps);
+    if (req_profile != MK_PROFILE_AUTO && !mk_renderer_set_profile(ren, req_profile)) {
+        fprintf(stderr, "Requested profile '%s' is not supported on this GLES3 context\n", profile_name(req_profile));
+        mk_renderer_destroy(ren);
+        eglMakeCurrent(edpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroyContext(edpy, ectx);
+        eglDestroySurface(edpy, esurf);
+        eglTerminate(edpy);
+        XDestroyWindow(xdpy, win);
+        XCloseDisplay(xdpy);
+        free(mem);
+        return 1;
+    }
     {
         uint32_t ov_n = mk_tac_ui_build_overlay(&w, tac_target, tac_goal_x, tac_goal_y,
                                                 tac_ov, 128u, tac_msg, sizeof(tac_msg));
@@ -537,7 +592,8 @@ static int run_x11(void) {
         snprintf(title_buf, sizeof(title_buf), "Monokernel 3D [TACT] %s | Enter=EndTurn K=Reset Tab=Action", tac_msg);
         XStoreName(xdpy, win, title_buf);
     }
-    printf("Interactive X11 GLES3: %s | %s\n", caps.renderer_str, caps.version_str);
+    printf("Interactive X11 GLES3: %s | %s | profile=%s\n",
+           caps.renderer_str, caps.version_str, profile_name(mk_renderer_get_profile(ren)));
 
     prev_t = now_ms();
     while (running) {
@@ -732,6 +788,7 @@ static int run_x11(void) {
 
 int main(int argc, char **argv) {
     int headless = 0, bench48 = 0, zpre = -1, top4 = 0, shadows = 0, shd_high = 0, shd_inst = 0;
+    MK_GpuProfile req_profile = MK_PROFILE_AUTO;
     int vw = WIN_W, vh = WIN_H;
     float pitch_rad = 0.42f;
     const char *shots = "build";
@@ -744,6 +801,12 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--shadows") == 0) shadows = 1;
         else if (strcmp(argv[i], "--shadows-high") == 0) { shadows = 1; shd_high = 1; }
         else if (strcmp(argv[i], "--shadows-inst") == 0) { shadows = 1; shd_inst = 1; }
+        else if (strcmp(argv[i], "--profile") == 0 && i + 1 < argc) {
+            if (!parse_profile(argv[++i], &req_profile)) {
+                fprintf(stderr, "Unknown --profile '%s' (valid: auto|generic|mali_g57|intel_uhd|amd_igpu)\n", argv[i]);
+                return 1;
+            }
+        }
         else if (strcmp(argv[i], "--pitch") == 0 && i + 1 < argc) {
             pitch_rad = (float)atof(argv[++i]);
         }
@@ -753,5 +816,6 @@ int main(int argc, char **argv) {
             if (sscanf(argv[++i], "%dx%d", &tw, &th) == 2 && tw > 64 && th > 64) { vw = tw; vh = th; }
         }
     }
-    return headless ? run_headless(shots, bench48, vw, vh, pitch_rad, zpre, top4, shadows, shd_high, shd_inst) : run_x11();
+    return headless ? run_headless(shots, bench48, vw, vh, pitch_rad, zpre, top4, shadows, shd_high, shd_inst, req_profile)
+                    : run_x11(req_profile);
 }

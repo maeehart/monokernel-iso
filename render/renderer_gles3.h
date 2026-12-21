@@ -70,6 +70,8 @@ MK_Renderer  *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_
 void          mk_renderer_destroy(MK_Renderer *r);
 int           mk_renderer_set_path(MK_Renderer *r, MK_RenderPath path);
 MK_RenderPath mk_renderer_get_path(const MK_Renderer *r);
+int           mk_renderer_set_profile(MK_Renderer *r, MK_GpuProfile profile);
+MK_GpuProfile mk_renderer_get_profile(const MK_Renderer *r);
 void          mk_renderer_set_flags(MK_Renderer *r, uint32_t flags);
 uint32_t      mk_renderer_get_flags(const MK_Renderer *r);
 void          mk_renderer_set_overlay(MK_Renderer *r, const MK_Instance *inst, uint32_t count);

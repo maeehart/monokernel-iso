@@ -1129,6 +1129,44 @@ MK_RenderPath mk_renderer_get_path(const MK_Renderer *r) {
     return r ? r->active_path : MK_PATH_FORWARD;
 }
 
+int mk_renderer_set_profile(MK_Renderer *r, MK_GpuProfile profile) {
+    if (!r) return 0;
+    if (profile == MK_PROFILE_AUTO) return 1;
+    if (profile == MK_PROFILE_GENERIC_FWD) {
+        if (!r->fwd_terrain_prog || !r->fwd_inst_prog) return 0;
+        r->profile     = profile;
+        r->active_path = MK_PATH_FORWARD;
+        r->flags      &= ~MK_RF_DEPTH_PREPASS;
+        return 1;
+    }
+    if (profile == MK_PROFILE_MALI_G57) {
+        if (!r->mali_terrain_prog || !r->mali_inst_prog) return 0;
+        r->profile     = profile;
+        r->active_path = MK_PATH_MALI_FPK;
+        r->flags      &= ~MK_RF_DEPTH_PREPASS;
+        return 1;
+    }
+    if (profile == MK_PROFILE_INTEL_UHD) {
+        if (!r->intel_terrain_prog || !r->intel_inst_prog) return 0;
+        r->profile     = profile;
+        r->active_path = MK_PATH_INTEL_UHD;
+        r->flags      |= MK_RF_DEPTH_PREPASS;
+        return 1;
+    }
+    if (profile == MK_PROFILE_AMD_IGPU) {
+        if (!r->amd_terrain_prog || !r->amd_inst_prog) return 0;
+        r->profile     = profile;
+        r->active_path = MK_PATH_FWD_CLUSTERED;
+        r->flags      |= MK_RF_DEPTH_PREPASS;
+        return 1;
+    }
+    return 0;
+}
+
+MK_GpuProfile mk_renderer_get_profile(const MK_Renderer *r) {
+    return r ? r->profile : MK_PROFILE_AUTO;
+}
+
 void mk_renderer_set_flags(MK_Renderer *r, uint32_t flags) {
     if (r) r->flags = flags;
 }
