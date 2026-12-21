@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define CHECK(cond, msg) \
     do { \
@@ -301,6 +302,79 @@ static int test_tactical_combat_and_ai(void) {
     return 0;
 }
 
+static int test_arena_snapshot_replay(void) {
+    MK_Config cfg = { 64u, 40u, 40u, 20u, 20u, 2.0f, 64u, MK_MODE_TACTICAL };
+    size_t req = mk_required_bytes(&cfg, 0);
+    void *mem1 = malloc(req), *mem2 = malloc(req);
+    MK_World w1, w2;
+    uint32_t s0, s1, e0, e1;
+    int32_t path_xy[128];
+
+    CHECK(mem1 && mem2 && mk_world_init(&w1, &cfg, mem1, req, 0) && mk_world_init(&w2, &cfg, mem2, req, 0),
+          "snapshot init failed");
+    build_test_map(&w1);
+    s0 = mk_spawn_entity(&w1, 14.5f, 12.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 100.0f, 14.0f,
+                         MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+    s1 = mk_spawn_entity(&w1, 18.5f, 13.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 100.0f, 14.0f,
+                         MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+    e0 = mk_spawn_entity(&w1, 14.5f, 17.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 60.0f, 12.0f,
+                         MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
+    e1 = mk_spawn_entity(&w1, 20.5f, 18.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 60.0f, 12.0f,
+                         MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 1u);
+    w1.cold[s0].weapon_range = 12.0f; w1.cold[s0].damage = 22.0f;
+    w1.cold[s1].weapon_range = 12.0f; w1.cold[s1].damage = 22.0f;
+    w1.cold[e0].weapon_range = 10.0f; w1.cold[e0].damage = 14.0f;
+    w1.cold[e1].weapon_range = 10.0f; w1.cold[e1].damage = 14.0f;
+    mk_tactical_start(&w1, 0x5A17E1u);
+    CHECK(mk_tactical_move(&w1, s0, 15, 13) == 1, "snapshot pre-move must succeed");
+    mk_tactical_end_turn(&w1);
+
+    /* Snapshot aligned arena payload (starts at w.px, invariant to malloc mod-64 padding) + metadata */
+    {
+        size_t pad1 = (size_t)((const uint8_t *)(const void *)w1.px - (const uint8_t *)w1.arena_base);
+        size_t payload = w1.arena_used - pad1;
+        memcpy(w2.px, w1.px, payload);
+    }
+    w2.entity_count   = w1.entity_count;
+    w2.instance_count = w1.instance_count;
+    w2.event_count    = w1.event_count;
+    w2.pf_gen         = w1.pf_gen;
+    w2.stats          = w1.stats;
+    w2.tactical       = w1.tactical;
+    w2.cam            = w1.cam;
+    w2.static_light_count = w1.static_light_count;
+    w2.light_count        = w1.light_count;
+    memcpy(w2.lights, w1.lights, sizeof(w1.lights));
+    CHECK(mk_world_hash(&w1) == mk_world_hash(&w2), "restored snapshot hash must match immediately");
+
+    /* Run an extra path query on w1 only; cold A* scratch must not break replay parity */
+    (void)mk_find_path(&w1, 15, 13, 20, 18, path_xy, 64u, NULL);
+
+    for (int step = 0; step < 20 && w1.tactical.winner_team == 0u; ++step) {
+        uint32_t u1 = mk_tactical_active_unit(&w1);
+        uint32_t u2 = mk_tactical_active_unit(&w2);
+        CHECK(u1 == u2, "snapshot replay active unit diverged");
+        if (u1 == UINT32_MAX) break;
+        if (w1.team[u1] == MK_TEAM_ENEMY) {
+            mk_tactical_step_enemy_ai(&w1, u1);
+            mk_tactical_step_enemy_ai(&w2, u2);
+        } else {
+            uint32_t tgt = (w1.flags[e0] & MK_ENT_ALIVE) ? e0 : e1;
+            mk_tactical_attack(&w1, u1, tgt);
+            mk_tactical_attack(&w2, u2, tgt);
+        }
+        mk_tactical_end_turn(&w1);
+        mk_tactical_end_turn(&w2);
+        CHECK(mk_world_hash(&w1) == mk_world_hash(&w2), "snapshot replay world hash diverged");
+        CHECK(w1.tactical.rng_state == w2.tactical.rng_state, "snapshot replay RNG diverged");
+    }
+    CHECK(w1.event_count == w2.event_count && w1.tactical.round_index == w2.tactical.round_index,
+          "snapshot replay event/round counters diverged");
+    free(mem1);
+    free(mem2);
+    return 0;
+}
+
 int main(void) {
     if (test_struct_packing_and_arena() != 0) return 1;
     if (test_3d_camera_orbit_frustum_and_pick() != 0) return 1;
@@ -308,6 +382,7 @@ int main(void) {
     if (test_determinism_and_soa_aos_parity() != 0) return 1;
     if (test_astar_pathfinding() != 0) return 1;
     if (test_tactical_combat_and_ai() != 0) return 1;
-    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI)\n");
+    if (test_arena_snapshot_replay() != 0) return 1;
+    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay)\n");
     return 0;
 }
