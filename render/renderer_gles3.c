@@ -182,26 +182,46 @@ static void dv_free(DynVec *dv) {
     memset(dv, 0, sizeof(*dv));
 }
 
+static void add_quad_ao(
+    DynVec *dv,
+    const float p0[3], const float p1[3], const float p2[3], const float p3[3],
+    float nx, float ny, float nz,
+    float r, float g, float b,
+    float ao0, float ao1, float ao2, float ao3
+) {
+    uint32_t base;
+    float s0 = sqrtf(ao0), s1 = sqrtf(ao1), s2 = sqrtf(ao2), s3 = sqrtf(ao3);
+    if (!dv_reserve_v(dv, 4u) || !dv_reserve_i(dv, 6u)) return;
+    base = dv->vcount;
+    dv->verts[base + 0u] = (MeshVert){ p0[0], p0[1], p0[2], nx, ny, nz, r * s0, g * s0, b * s0 };
+    dv->verts[base + 1u] = (MeshVert){ p1[0], p1[1], p1[2], nx, ny, nz, r * s1, g * s1, b * s1 };
+    dv->verts[base + 2u] = (MeshVert){ p2[0], p2[1], p2[2], nx, ny, nz, r * s2, g * s2, b * s2 };
+    dv->verts[base + 3u] = (MeshVert){ p3[0], p3[1], p3[2], nx, ny, nz, r * s3, g * s3, b * s3 };
+    dv->vcount += 4u;
+    if (ao0 + ao2 < ao1 + ao3) {
+        dv->inds[dv->icount++] = base + 1u;
+        dv->inds[dv->icount++] = base + 2u;
+        dv->inds[dv->icount++] = base + 3u;
+        dv->inds[dv->icount++] = base + 1u;
+        dv->inds[dv->icount++] = base + 3u;
+        dv->inds[dv->icount++] = base + 0u;
+    } else {
+        dv->inds[dv->icount++] = base + 0u;
+        dv->inds[dv->icount++] = base + 1u;
+        dv->inds[dv->icount++] = base + 2u;
+        dv->inds[dv->icount++] = base + 0u;
+        dv->inds[dv->icount++] = base + 2u;
+        dv->inds[dv->icount++] = base + 3u;
+    }
+}
+
 static void add_quad(
     DynVec *dv,
     const float p0[3], const float p1[3], const float p2[3], const float p3[3],
     float nx, float ny, float nz,
     float r, float g, float b
 ) {
-    uint32_t base;
-    if (!dv_reserve_v(dv, 4u) || !dv_reserve_i(dv, 6u)) return;
-    base = dv->vcount;
-    dv->verts[base + 0u] = (MeshVert){ p0[0], p0[1], p0[2], nx, ny, nz, r, g, b };
-    dv->verts[base + 1u] = (MeshVert){ p1[0], p1[1], p1[2], nx, ny, nz, r, g, b };
-    dv->verts[base + 2u] = (MeshVert){ p2[0], p2[1], p2[2], nx, ny, nz, r, g, b };
-    dv->verts[base + 3u] = (MeshVert){ p3[0], p3[1], p3[2], nx, ny, nz, r, g, b };
-    dv->vcount += 4u;
-    dv->inds[dv->icount++] = base + 0u;
-    dv->inds[dv->icount++] = base + 1u;
-    dv->inds[dv->icount++] = base + 2u;
-    dv->inds[dv->icount++] = base + 0u;
-    dv->inds[dv->icount++] = base + 2u;
-    dv->inds[dv->icount++] = base + 3u;
+    add_quad_ao(dv, p0, p1, p2, p3, nx, ny, nz, r, g, b, 1.0f, 1.0f, 1.0f, 1.0f);
 }
 
 static void add_box(
@@ -228,6 +248,33 @@ static void add_box(
     add_quad(dv, p000, p100, p101, p001,  0.0f, -1.0f,  0.0f, r, g, b);
     add_quad(dv, p100, p110, p111, p101,  1.0f,  0.0f,  0.0f, r * 0.95f, g * 0.95f, b * 0.95f);
     add_quad(dv, p010, p000, p001, p011, -1.0f,  0.0f,  0.0f, dr, dg, db);
+}
+
+static void add_box_ao(
+    DynVec *dv,
+    float cx, float cy, float z0,
+    float sx, float sy, float sz,
+    float r, float g, float b,
+    float top_boost, float bot_darken,
+    float ao_base
+) {
+    float x0 = cx - sx * 0.5f, x1 = cx + sx * 0.5f;
+    float y0 = cy - sy * 0.5f, y1 = cy + sy * 0.5f;
+    float z1 = z0 + sz;
+    float p000[3] = { x0, y0, z0 }, p100[3] = { x1, y0, z0 };
+    float p110[3] = { x1, y1, z0 }, p010[3] = { x0, y1, z0 };
+    float p001[3] = { x0, y0, z1 }, p101[3] = { x1, y0, z1 };
+    float p111[3] = { x1, y1, z1 }, p011[3] = { x0, y1, z1 };
+    float tr = fminf(1.0f, r * top_boost), tg = fminf(1.0f, g * top_boost), tb = fminf(1.0f, b * top_boost);
+    float sr = r * 0.90f, sg = g * 0.90f, sb = b * 0.90f;
+    float dr = r * bot_darken, dg = g * bot_darken, db = b * bot_darken;
+
+    add_quad(dv, p001, p101, p111, p011,  0.0f,  0.0f,  1.0f, tr, tg, tb);
+    add_quad(dv, p010, p110, p100, p000,  0.0f,  0.0f, -1.0f, dr, dg, db);
+    add_quad_ao(dv, p110, p010, p011, p111,  0.0f,  1.0f,  0.0f, sr, sg, sb, ao_base, ao_base, 1.0f, 1.0f);
+    add_quad_ao(dv, p000, p100, p101, p001,  0.0f, -1.0f,  0.0f, r, g, b, ao_base, ao_base, 1.0f, 1.0f);
+    add_quad_ao(dv, p100, p110, p111, p101,  1.0f,  0.0f,  0.0f, r * 0.95f, g * 0.95f, b * 0.95f, ao_base, ao_base, 1.0f, 1.0f);
+    add_quad_ao(dv, p010, p000, p001, p011, -1.0f,  0.0f,  0.0f, dr, dg, db, ao_base, ao_base, 1.0f, 1.0f);
 }
 
 static void add_disc(DynVec *dv, float cx, float cy, float z, float rad, int segs, float r, float g, float b) {
@@ -360,6 +407,22 @@ static void build_mega_meshes(MK_Renderer *r) {
     dv_free(&dv);
 }
 
+static float tile_occ(const MK_World *w, int32_t tx, int32_t ty, float base_h) {
+    uint8_t t = mk_get_tile(w, tx, ty);
+    float th = mk_get_tile_height(w, tx, ty);
+    if ((t & MK_TILE_HIGH_COVER) || th > base_h + 0.5f) return 1.0f;
+    if (t & MK_TILE_LOW_COVER) return 0.55f;
+    return 0.0f;
+}
+
+static float calc_corner_ao(const MK_World *w, int32_t tx, int32_t ty, int32_t sx, int32_t sy, float h) {
+    float s1 = tile_occ(w, tx + sx, ty, h);
+    float s2 = tile_occ(w, tx, ty + sy, h);
+    float dg = tile_occ(w, tx + sx, ty + sy, h);
+    float occ = (s1 >= 0.99f && s2 >= 0.99f) ? 3.0f : (s1 + s2 + dg);
+    return 1.0f - occ * 0.21f; /* [0.37 .. 1.00] linear AO */
+}
+
 static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
     DynVec dv;
     uint32_t mw = w->cfg.map_w;
@@ -387,7 +450,11 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
             {
                 float p0[3] = { x0, y0, h }, p1[3] = { x1, y0, h };
                 float p2[3] = { x1, y1, h }, p3[3] = { x0, y1, h };
-                add_quad(&dv, p0, p1, p2, p3, 0.0f, 0.0f, 1.0f, gr, gg, gb);
+                float ao0 = calc_corner_ao(w, (int32_t)tx, (int32_t)ty, -1, -1, h);
+                float ao1 = calc_corner_ao(w, (int32_t)tx, (int32_t)ty,  1, -1, h);
+                float ao2 = calc_corner_ao(w, (int32_t)tx, (int32_t)ty,  1,  1, h);
+                float ao3 = calc_corner_ao(w, (int32_t)tx, (int32_t)ty, -1,  1, h);
+                add_quad_ao(&dv, p0, p1, p2, p3, 0.0f, 0.0f, 1.0f, gr, gg, gb, ao0, ao1, ao2, ao3);
             }
             {
                 float hn = mk_get_tile_height(w, (int32_t)tx, (int32_t)ty + 1);
@@ -396,27 +463,27 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
                 float hw = mk_get_tile_height(w, (int32_t)tx - 1, (int32_t)ty);
                 if (h > hs + 0.01f) {
                     float a[3]={x0,y0,hs}, b[3]={x1,y0,hs}, c[3]={x1,y0,h}, d[3]={x0,y0,h};
-                    add_quad(&dv, a, b, c, d, 0.0f, -1.0f, 0.0f, 0.25f, 0.26f, 0.28f);
+                    add_quad_ao(&dv, a, b, c, d, 0.0f, -1.0f, 0.0f, 0.25f, 0.26f, 0.28f, 0.50f, 0.50f, 1.0f, 1.0f);
                 }
                 if (h > hn + 0.01f) {
                     float a[3]={x1,y1,hn}, b[3]={x0,y1,hn}, c[3]={x0,y1,h}, d[3]={x1,y1,h};
-                    add_quad(&dv, a, b, c, d, 0.0f,  1.0f, 0.0f, 0.21f, 0.22f, 0.25f);
+                    add_quad_ao(&dv, a, b, c, d, 0.0f,  1.0f, 0.0f, 0.21f, 0.22f, 0.25f, 0.50f, 0.50f, 1.0f, 1.0f);
                 }
                 if (h > he + 0.01f) {
                     float a[3]={x1,y0,he}, b[3]={x1,y1,he}, c[3]={x1,y1,h}, d[3]={x1,y0,h};
-                    add_quad(&dv, a, b, c, d, 1.0f,  0.0f, 0.0f, 0.23f, 0.24f, 0.27f);
+                    add_quad_ao(&dv, a, b, c, d, 1.0f,  0.0f, 0.0f, 0.23f, 0.24f, 0.27f, 0.50f, 0.50f, 1.0f, 1.0f);
                 }
                 if (h > hw + 0.01f) {
                     float a[3]={x0,y1,hw}, b[3]={x0,y0,hw}, c[3]={x0,y0,h}, d[3]={x0,y1,h};
-                    add_quad(&dv, a, b, c, d,-1.0f,  0.0f, 0.0f, 0.19f, 0.20f, 0.23f);
+                    add_quad_ao(&dv, a, b, c, d,-1.0f,  0.0f, 0.0f, 0.19f, 0.20f, 0.23f, 0.50f, 0.50f, 1.0f, 1.0f);
                 }
             }
             if (tile & MK_TILE_HIGH_COVER) {
-                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.96f, 0.96f, 2.22f, 0.56f, 0.55f, 0.53f, 1.12f, 0.62f);
+                add_box_ao(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.96f, 0.96f, 2.22f, 0.56f, 0.55f, 0.53f, 1.12f, 0.62f, 0.62f);
                 add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 2.22f, 1.00f, 1.00f, 0.18f, 0.66f, 0.64f, 0.60f, 1.08f, 0.72f);
                 add_box(&dv, x0 + 0.5f, y0 + 0.5f, h, 1.00f, 1.00f, 0.16f, 0.22f, 0.22f, 0.23f, 1.0f, 0.8f);
             } else if (tile & MK_TILE_LOW_COVER) {
-                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.88f, 0.64f, 0.82f, 0.68f, 0.48f, 0.26f, 1.15f, 0.64f);
+                add_box_ao(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.88f, 0.64f, 0.82f, 0.68f, 0.48f, 0.26f, 1.15f, 0.64f, 0.66f);
                 add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.82f, 0.92f, 0.68f, 0.13f, 0.78f, 0.58f, 0.34f, 1.06f, 0.72f);
                 add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.25f, 0.90f, 0.12f, 0.30f, 0.34f, 0.28f, 0.22f, 1.0f, 0.8f);
             }
