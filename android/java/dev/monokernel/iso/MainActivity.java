@@ -8,8 +8,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -68,6 +70,7 @@ public class MainActivity extends Activity {
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             getWindow().setAttributes(lp);
         }
+        requestMaxRefreshRate();
 
         final boolean autoBench = getIntent() != null && getIntent().getBooleanExtra("bench", false);
 
@@ -86,6 +89,7 @@ public class MainActivity extends Activity {
                 viewW = Math.max(1, width);
                 viewH = Math.max(1, height);
                 nativeResize(viewW, viewH);
+                runOnUiThread(MainActivity.this::applySurfaceFrameRate);
             }
             @Override public void onDrawFrame(GL10 gl) {
                 nativeDraw();
@@ -228,10 +232,51 @@ public class MainActivity extends Activity {
         return super.onTouchEvent(ev);
     }
 
+    private float targetRefreshHz = 120.0f;
+
+    @SuppressWarnings("deprecation")
+    private void requestMaxRefreshRate() {
+        Display d = (android.os.Build.VERSION.SDK_INT >= 30)
+                ? getDisplay()
+                : getWindowManager().getDefaultDisplay();
+        if (d == null) return;
+        Display.Mode cur = d.getMode();
+        Display.Mode best = cur;
+        for (Display.Mode m : d.getSupportedModes()) {
+            if (m.getPhysicalWidth() == cur.getPhysicalWidth()
+                    && m.getPhysicalHeight() == cur.getPhysicalHeight()
+                    && m.getRefreshRate() > best.getRefreshRate()) {
+                best = m;
+            }
+        }
+        targetRefreshHz = best.getRefreshRate();
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        if (lp.preferredDisplayModeId != best.getModeId()) {
+            lp.preferredDisplayModeId = best.getModeId();
+            lp.preferredRefreshRate = best.getRefreshRate();
+            getWindow().setAttributes(lp);
+        }
+    }
+
+    private void applySurfaceFrameRate() {
+        if (glView == null || glView.getHolder() == null) return;
+        Surface s = glView.getHolder().getSurface();
+        if (s == null || !s.isValid()) return;
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            s.setFrameRate(targetRefreshHz,
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    Surface.CHANGE_FRAME_RATE_ALWAYS);
+        } else if (android.os.Build.VERSION.SDK_INT >= 30) {
+            s.setFrameRate(targetRefreshHz, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
         hideSystemUI();
+        requestMaxRefreshRate();
         glView.onResume();
+        applySurfaceFrameRate();
         uiHandler.post(hudTick);
     }
 
