@@ -164,7 +164,7 @@ struct MK_Renderer {
     /* Pre-allocated CPU staging arrays (zero mallocs per frame!) */
     MK_Instance *sorted_inst;
     MK_Instance *marker_inst;
-    MK_Instance  overlay_inst[128];
+    MK_Instance  overlay_inst[MK_MAX_OVERLAY];
     uint32_t     overlay_count;
     uint32_t    *tile_colors;
     uint32_t     tile_color_count;
@@ -1125,6 +1125,135 @@ static void build_enemy_mesh(DynVec *dv) {
     }
 }
 
+/* Sculpted arachnid xenomorph alien (facing +X, low menacing silhouette).
+ * Neutral carapace <= 0.65 lum so rgba_tint drives species palette; eyes/sacs glow. */
+static void build_alien_bug_mesh(DynVec *dv) {
+    const float c_dark[3]  = { 0.24f, 0.24f, 0.26f };
+    const float c_mid[3]   = { 0.42f, 0.42f, 0.45f };
+    const float c_shell[3] = { 0.56f, 0.56f, 0.59f };
+    const float c_ridge[3] = { 0.65f, 0.65f, 0.66f };
+    const float c_claw[3]  = { 0.34f, 0.33f, 0.35f };
+    const float c_glow[3]  = { 0.96f, 1.00f, 0.94f };
+
+    /* Bulbous segmented abdomen + glowing bio-sacs + tail stinger */
+    add_ellipsoid(dv, -0.34f, 0.0f, 0.34f, 0.30f, 0.25f, 0.21f, -0.18f, 0.0f, 14, 8, c_dark, c_shell);
+    add_ellipsoid(dv, -0.22f, 0.0f, 0.44f, 0.14f, 0.20f, 0.12f, -0.10f, 0.0f, 10, 6, c_mid, c_ridge);
+    add_ellipsoid(dv, -0.44f, 0.0f, 0.43f, 0.10f, 0.14f, 0.08f, -0.25f, 0.0f, 10, 5, c_glow, c_glow);
+    add_ellipsoid(dv, -0.31f,  0.17f, 0.41f, 0.055f, 0.050f, 0.045f, 0.0f, 0.0f, 8, 4, c_glow, c_glow);
+    add_ellipsoid(dv, -0.31f, -0.17f, 0.41f, 0.055f, 0.050f, 0.045f, 0.0f, 0.0f, 8, 4, c_glow, c_glow);
+    {
+        float st0[3] = { -0.58f, 0.0f, 0.38f }, st1[3] = { -0.70f, 0.0f, 0.56f };
+        add_smooth_tube(dv, st0, st1, 0.065f, 0.015f, 8, 2, c_mid, c_ridge, 1, 1);
+    }
+
+    /* Thorax carapace & dorsal ridges */
+    add_ellipsoid(dv, 0.05f, 0.0f, 0.32f, 0.23f, 0.20f, 0.15f, 0.06f, 0.0f, 12, 7, c_dark, c_shell);
+    add_ellipsoid(dv, 0.02f, 0.0f, 0.46f, 0.16f, 0.10f, 0.065f, 0.10f, 0.0f, 10, 5, c_mid, c_ridge);
+
+    /* Wedge head, twin mandibles, glowing clustered eyes */
+    add_ellipsoid(dv, 0.30f, 0.0f, 0.30f, 0.15f, 0.14f, 0.11f, 0.14f, 0.0f, 12, 7, c_dark, c_shell);
+    add_ellipsoid(dv, 0.39f,  0.075f, 0.35f, 0.036f, 0.028f, 0.028f, 0.0f, 0.0f, 8, 4, c_glow, c_glow);
+    add_ellipsoid(dv, 0.39f, -0.075f, 0.35f, 0.036f, 0.028f, 0.028f, 0.0f, 0.0f, 8, 4, c_glow, c_glow);
+    add_ellipsoid(dv, 0.42f,  0.032f, 0.33f, 0.024f, 0.020f, 0.020f, 0.0f, 0.0f, 6, 4, c_glow, c_glow);
+    add_ellipsoid(dv, 0.42f, -0.032f, 0.33f, 0.024f, 0.020f, 0.020f, 0.0f, 0.0f, 6, 4, c_glow, c_glow);
+    {
+        float ml0[3] = { 0.38f,  0.10f, 0.25f }, ml1[3] = { 0.56f,  0.12f, 0.22f }, ml2[3] = { 0.65f,  0.04f, 0.21f };
+        float mr0[3] = { 0.38f, -0.10f, 0.25f }, mr1[3] = { 0.56f, -0.12f, 0.22f }, mr2[3] = { 0.65f, -0.04f, 0.21f };
+        add_capsule_seg(dv, ml0, ml1, 0.036f, 0.026f, 6, c_claw, c_ridge);
+        add_smooth_tube(dv, ml1, ml2, 0.026f, 0.008f, 6, 1, c_ridge, c_glow, 0, 1);
+        add_capsule_seg(dv, mr0, mr1, 0.036f, 0.026f, 6, c_claw, c_ridge);
+        add_smooth_tube(dv, mr1, mr2, 0.026f, 0.008f, 6, 1, c_ridge, c_glow, 0, 1);
+    }
+
+    /* 6 jointed arachnid legs (3 pairs) */
+    for (int side = -1; side <= 1; side += 2) {
+        float sy = (float)side;
+        const float legs[3][9] = {
+            {  0.18f, 0.16f, 0.30f,   0.36f, 0.38f, 0.44f,   0.50f, 0.46f, 0.03f },
+            {  0.02f, 0.18f, 0.31f,   0.04f, 0.45f, 0.48f,   0.06f, 0.56f, 0.03f },
+            { -0.16f, 0.17f, 0.30f,  -0.34f, 0.42f, 0.46f,  -0.48f, 0.50f, 0.03f }
+        };
+        for (int k = 0; k < 3; ++k) {
+            float hip[3]  = { legs[k][0], sy * legs[k][1], legs[k][2] };
+            float knee[3] = { legs[k][3], sy * legs[k][4], legs[k][5] };
+            float foot[3] = { legs[k][6], sy * legs[k][7], legs[k][8] };
+            add_capsule_seg(dv, hip, knee, 0.042f, 0.034f, 6, c_mid, c_shell);
+            add_smooth_tube(dv, knee, foot, 0.034f, 0.014f, 6, 2, c_shell, c_claw, 0, 1);
+        }
+    }
+}
+
+/* Sculpted hulking alien brute / hive matriarch (facing +X, broader imposing silhouette). */
+static void build_alien_brute_mesh(DynVec *dv) {
+    const float c_dark[3]  = { 0.22f, 0.22f, 0.25f };
+    const float c_mid[3]   = { 0.38f, 0.38f, 0.42f };
+    const float c_shell[3] = { 0.54f, 0.54f, 0.58f };
+    const float c_ridge[3] = { 0.64f, 0.64f, 0.67f };
+    const float c_claw[3]  = { 0.28f, 0.28f, 0.31f };
+    const float c_glow[3]  = { 0.98f, 0.96f, 0.92f };
+
+    /* Subtle dark stance ring */
+    add_bevel_plinth(dv, 0.0f, 0.0f, 0.00f, 0.032f, 0.48f, 0.42f, 16, c_dark, c_mid);
+
+    /* Heavy digitigrade legs */
+    for (int side = -1; side <= 1; side += 2) {
+        float sy = (float)side;
+        float foot[3] = {  0.08f, sy * 0.24f, 0.08f };
+        float knee[3] = {  0.00f, sy * 0.26f, 0.42f };
+        float hip[3]  = { -0.05f, sy * 0.22f, 0.78f };
+        add_ellipsoid(dv, 0.14f, sy * 0.24f, 0.065f, 0.16f, 0.10f, 0.065f, 0.0f, 0.0f, 10, 5, c_claw, c_mid);
+        add_capsule_seg(dv, foot, knee, 0.095f, 0.105f, 8, c_mid, c_shell);
+        add_capsule_seg(dv, knee, hip,  0.110f, 0.135f, 8, c_dark, c_mid);
+    }
+
+    /* Hunched armored lofted torso + dorsal ridge spines + glowing bio-core */
+    {
+        LoftRing torso[7] = {
+            { 0.66f, -0.08f, 0.20f, 0.27f, 0.70f, c_dark[0],  c_dark[1],  c_dark[2]  },
+            { 0.80f, -0.02f, 0.24f, 0.31f, 0.62f, c_mid[0],   c_mid[1],   c_mid[2]   },
+            { 0.96f,  0.05f, 0.28f, 0.36f, 0.56f, c_shell[0], c_shell[1], c_shell[2] },
+            { 1.14f,  0.09f, 0.30f, 0.38f, 0.54f, c_shell[0], c_shell[1], c_shell[2] },
+            { 1.30f,  0.08f, 0.26f, 0.34f, 0.58f, c_ridge[0], c_ridge[1], c_ridge[2] },
+            { 1.42f,  0.02f, 0.19f, 0.24f, 0.68f, c_mid[0],   c_mid[1],   c_mid[2]   },
+            { 1.50f, -0.04f, 0.13f, 0.16f, 0.80f, c_dark[0],  c_dark[1],  c_dark[2]  }
+        };
+        add_loft(dv, torso, 7, 14, 1, 1);
+    }
+    add_ellipsoid(dv, 0.31f, 0.0f, 1.09f, 0.065f, 0.13f, 0.095f, 0.18f, 0.0f, 10, 6, c_glow, c_glow);
+    add_ellipsoid(dv, -0.22f, 0.0f, 1.24f, 0.085f, 0.12f, 0.14f, -0.35f, 0.0f, 10, 5, c_glow, c_glow);
+    for (int k = 0; k < 4; ++k) {
+        float sa[3] = { -0.14f - (float)k * 0.06f, 0.0f, 1.38f - (float)k * 0.18f };
+        float sb[3] = { -0.34f - (float)k * 0.08f, 0.0f, 1.56f - (float)k * 0.16f };
+        add_smooth_tube(dv, sa, sb, 0.075f, 0.018f, 6, 1, c_shell, c_ridge, 1, 1);
+    }
+
+    /* Crested horned head with glowing visor eyes */
+    add_ellipsoid(dv, 0.24f, 0.0f, 1.44f, 0.22f, 0.19f, 0.16f, 0.14f, 0.0f, 12, 8, c_mid, c_shell);
+    add_ellipsoid(dv, 0.38f,  0.095f, 1.45f, 0.045f, 0.040f, 0.030f, 0.0f, 0.0f, 8, 4, c_glow, c_glow);
+    add_ellipsoid(dv, 0.38f, -0.095f, 1.45f, 0.045f, 0.040f, 0.030f, 0.0f, 0.0f, 8, 4, c_glow, c_glow);
+    for (int side = -1; side <= 1; side += 2) {
+        float sy = (float)side;
+        float h0[3] = { 0.18f, sy * 0.14f, 1.52f };
+        float h1[3] = { 0.00f, sy * 0.25f, 1.72f };
+        float h2[3] = { -0.22f, sy * 0.20f, 1.84f };
+        add_capsule_seg(dv, h0, h1, 0.058f, 0.042f, 6, c_ridge, c_shell);
+        add_smooth_tube(dv, h1, h2, 0.042f, 0.012f, 6, 1, c_shell, c_claw, 0, 1);
+    }
+
+    /* Spiked pauldrons + massive scythe-claw arms */
+    for (int side = -1; side <= 1; side += 2) {
+        float sy = (float)side;
+        float sh[3] = { 0.08f, sy * 0.40f, 1.24f };
+        float el[3] = { 0.24f, sy * 0.48f, 0.90f };
+        float wr[3] = { 0.50f, sy * 0.36f, 0.72f };
+        float cl[3] = { 0.78f, sy * 0.24f, 0.62f };
+        add_ellipsoid(dv, 0.06f, sy * 0.42f, 1.30f, 0.19f, 0.17f, 0.16f, 0.0f, -sy * 0.30f, 10, 6, c_mid, c_ridge);
+        add_capsule_seg(dv, sh, el, 0.115f, 0.100f, 8, c_mid, c_shell);
+        add_capsule_seg(dv, el, wr, 0.100f, 0.082f, 8, c_shell, c_mid);
+        add_smooth_tube(dv, wr, cl, 0.072f, 0.016f, 6, 2, c_claw, c_glow, 1, 1);
+    }
+}
+
 static void build_mega_meshes(MK_Renderer *r) {
     DynVec dv;
     memset(&dv, 0, sizeof(dv));
@@ -1153,6 +1282,34 @@ static void build_mega_meshes(MK_Renderer *r) {
     r->slices[MK_MESH_MARKER].index_offset = dv.icount;
     add_octahedron(&dv, 1.88f, 0.20f, 0.22f, 1.0f, 1.0f, 1.0f);
     r->slices[MK_MESH_MARKER].index_count = dv.icount - r->slices[MK_MESH_MARKER].index_offset;
+
+    /* 5: Unit sphere centered at z=0 (radius 0.5) for grenades, explosions, orbs, flares */
+    r->slices[MK_MESH_SPHERE].index_offset = dv.icount;
+    {
+        const float w0[3] = { 0.86f, 0.86f, 0.88f };
+        const float w1[3] = { 1.00f, 1.00f, 1.00f };
+        add_ellipsoid(&dv, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 0.0f, 0.0f, 14, 10, w0, w1);
+    }
+    r->slices[MK_MESH_SPHERE].index_count = dv.icount - r->slices[MK_MESH_SPHERE].index_offset;
+
+    /* 6: Flat ground disc z=0..0.06 (radius 0.5) for mines, player rings, blast zones, beacons */
+    r->slices[MK_MESH_DISC].index_offset = dv.icount;
+    {
+        const float d0[3] = { 0.88f, 0.88f, 0.90f };
+        const float d1[3] = { 1.00f, 1.00f, 1.00f };
+        add_bevel_plinth(&dv, 0.0f, 0.0f, 0.0f, 0.06f, 0.50f, 0.46f, 24, d0, d1);
+    }
+    r->slices[MK_MESH_DISC].index_count = dv.icount - r->slices[MK_MESH_DISC].index_offset;
+
+    /* 7: Sculpted arachnid alien bug (facing +X) */
+    r->slices[MK_MESH_ALIEN_BUG].index_offset = dv.icount;
+    build_alien_bug_mesh(&dv);
+    r->slices[MK_MESH_ALIEN_BUG].index_count = dv.icount - r->slices[MK_MESH_ALIEN_BUG].index_offset;
+
+    /* 8: Sculpted hulking alien brute / matriarch (facing +X) */
+    r->slices[MK_MESH_ALIEN_BRUTE].index_offset = dv.icount;
+    build_alien_brute_mesh(&dv);
+    r->slices[MK_MESH_ALIEN_BRUTE].index_count = dv.icount - r->slices[MK_MESH_ALIEN_BRUTE].index_offset;
 
     glGenVertexArrays(1, &r->empty_vao);
     glGenVertexArrays(1, &r->mega_vao);
@@ -1963,7 +2120,7 @@ void mk_renderer_set_overlay(MK_Renderer *r, const MK_Instance *inst, uint32_t c
         r->overlay_count = 0u;
         return;
     }
-    if (count > 128u) count = 128u;
+    if (count > MK_MAX_OVERLAY) count = MK_MAX_OVERLAY;
     memcpy(r->overlay_inst, inst, (size_t)count * sizeof(MK_Instance));
     r->overlay_count = count;
 }
@@ -2295,7 +2452,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         glActiveTexture(GL_TEXTURE0);
     }
 
-    /* Bucket MK_Instance[] by mesh_id + cover shield markers */
+    /* Bucket MK_Instance[] by mesh_id + optional cover shield markers */
     memset(r->mesh_counts, 0, sizeof(r->mesh_counts));
     for (uint32_t i = 0u; i < inst_n; ++i) {
         const MK_Instance *in = &w->instances[i];
@@ -2303,7 +2460,9 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         uint8_t fl = (uint8_t)(in->flags_team & 0xFFu);
         uint8_t tm = (uint8_t)(in->flags_team >> 8);
         r->mesh_counts[mid]++;
-        if (tm != MK_TEAM_PROJECTILE && (fl & MK_ENT_IN_COVER) && marker_cnt < r->max_instances) {
+        if (!(r->flags & MK_RF_NO_COVER_MARKERS) &&
+            tm != MK_TEAM_PROJECTILE && (fl & MK_ENT_IN_COVER) &&
+            (inst_n + marker_cnt) < r->max_instances) {
             MK_Instance *m = &r->marker_inst[marker_cnt++];
             *m = *in;
             m->scale     = 1.0f;
@@ -2314,10 +2473,15 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
     }
     if (r->overlay_count > 0u) {
         for (uint32_t i = 0u; i < r->overlay_count && (inst_n + marker_cnt) < r->max_instances; ++i) {
-            r->marker_inst[marker_cnt++] = r->overlay_inst[i];
+            MK_Instance ov = r->overlay_inst[i];
+            if (ov.mesh_id >= MK_MESH_COUNT) ov.mesh_id = MK_MESH_MARKER;
+            r->marker_inst[marker_cnt++] = ov;
         }
     }
-    r->mesh_counts[MK_MESH_MARKER] += marker_cnt;
+    for (uint32_t i = 0u; i < marker_cnt; ++i) {
+        uint16_t mid = r->marker_inst[i].mesh_id;
+        r->mesh_counts[mid < MK_MESH_COUNT ? mid : MK_MESH_MARKER]++;
+    }
     {
         uint32_t off = 0u;
         for (uint32_t m = 0u; m < MK_MESH_COUNT; ++m) {
@@ -2337,7 +2501,9 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         r->sorted_inst[r->mesh_cursors[mid]++] = dst;
     }
     for (uint32_t i = 0u; i < marker_cnt; ++i) {
-        r->sorted_inst[r->mesh_cursors[MK_MESH_MARKER]++] = r->marker_inst[i];
+        uint16_t mid = r->marker_inst[i].mesh_id;
+        if (mid >= MK_MESH_COUNT) mid = MK_MESH_MARKER;
+        r->sorted_inst[r->mesh_cursors[mid]++] = r->marker_inst[i];
     }
 
     glViewport(0, 0, viewport_w, viewport_h);
