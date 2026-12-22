@@ -951,6 +951,7 @@ void mk_step_fused_soa(MK_World *w, float dt) {
         tx = clampi((int32_t)x, 0, (int32_t)mw - 1);
         ty = clampi((int32_t)y, 0, (int32_t)mh - 1);
         tile_idx = (uint32_t)ty * mw + (uint32_t)tx;
+        fl &= (uint8_t)~MK_ENT_VISIBLE;
         if (tm == MK_TEAM_SQUAD || mk_bitset_test(w->visible_bits, tile_idx)) {
             fl |= MK_ENT_VISIBLE;
             ++vis_ents;
@@ -1139,6 +1140,7 @@ void mk_step_baseline_aos(MK_World *w, float dt) {
         tx = clampi((int32_t)e->px, 0, (int32_t)mw - 1);
         ty = clampi((int32_t)e->py, 0, (int32_t)mh - 1);
         tile_idx = (uint32_t)ty * mw + (uint32_t)tx;
+        e->flags &= (uint8_t)~MK_ENT_VISIBLE;
         if (e->team == MK_TEAM_SQUAD || mk_bitset_test(w->visible_bits, tile_idx)) {
             e->flags |= MK_ENT_VISIBLE;
             ++vis_ents;
