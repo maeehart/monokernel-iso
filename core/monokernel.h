@@ -68,12 +68,16 @@ enum {
 
 /* ---- Procedural 3D mesh IDs (unified mega VBO/IBO) ---- */
 enum {
-    MK_MESH_BOX        = 0,
-    MK_MESH_RANGER     = 1,
-    MK_MESH_ENEMY      = 2,
-    MK_MESH_PROJECTILE = 3,
-    MK_MESH_MARKER     = 4,
-    MK_MESH_COUNT      = 5
+    MK_MESH_BOX         = 0,
+    MK_MESH_RANGER      = 1,
+    MK_MESH_ENEMY       = 2,
+    MK_MESH_PROJECTILE  = 3,
+    MK_MESH_MARKER      = 4,
+    MK_MESH_SPHERE      = 5,
+    MK_MESH_DISC        = 6,
+    MK_MESH_ALIEN_BUG   = 7,
+    MK_MESH_ALIEN_BRUTE = 8,
+    MK_MESH_COUNT       = 9
 };
 
 /* ---- Compact damage / hit event (16 bytes) ---- */
@@ -341,6 +345,9 @@ uint64_t mk_aos_hash(const MK_World *w);
 
 /* ---- Utility: mark static 3D terrain mesh clean after GPU re-bake ---- */
 void mk_clear_dirty_atlas_bits(MK_World *w);
+
+/* ---- Utility: temporarily reveal FoW circle (flares, blasts, muzzle flashes) ---- */
+void mk_reveal_circle(MK_World *w, float wx, float wy, float radius);
 
 /* ---- Deterministic 3D LoS, zero-alloc A* pathfinding, & tactical turn combat ---- */
 int      mk_has_los_3d(const MK_World *w, float x0, float y0, float z0, float x1, float y1, float z1);

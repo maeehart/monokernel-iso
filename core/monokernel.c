@@ -528,6 +528,31 @@ void mk_clear_dirty_atlas_bits(MK_World *w) {
     w->stats.dirty_tiles = 0u;
 }
 
+void mk_reveal_circle(MK_World *w, float wx, float wy, float radius) {
+    int32_t mw, mh, x0, x1, y0, y1, cx, cy;
+    float r2;
+    if (!w || radius <= 0.0f) return;
+    mw = (int32_t)w->cfg.map_w;
+    mh = (int32_t)w->cfg.map_h;
+    r2 = radius * radius;
+    x0 = clampi((int32_t)floorf(wx - radius), 0, mw - 1);
+    x1 = clampi((int32_t)ceilf(wx + radius),  0, mw - 1);
+    y0 = clampi((int32_t)floorf(wy - radius), 0, mh - 1);
+    y1 = clampi((int32_t)ceilf(wy + radius),  0, mh - 1);
+    for (cy = y0; cy <= y1; ++cy) {
+        float dy = ((float)cy + 0.5f) - wy;
+        float dy2 = dy * dy;
+        for (cx = x0; cx <= x1; ++cx) {
+            float dx = ((float)cx + 0.5f) - wx;
+            if (dx * dx + dy2 <= r2) {
+                uint32_t idx = (uint32_t)cy * (uint32_t)mw + (uint32_t)cx;
+                mk_bitset_set(w->visible_bits, idx);
+                mk_bitset_set(w->explored_bits, idx);
+            }
+        }
+    }
+}
+
 uint32_t mk_spawn_entity(
     MK_World *w,
     float px, float py, float pz,
@@ -903,7 +928,9 @@ void mk_step_fused_soa(MK_World *w, float dt) {
                     tj = team[j];
 
                     if (tm == MK_TEAM_PROJECTILE) {
+                        uint32_t owner = w->cold[i].owner_id;
                         if (tj == MK_TEAM_PROJECTILE || !(flags[j] & MK_ENT_ALIVE)) continue;
+                        if (owner != UINT32_MAX && owner < n && (j == owner || tj == team[owner])) continue;
                         dx = px[j] - x;
                         dy = py[j] - y;
                         min_d = ri + radius[j];
@@ -1092,7 +1119,9 @@ void mk_step_baseline_aos(MK_World *w, float dt) {
                     float dx, dy, d2, min_d;
                     if (j == i) continue;
                     if (e->team == MK_TEAM_PROJECTILE) {
+                        uint32_t owner = e->cold.owner_id;
                         if (o->team == MK_TEAM_PROJECTILE || !(o->flags & MK_ENT_ALIVE)) continue;
+                        if (owner != UINT32_MAX && owner < n && (j == owner || o->team == ents[owner].team)) continue;
                         dx = o->px - e->px; dy = o->py - e->py;
                         min_d = e->radius + o->radius;
                         d2 = dx * dx + dy * dy;

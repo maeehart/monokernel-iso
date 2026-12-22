@@ -375,6 +375,51 @@ static int test_arena_snapshot_replay(void) {
     return 0;
 }
 
+static int test_projectile_ownership_and_reveal(void) {
+    MK_Config cfg = { 64u, 32u, 32u, 16u, 16u, 2.0f, 64u, MK_MODE_REALTIME };
+    size_t req = mk_required_bytes(&cfg, 0);
+    void *mem = malloc(req);
+    MK_World w;
+    uint32_t p1, p2, enemy, proj_sq, proj_legacy;
+
+    CHECK(mem && mk_world_init(&w, &cfg, mem, req, 0), "ownership init failed");
+
+    p1 = mk_spawn_entity(&w, 10.5f, 10.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.45f, 100.0f, 8.0f,
+                         MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+    p2 = mk_spawn_entity(&w, 11.2f, 10.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.45f, 100.0f, 8.0f,
+                         MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+    enemy = mk_spawn_entity(&w, 12.1f, 10.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.45f, 100.0f, 0.0f,
+                            MK_TEAM_ENEMY, 0u, MK_MESH_ALIEN_BUG, 1u);
+
+    proj_sq = mk_spawn_entity(&w, 10.5f, 10.5f, 0.1f, 60.0f, 0.0f, 0.0f, 0.3f, 1.0f, 0.0f,
+                              MK_TEAM_PROJECTILE, 0u, MK_MESH_PROJECTILE, 2u);
+    w.cold[proj_sq].owner_id = p1;
+    w.cold[proj_sq].damage   = 25.0f;
+
+    for (int t = 0; t < 5; ++t) mk_step_fused_soa(&w, 1.0f / 60.0f);
+    CHECK(fabsf(w.hp[p1] - 100.0f) < 1e-4f, "owned projectile must never hit shooter");
+    CHECK(fabsf(w.hp[p2] - 100.0f) < 1e-4f, "owned projectile must skip same-team ally");
+    CHECK(w.hp[enemy] < 100.0f, "owned projectile must hit opposing team");
+
+    /* Legacy owner_id == UINT32_MAX still hits any non-projectile entity */
+    proj_legacy = mk_spawn_entity(&w, 10.5f, 10.5f, 0.1f, 0.0f, 0.0f, 0.0f, 0.3f, 1.0f, 0.0f,
+                                  MK_TEAM_PROJECTILE, 0u, MK_MESH_PROJECTILE, 2u);
+    w.cold[proj_legacy].damage = 10.0f;
+    mk_step_fused_soa(&w, 1.0f / 60.0f);
+    CHECK(w.hp[p1] < 100.0f, "legacy unowned projectile must preserve hit-all behavior");
+
+    /* mk_reveal_circle sets visible & explored bits within radius only */
+    memset(w.visible_bits, 0, (size_t)w.bitset_words * sizeof(uint64_t));
+    memset(w.explored_bits, 0, (size_t)w.bitset_words * sizeof(uint64_t));
+    mk_reveal_circle(&w, 25.5f, 25.5f, 2.5f);
+    CHECK(mk_bitset_test(w.visible_bits, 25u * 32u + 25u) == 1, "center tile must be visible");
+    CHECK(mk_bitset_test(w.explored_bits, 25u * 32u + 27u) == 1, "in-radius tile must be explored");
+    CHECK(mk_bitset_test(w.visible_bits, 20u * 32u + 20u) == 0, "far tile must stay hidden");
+
+    free(mem);
+    return 0;
+}
+
 int main(void) {
     if (test_struct_packing_and_arena() != 0) return 1;
     if (test_3d_camera_orbit_frustum_and_pick() != 0) return 1;
@@ -383,6 +428,7 @@ int main(void) {
     if (test_astar_pathfinding() != 0) return 1;
     if (test_tactical_combat_and_ai() != 0) return 1;
     if (test_arena_snapshot_replay() != 0) return 1;
-    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay)\n");
+    if (test_projectile_ownership_and_reveal() != 0) return 1;
+    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay, projectile ownership/reveal)\n");
     return 0;
 }
