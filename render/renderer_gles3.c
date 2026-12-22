@@ -304,24 +304,6 @@ static void add_box_ao(
     add_quad_ao(dv, p010, p000, p001, p011, -1.0f,  0.0f,  0.0f, dr, dg, db, ao_base, ao_base, 1.0f, 1.0f);
 }
 
-static void add_disc(DynVec *dv, float cx, float cy, float z, float rad, int segs, float r, float g, float b) {
-    uint32_t center;
-    if (!dv_reserve_v(dv, (uint32_t)(segs + 1)) || !dv_reserve_i(dv, (uint32_t)(segs * 3))) return;
-    center = dv->vcount++;
-    dv->verts[center] = (MeshVert){ cx, cy, z, 0.0f, 0.0f, 1.0f, r, g, b };
-    for (int i = 0; i < segs; ++i) {
-        float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
-        dv->verts[dv->vcount++] = (MeshVert){ cx + cosf(a) * rad, cy + sinf(a) * rad, z, 0.0f, 0.0f, 1.0f, r, g, b };
-    }
-    for (int i = 0; i < segs; ++i) {
-        uint32_t a = center + 1u + (uint32_t)i;
-        uint32_t c = center + 1u + (uint32_t)((i + 1) % segs);
-        dv->inds[dv->icount++] = center;
-        dv->inds[dv->icount++] = a;
-        dv->inds[dv->icount++] = c;
-    }
-}
-
 static void add_octahedron(DynVec *dv, float cz, float rad, float h, float r, float g, float b) {
     float top[3] = { 0.0f, 0.0f, cz + h };
     float bot[3] = { 0.0f, 0.0f, cz - h };
@@ -351,6 +333,798 @@ static void add_octahedron(DynVec *dv, float cz, float rad, float h, float r, fl
     }
 }
 
+/* ---- Smooth procedural miniature helpers (used only once at init) ---- */
+static void vec3_norm(float v[3]) {
+    float l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (l > 1e-6f) { v[0] /= l; v[1] /= l; v[2] /= l; }
+    else { v[0] = 0.0f; v[1] = 0.0f; v[2] = 1.0f; }
+}
+
+static void vec3_lerp(const float a[3], const float b[3], float t, float out[3]) {
+    out[0] = a[0] + (b[0] - a[0]) * t;
+    out[1] = a[1] + (b[1] - a[1]) * t;
+    out[2] = a[2] + (b[2] - a[2]) * t;
+}
+
+static void add_tri(
+    DynVec *dv,
+    const float p0[3], const float p1[3], const float p2[3],
+    const float n0[3], const float n1[3], const float n2[3],
+    const float c0[3], const float c1[3], const float c2[3]
+) {
+    uint32_t b;
+    if (!dv_reserve_v(dv, 3u) || !dv_reserve_i(dv, 3u)) return;
+    b = dv->vcount;
+    dv->verts[b + 0u] = (MeshVert){ p0[0], p0[1], p0[2], n0[0], n0[1], n0[2], c0[0], c0[1], c0[2] };
+    dv->verts[b + 1u] = (MeshVert){ p1[0], p1[1], p1[2], n1[0], n1[1], n1[2], c1[0], c1[1], c1[2] };
+    dv->verts[b + 2u] = (MeshVert){ p2[0], p2[1], p2[2], n2[0], n2[1], n2[2], c2[0], c2[1], c2[2] };
+    dv->vcount += 3u;
+    dv->inds[dv->icount++] = b + 0u;
+    dv->inds[dv->icount++] = b + 1u;
+    dv->inds[dv->icount++] = b + 2u;
+}
+
+static void add_bevel_plinth(
+    DynVec *dv, float cx, float cy, float z0, float z1,
+    float r_bot, float r_top, int segs,
+    const float c_bot[3], const float c_top[3]
+) {
+    uint32_t base_bot, base_top, c_b_idx, c_t_idx;
+    float sl_r = z1 - z0, sl_z = r_bot - r_top;
+    float sll = sqrtf(sl_r * sl_r + sl_z * sl_z);
+    if (sll > 1e-6f) { sl_r /= sll; sl_z /= sll; }
+    if (!dv_reserve_v(dv, (uint32_t)(segs * 4 + 2)) || !dv_reserve_i(dv, (uint32_t)(segs * 12))) return;
+
+    /* Side skirt */
+    base_bot = dv->vcount;
+    for (int i = 0; i < segs; ++i) {
+        float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+        float ca = cosf(a), sa = sinf(a);
+        dv->verts[dv->vcount++] = (MeshVert){ cx + ca * r_bot, cy + sa * r_bot, z0, ca * sl_r, sa * sl_r, sl_z, c_bot[0], c_bot[1], c_bot[2] };
+    }
+    base_top = dv->vcount;
+    for (int i = 0; i < segs; ++i) {
+        float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+        float ca = cosf(a), sa = sinf(a);
+        dv->verts[dv->vcount++] = (MeshVert){ cx + ca * r_top, cy + sa * r_top, z1, ca * sl_r, sa * sl_r, sl_z, c_top[0], c_top[1], c_top[2] };
+    }
+    for (int i = 0; i < segs; ++i) {
+        uint32_t ni = (uint32_t)((i + 1) % segs);
+        uint32_t a0 = base_bot + (uint32_t)i, a1 = base_bot + ni;
+        uint32_t b0 = base_top + (uint32_t)i, b1 = base_top + ni;
+        dv->inds[dv->icount++] = a0; dv->inds[dv->icount++] = a1; dv->inds[dv->icount++] = b1;
+        dv->inds[dv->icount++] = a0; dv->inds[dv->icount++] = b1; dv->inds[dv->icount++] = b0;
+    }
+
+    /* Top cap */
+    c_t_idx = dv->vcount++;
+    dv->verts[c_t_idx] = (MeshVert){ cx, cy, z1, 0.0f, 0.0f, 1.0f, c_top[0] * 0.72f, c_top[1] * 0.72f, c_top[2] * 0.72f };
+    base_top = dv->vcount;
+    for (int i = 0; i < segs; ++i) {
+        float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+        dv->verts[dv->vcount++] = (MeshVert){ cx + cosf(a) * r_top, cy + sinf(a) * r_top, z1, 0.0f, 0.0f, 1.0f, c_top[0], c_top[1], c_top[2] };
+    }
+    for (int i = 0; i < segs; ++i) {
+        uint32_t ni = (uint32_t)((i + 1) % segs);
+        dv->inds[dv->icount++] = c_t_idx;
+        dv->inds[dv->icount++] = base_top + (uint32_t)i;
+        dv->inds[dv->icount++] = base_top + ni;
+    }
+
+    /* Bottom cap */
+    c_b_idx = dv->vcount++;
+    dv->verts[c_b_idx] = (MeshVert){ cx, cy, z0, 0.0f, 0.0f, -1.0f, c_bot[0] * 0.65f, c_bot[1] * 0.65f, c_bot[2] * 0.65f };
+    base_bot = dv->vcount;
+    for (int i = 0; i < segs; ++i) {
+        float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+        dv->verts[dv->vcount++] = (MeshVert){ cx + cosf(a) * r_bot, cy + sinf(a) * r_bot, z0, 0.0f, 0.0f, -1.0f, c_bot[0] * 0.65f, c_bot[1] * 0.65f, c_bot[2] * 0.65f };
+    }
+    for (int i = 0; i < segs; ++i) {
+        uint32_t ni = (uint32_t)((i + 1) % segs);
+        dv->inds[dv->icount++] = c_b_idx;
+        dv->inds[dv->icount++] = base_bot + ni;
+        dv->inds[dv->icount++] = base_bot + (uint32_t)i;
+    }
+}
+
+static void add_smooth_tube(
+    DynVec *dv,
+    const float p0[3], const float p1[3],
+    float r0, float r1, int segs, int rings,
+    const float c0[3], const float c1[3],
+    int cap0, int cap1
+) {
+    float d[3] = { p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2] };
+    float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    float up[3], u[3], v[3];
+    float sl_r, sl_d, sll;
+    uint32_t base;
+
+    if (len < 1e-5f || segs < 3 || rings < 1) return;
+    d[0] /= len; d[1] /= len; d[2] /= len;
+    if (fabsf(d[2]) < 0.90f) { up[0] = 0.0f; up[1] = 0.0f; up[2] = 1.0f; }
+    else { up[0] = 1.0f; up[1] = 0.0f; up[2] = 0.0f; }
+    /* u = normalize(up x d), v = d x u => (u, v, d) right-handed */
+    u[0] = up[1] * d[2] - up[2] * d[1];
+    u[1] = up[2] * d[0] - up[0] * d[2];
+    u[2] = up[0] * d[1] - up[1] * d[0];
+    vec3_norm(u);
+    v[0] = d[1] * u[2] - d[2] * u[1];
+    v[1] = d[2] * u[0] - d[0] * u[2];
+    v[2] = d[0] * u[1] - d[1] * u[0];
+
+    sl_r = len; sl_d = r0 - r1;
+    sll = sqrtf(sl_r * sl_r + sl_d * sl_d);
+    sl_r /= sll; sl_d /= sll;
+
+    if (!dv_reserve_v(dv, (uint32_t)((rings + 1) * segs + (cap0 ? segs + 1 : 0) + (cap1 ? segs + 1 : 0))) ||
+        !dv_reserve_i(dv, (uint32_t)(rings * segs * 6 + (cap0 ? segs * 3 : 0) + (cap1 ? segs * 3 : 0)))) {
+        return;
+    }
+
+    base = dv->vcount;
+    for (int j = 0; j <= rings; ++j) {
+        float t = (float)j / (float)rings;
+        float rad = r0 + (r1 - r0) * t;
+        float cp[3], col[3];
+        vec3_lerp(p0, p1, t, cp);
+        vec3_lerp(c0, c1, t, col);
+        for (int i = 0; i < segs; ++i) {
+            float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+            float ca = cosf(a), sa = sinf(a);
+            float rx = u[0] * ca + v[0] * sa;
+            float ry = u[1] * ca + v[1] * sa;
+            float rz = u[2] * ca + v[2] * sa;
+            float nx = rx * sl_r + d[0] * sl_d;
+            float ny = ry * sl_r + d[1] * sl_d;
+            float nz = rz * sl_r + d[2] * sl_d;
+            dv->verts[dv->vcount++] = (MeshVert){
+                cp[0] + rx * rad, cp[1] + ry * rad, cp[2] + rz * rad,
+                nx, ny, nz, col[0], col[1], col[2]
+            };
+        }
+    }
+    for (int j = 0; j < rings; ++j) {
+        uint32_t row0 = base + (uint32_t)(j * segs);
+        uint32_t row1 = row0 + (uint32_t)segs;
+        for (int i = 0; i < segs; ++i) {
+            uint32_t ni = (uint32_t)((i + 1) % segs);
+            dv->inds[dv->icount++] = row0 + (uint32_t)i;
+            dv->inds[dv->icount++] = row0 + ni;
+            dv->inds[dv->icount++] = row1 + ni;
+            dv->inds[dv->icount++] = row0 + (uint32_t)i;
+            dv->inds[dv->icount++] = row1 + ni;
+            dv->inds[dv->icount++] = row1 + (uint32_t)i;
+        }
+    }
+
+    if (cap0) {
+        uint32_t ctr = dv->vcount++, ring;
+        dv->verts[ctr] = (MeshVert){ p0[0], p0[1], p0[2], -d[0], -d[1], -d[2], c0[0] * 0.80f, c0[1] * 0.80f, c0[2] * 0.80f };
+        ring = dv->vcount;
+        for (int i = 0; i < segs; ++i) {
+            float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+            float ca = cosf(a), sa = sinf(a);
+            dv->verts[dv->vcount++] = (MeshVert){
+                p0[0] + (u[0] * ca + v[0] * sa) * r0,
+                p0[1] + (u[1] * ca + v[1] * sa) * r0,
+                p0[2] + (u[2] * ca + v[2] * sa) * r0,
+                -d[0], -d[1], -d[2], c0[0] * 0.82f, c0[1] * 0.82f, c0[2] * 0.82f
+            };
+        }
+        for (int i = 0; i < segs; ++i) {
+            uint32_t ni = (uint32_t)((i + 1) % segs);
+            dv->inds[dv->icount++] = ctr;
+            dv->inds[dv->icount++] = ring + ni;
+            dv->inds[dv->icount++] = ring + (uint32_t)i;
+        }
+    }
+    if (cap1) {
+        uint32_t ctr = dv->vcount++, ring;
+        dv->verts[ctr] = (MeshVert){ p1[0], p1[1], p1[2], d[0], d[1], d[2], c1[0] * 0.90f, c1[1] * 0.90f, c1[2] * 0.90f };
+        ring = dv->vcount;
+        for (int i = 0; i < segs; ++i) {
+            float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+            float ca = cosf(a), sa = sinf(a);
+            dv->verts[dv->vcount++] = (MeshVert){
+                p1[0] + (u[0] * ca + v[0] * sa) * r1,
+                p1[1] + (u[1] * ca + v[1] * sa) * r1,
+                p1[2] + (u[2] * ca + v[2] * sa) * r1,
+                d[0], d[1], d[2], c1[0] * 0.90f, c1[1] * 0.90f, c1[2] * 0.90f
+            };
+        }
+        for (int i = 0; i < segs; ++i) {
+            uint32_t ni = (uint32_t)((i + 1) % segs);
+            dv->inds[dv->icount++] = ctr;
+            dv->inds[dv->icount++] = ring + (uint32_t)i;
+            dv->inds[dv->icount++] = ring + ni;
+        }
+    }
+}
+
+static void add_ellipsoid(
+    DynVec *dv,
+    float cx, float cy, float cz,
+    float rx, float ry, float rz,
+    float pitch_y, float roll_x,
+    int segs, int rings,
+    const float c_bot[3], const float c_top[3]
+) {
+    float cp = cosf(pitch_y), sp = sinf(pitch_y);
+    float cr = cosf(roll_x),  sr = sinf(roll_x);
+    uint32_t south, north, base;
+
+    if (segs < 4 || rings < 2) return;
+    if (!dv_reserve_v(dv, (uint32_t)(2 + (rings - 1) * segs)) ||
+        !dv_reserve_i(dv, (uint32_t)(segs * 6 + (rings - 2) * segs * 6))) {
+        return;
+    }
+
+    south = dv->vcount++;
+    {
+        float ny0 = -sr * (-1.0f), nz0 = cr * (-1.0f);
+        float px = sp * nz0, py = ny0, pz = cp * nz0;
+        dv->verts[south] = (MeshVert){ cx + px * rz, cy + py * rz, cz + pz * rz, px, py, pz, c_bot[0], c_bot[1], c_bot[2] };
+    }
+    north = dv->vcount++;
+    {
+        float ny0 = -sr * 1.0f, nz0 = cr * 1.0f;
+        float px = sp * nz0, py = ny0, pz = cp * nz0;
+        dv->verts[north] = (MeshVert){ cx + px * rz, cy + py * rz, cz + pz * rz, px, py, pz, c_top[0], c_top[1], c_top[2] };
+    }
+
+    base = dv->vcount;
+    for (int j = 1; j < rings; ++j) {
+        float t = (float)j / (float)rings;
+        float phi = -0.5f * MK_PI_F + MK_PI_F * t;
+        float cphi = cosf(phi), sphi = sinf(phi);
+        float col[3];
+        vec3_lerp(c_bot, c_top, t, col);
+        for (int i = 0; i < segs; ++i) {
+            float th = (2.0f * MK_PI_F * (float)i) / (float)segs;
+            float cth = cosf(th), sth = sinf(th);
+            float lx = cphi * cth * rx;
+            float ly = cphi * sth * ry;
+            float lz = sphi * rz;
+            float nx = (cphi * cth) / rx;
+            float ny = (cphi * sth) / ry;
+            float nz = sphi / rz;
+            /* Roll X then Pitch Y */
+            float ry1 = cr * ly - sr * lz, rz1 = sr * ly + cr * lz;
+            float px  = cp * lx + sp * rz1, py = ry1, pz = -sp * lx + cp * rz1;
+            float ny1 = cr * ny - sr * nz, nz1 = sr * ny + cr * nz;
+            float n[3] = { cp * nx + sp * nz1, ny1, -sp * nx + cp * nz1 };
+            vec3_norm(n);
+            dv->verts[dv->vcount++] = (MeshVert){ cx + px, cy + py, cz + pz, n[0], n[1], n[2], col[0], col[1], col[2] };
+        }
+    }
+
+    for (int i = 0; i < segs; ++i) {
+        uint32_t ni = (uint32_t)((i + 1) % segs);
+        dv->inds[dv->icount++] = south;
+        dv->inds[dv->icount++] = base + ni;
+        dv->inds[dv->icount++] = base + (uint32_t)i;
+    }
+    for (int j = 0; j < rings - 2; ++j) {
+        uint32_t r0 = base + (uint32_t)(j * segs);
+        uint32_t r1 = r0 + (uint32_t)segs;
+        for (int i = 0; i < segs; ++i) {
+            uint32_t ni = (uint32_t)((i + 1) % segs);
+            dv->inds[dv->icount++] = r0 + (uint32_t)i;
+            dv->inds[dv->icount++] = r0 + ni;
+            dv->inds[dv->icount++] = r1 + ni;
+            dv->inds[dv->icount++] = r0 + (uint32_t)i;
+            dv->inds[dv->icount++] = r1 + ni;
+            dv->inds[dv->icount++] = r1 + (uint32_t)i;
+        }
+    }
+    {
+        uint32_t top_r = base + (uint32_t)((rings - 2) * segs);
+        for (int i = 0; i < segs; ++i) {
+            uint32_t ni = (uint32_t)((i + 1) % segs);
+            dv->inds[dv->icount++] = north;
+            dv->inds[dv->icount++] = top_r + (uint32_t)i;
+            dv->inds[dv->icount++] = top_r + ni;
+        }
+    }
+}
+
+static void add_capsule_seg(
+    DynVec *dv, const float p0[3], const float p1[3],
+    float r0, float r1, int segs,
+    const float c0[3], const float c1[3]
+) {
+    add_smooth_tube(dv, p0, p1, r0, r1, segs, 2, c0, c1, 0, 0);
+    add_ellipsoid(dv, p0[0], p0[1], p0[2], r0, r0, r0, 0.0f, 0.0f, segs, 4, c0, c0);
+    add_ellipsoid(dv, p1[0], p1[1], p1[2], r1, r1, r1, 0.0f, 0.0f, segs, 4, c1, c1);
+}
+
+static void add_visor_arc(
+    DynVec *dv,
+    float cx, float cy, float cz,
+    float rx, float ry, float rz,
+    float pitch_y, float yaw_half,
+    float phi0, float phi1,
+    int segs, int rings,
+    const float col[3]
+) {
+    float cp = cosf(pitch_y), sp = sinf(pitch_y);
+    uint32_t base = dv->vcount;
+    if (!dv_reserve_v(dv, (uint32_t)((rings + 1) * (segs + 1))) ||
+        !dv_reserve_i(dv, (uint32_t)(rings * segs * 6))) {
+        return;
+    }
+    for (int j = 0; j <= rings; ++j) {
+        float tv = (float)j / (float)rings;
+        float phi = phi0 + (phi1 - phi0) * tv;
+        float cphi = cosf(phi), sphi = sinf(phi);
+        for (int i = 0; i <= segs; ++i) {
+            float tu = (float)i / (float)segs;
+            float th = -yaw_half + 2.0f * yaw_half * tu;
+            float cth = cosf(th), sth = sinf(th);
+            float lx = cphi * cth * rx, ly = cphi * sth * ry, lz = sphi * rz;
+            float px = cp * lx + sp * lz, py = ly, pz = -sp * lx + cp * lz;
+            float nx = (cphi * cth) / rx, ny = (cphi * sth) / ry, nz = sphi / rz;
+            float n[3] = { cp * nx + sp * nz, ny, -sp * nx + cp * nz };
+            vec3_norm(n);
+            dv->verts[dv->vcount++] = (MeshVert){ cx + px, cy + py, cz + pz, n[0], n[1], n[2], col[0], col[1], col[2] };
+        }
+    }
+    for (int j = 0; j < rings; ++j) {
+        uint32_t r0 = base + (uint32_t)(j * (segs + 1));
+        uint32_t r1 = r0 + (uint32_t)(segs + 1);
+        for (int i = 0; i < segs; ++i) {
+            dv->inds[dv->icount++] = r0 + (uint32_t)i;
+            dv->inds[dv->icount++] = r0 + (uint32_t)i + 1u;
+            dv->inds[dv->icount++] = r1 + (uint32_t)i + 1u;
+            dv->inds[dv->icount++] = r0 + (uint32_t)i;
+            dv->inds[dv->icount++] = r1 + (uint32_t)i + 1u;
+            dv->inds[dv->icount++] = r1 + (uint32_t)i;
+        }
+    }
+}
+
+typedef struct LoftRing {
+    float z, x_off, rx, ry, sq;
+    float r, g, b;
+} LoftRing;
+
+static void add_loft(DynVec *dv, const LoftRing *rings, int nrings, int segs, int cap_bot, int cap_top) {
+    uint32_t base = dv->vcount;
+    float pos[16][32][3];
+    if (nrings < 2 || nrings > 16 || segs < 4 || segs > 32) return;
+    if (!dv_reserve_v(dv, (uint32_t)(nrings * segs + (cap_bot ? segs + 1 : 0) + (cap_top ? segs + 1 : 0))) ||
+        !dv_reserve_i(dv, (uint32_t)((nrings - 1) * segs * 6 + (cap_bot ? segs * 3 : 0) + (cap_top ? segs * 3 : 0)))) {
+        return;
+    }
+
+    for (int j = 0; j < nrings; ++j) {
+        const LoftRing *rg = &rings[j];
+        for (int i = 0; i < segs; ++i) {
+            float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+            float ca = cosf(a), sa = sinf(a);
+            float ac = fabsf(ca), as = fabsf(sa);
+            float px = rg->x_off + (ac > 1e-6f ? copysignf(powf(ac, rg->sq), ca) : 0.0f) * rg->rx;
+            float py = (as > 1e-6f ? copysignf(powf(as, rg->sq), sa) : 0.0f) * rg->ry;
+            pos[j][i][0] = px; pos[j][i][1] = py; pos[j][i][2] = rg->z;
+        }
+    }
+    for (int j = 0; j < nrings; ++j) {
+        int jp = (j < nrings - 1) ? j + 1 : j;
+        int jm = (j > 0) ? j - 1 : j;
+        const LoftRing *rg = &rings[j];
+        for (int i = 0; i < segs; ++i) {
+            int ip = (i + 1) % segs;
+            int im = (i + segs - 1) % segs;
+            float tx = pos[j][ip][0] - pos[j][im][0];
+            float ty = pos[j][ip][1] - pos[j][im][1];
+            float tz = pos[j][ip][2] - pos[j][im][2];
+            float bx = pos[jp][i][0] - pos[jm][i][0];
+            float by = pos[jp][i][1] - pos[jm][i][1];
+            float bz = pos[jp][i][2] - pos[jm][i][2];
+            float n[3] = { ty * bz - tz * by, tz * bx - tx * bz, tx * by - ty * bx };
+            vec3_norm(n);
+            dv->verts[dv->vcount++] = (MeshVert){
+                pos[j][i][0], pos[j][i][1], pos[j][i][2],
+                n[0], n[1], n[2], rg->r, rg->g, rg->b
+            };
+        }
+    }
+    for (int j = 0; j < nrings - 1; ++j) {
+        uint32_t r0 = base + (uint32_t)(j * segs);
+        uint32_t r1 = r0 + (uint32_t)segs;
+        for (int i = 0; i < segs; ++i) {
+            uint32_t ni = (uint32_t)((i + 1) % segs);
+            dv->inds[dv->icount++] = r0 + (uint32_t)i;
+            dv->inds[dv->icount++] = r0 + ni;
+            dv->inds[dv->icount++] = r1 + ni;
+            dv->inds[dv->icount++] = r0 + (uint32_t)i;
+            dv->inds[dv->icount++] = r1 + ni;
+            dv->inds[dv->icount++] = r1 + (uint32_t)i;
+        }
+    }
+    if (cap_bot) {
+        const LoftRing *rg = &rings[0];
+        uint32_t ctr = dv->vcount++, ring;
+        dv->verts[ctr] = (MeshVert){ rg->x_off, 0.0f, rg->z, 0.0f, 0.0f, -1.0f, rg->r * 0.72f, rg->g * 0.72f, rg->b * 0.72f };
+        ring = dv->vcount;
+        for (int i = 0; i < segs; ++i) {
+            dv->verts[dv->vcount++] = (MeshVert){ pos[0][i][0], pos[0][i][1], pos[0][i][2], 0.0f, 0.0f, -1.0f, rg->r * 0.75f, rg->g * 0.75f, rg->b * 0.75f };
+        }
+        for (int i = 0; i < segs; ++i) {
+            uint32_t ni = (uint32_t)((i + 1) % segs);
+            dv->inds[dv->icount++] = ctr;
+            dv->inds[dv->icount++] = ring + ni;
+            dv->inds[dv->icount++] = ring + (uint32_t)i;
+        }
+    }
+    if (cap_top) {
+        int top = nrings - 1;
+        const LoftRing *rg = &rings[top];
+        uint32_t ctr = dv->vcount++, ring;
+        dv->verts[ctr] = (MeshVert){ rg->x_off, 0.0f, rg->z, 0.0f, 0.0f, 1.0f, rg->r * 0.92f, rg->g * 0.92f, rg->b * 0.92f };
+        ring = dv->vcount;
+        for (int i = 0; i < segs; ++i) {
+            dv->verts[dv->vcount++] = (MeshVert){ pos[top][i][0], pos[top][i][1], pos[top][i][2], 0.0f, 0.0f, 1.0f, rg->r * 0.92f, rg->g * 0.92f, rg->b * 0.92f };
+        }
+        for (int i = 0; i < segs; ++i) {
+            uint32_t ni = (uint32_t)((i + 1) % segs);
+            dv->inds[dv->icount++] = ctr;
+            dv->inds[dv->icount++] = ring + (uint32_t)i;
+            dv->inds[dv->icount++] = ring + ni;
+        }
+    }
+}
+
+static void add_oriented_box(
+    DynVec *dv,
+    const float c[3], const float s[3],
+    float yaw_z, float pitch_y,
+    const float col[3], float top_boost, float bot_darken
+) {
+    float cy = cosf(yaw_z), sy = sinf(yaw_z);
+    float cp = cosf(pitch_y), sp = sinf(pitch_y);
+    float hx = s[0] * 0.5f, hy = s[1] * 0.5f, hz = s[2] * 0.5f;
+    float p[8][3];
+    static const float corners[8][3] = {
+        {-1,-1,-1}, { 1,-1,-1}, { 1, 1,-1}, {-1, 1,-1},
+        {-1,-1, 1}, { 1,-1, 1}, { 1, 1, 1}, {-1, 1, 1}
+    };
+    static const int faces[6][4] = {
+        {4,5,6,7}, {3,2,1,0}, {2,3,7,6}, {0,1,5,4}, {1,2,6,5}, {3,0,4,7}
+    };
+    static const float fn[6][3] = {
+        {0,0,1}, {0,0,-1}, {0,1,0}, {0,-1,0}, {1,0,0}, {-1,0,0}
+    };
+    static const float shade[6] = { 1.0f, 0.0f, 0.90f, 0.98f, 0.95f, 0.80f };
+
+    for (int i = 0; i < 8; ++i) {
+        float lx = corners[i][0] * hx, ly = corners[i][1] * hy, lz = corners[i][2] * hz;
+        float px = cp * lx + sp * lz, py = ly, pz = -sp * lx + cp * lz;
+        p[i][0] = c[0] + cy * px - sy * py;
+        p[i][1] = c[1] + sy * px + cy * py;
+        p[i][2] = c[2] + pz;
+    }
+    for (int f = 0; f < 6; ++f) {
+        float lx = fn[f][0], ly = fn[f][1], lz = fn[f][2];
+        float nx1 = cp * lx + sp * lz, ny1 = ly, nz1 = -sp * lx + cp * lz;
+        float n[3] = { cy * nx1 - sy * ny1, sy * nx1 + cy * ny1, nz1 };
+        float mul = (f == 0) ? top_boost : (f == 1 ? bot_darken : shade[f]);
+        float fc[3] = {
+            fminf(1.0f, col[0] * mul),
+            fminf(1.0f, col[1] * mul),
+            fminf(1.0f, col[2] * mul)
+        };
+        add_tri(dv, p[faces[f][0]], p[faces[f][1]], p[faces[f][2]], n, n, n, fc, fc, fc);
+        add_tri(dv, p[faces[f][0]], p[faces[f][2]], p[faces[f][3]], n, n, n, fc, fc, fc);
+    }
+}
+
+static void add_weapon_box(
+    DynVec *dv, const float origin[3], float yaw_z, float pitch_y,
+    float lx, float ly, float lz, float sx, float sy, float sz,
+    const float col[3], float top_boost
+) {
+    float cy = cosf(yaw_z), syz = sinf(yaw_z);
+    float cp = cosf(pitch_y), sp = sinf(pitch_y);
+    float px = cp * lx + sp * lz, py = ly, pz = -sp * lx + cp * lz;
+    float wc[3] = {
+        origin[0] + cy * px - syz * py,
+        origin[1] + syz * px + cy * py,
+        origin[2] + pz
+    };
+    float szv[3] = { sx, sy, sz };
+    add_oriented_box(dv, wc, szv, yaw_z, pitch_y, col, top_boost, 0.65f);
+}
+
+static void add_weapon_tube(
+    DynVec *dv, const float origin[3], float yaw_z, float pitch_y,
+    float x0, float x1, float ly, float lz, float r0, float r1, int segs,
+    const float col[3]
+) {
+    float cy = cosf(yaw_z), syz = sinf(yaw_z);
+    float cp = cosf(pitch_y), sp = sinf(pitch_y);
+    float p0x = cp * x0 + sp * lz, p0z = -sp * x0 + cp * lz;
+    float p1x = cp * x1 + sp * lz, p1z = -sp * x1 + cp * lz;
+    float a[3] = { origin[0] + cy * p0x - syz * ly, origin[1] + syz * p0x + cy * ly, origin[2] + p0z };
+    float b[3] = { origin[0] + cy * p1x - syz * ly, origin[1] + syz * p1x + cy * ly, origin[2] + p1z };
+    add_smooth_tube(dv, a, b, r0, r1, segs, 1, col, col, 1, 1);
+}
+
+/* Sculpted tactical scout / operative (facing +X, ~4,140 tris).
+ * Armor stays <= 0.68 luminance so only visor/optics/beacons trigger shader bloom. */
+static void build_ranger_mesh(DynVec *dv) {
+    const float c_base0[3]  = { 0.11f, 0.12f, 0.14f };
+    const float c_base1[3]  = { 0.21f, 0.23f, 0.26f };
+    const float c_suit[3]   = { 0.17f, 0.20f, 0.24f };
+    const float c_boot[3]   = { 0.20f, 0.21f, 0.24f };
+    const float c_slate[3]  = { 0.29f, 0.33f, 0.38f };
+    const float c_armor[3]  = { 0.59f, 0.64f, 0.68f };
+    const float c_armor2[3] = { 0.50f, 0.55f, 0.60f };
+    const float c_trim[3]   = { 0.66f, 0.68f, 0.70f };
+    const float c_gun[3]    = { 0.18f, 0.20f, 0.23f };
+    const float c_gun2[3]   = { 0.35f, 0.38f, 0.42f };
+    const float c_glow[3]   = { 0.94f, 1.00f, 1.00f };
+
+    /* Subtle chamfered base plinth */
+    add_bevel_plinth(dv, 0.0f, 0.0f, 0.00f, 0.030f, 0.38f, 0.33f, 18, c_base0, c_base1);
+
+    /* Right leg (braced back) */
+    {
+        float r_ank[3] = { -0.11f, -0.145f, 0.085f };
+        float r_kne[3] = { -0.055f, -0.150f, 0.405f };
+        float r_hip[3] = { -0.025f, -0.125f, 0.715f };
+        float r_toe[3] = { -0.015f, -0.145f, 0.068f };
+        float r_hol_c[3] = { -0.025f, -0.220f, 0.575f }, r_hol_s[3] = { 0.10f, 0.060f, 0.135f };
+        add_ellipsoid(dv, r_toe[0], r_toe[1], r_toe[2], 0.135f, 0.072f, 0.050f, 0.0f, 0.0f, 12, 6, c_boot, c_slate);
+        add_ellipsoid(dv, -0.125f, -0.145f, 0.068f, 0.072f, 0.068f, 0.050f, 0.0f, 0.0f, 10, 5, c_boot, c_boot);
+        add_capsule_seg(dv, r_ank, r_kne, 0.062f, 0.075f, 10, c_slate, c_armor2);
+        add_ellipsoid(dv, -0.044f, -0.148f, 0.25f, 0.046f, 0.066f, 0.132f, -0.16f, 0.0f, 10, 6, c_armor2, c_armor);
+        add_ellipsoid(dv, -0.012f, -0.150f, 0.408f, 0.052f, 0.064f, 0.056f, 0.0f, 0.0f, 10, 5, c_slate, c_armor);
+        add_capsule_seg(dv, r_kne, r_hip, 0.076f, 0.096f, 10, c_suit, c_slate);
+        add_ellipsoid(dv, -0.008f, -0.142f, 0.565f, 0.058f, 0.074f, 0.105f, -0.08f, 0.0f, 10, 5, c_armor2, c_armor);
+        add_oriented_box(dv, r_hol_c, r_hol_s, 0.0f, 0.08f, c_boot, 1.10f, 0.65f);
+    }
+
+    /* Left leg (forward lunge) */
+    {
+        float l_ank[3] = { 0.075f, 0.140f, 0.085f };
+        float l_kne[3] = { 0.125f, 0.142f, 0.405f };
+        float l_hip[3] = { 0.030f, 0.125f, 0.715f };
+        add_ellipsoid(dv, 0.165f, 0.140f, 0.068f, 0.135f, 0.072f, 0.050f, 0.0f, 0.0f, 12, 6, c_boot, c_slate);
+        add_ellipsoid(dv, 0.055f, 0.140f, 0.068f, 0.072f, 0.068f, 0.050f, 0.0f, 0.0f, 10, 5, c_boot, c_boot);
+        add_capsule_seg(dv, l_ank, l_kne, 0.062f, 0.075f, 10, c_slate, c_armor2);
+        add_ellipsoid(dv, 0.132f, 0.142f, 0.25f, 0.046f, 0.066f, 0.132f, -0.15f, 0.0f, 10, 6, c_armor2, c_armor);
+        add_ellipsoid(dv, 0.162f, 0.142f, 0.408f, 0.052f, 0.064f, 0.056f, 0.0f, 0.0f, 10, 5, c_slate, c_armor);
+        add_capsule_seg(dv, l_kne, l_hip, 0.076f, 0.096f, 10, c_suit, c_slate);
+        add_ellipsoid(dv, 0.105f, 0.142f, 0.565f, 0.058f, 0.074f, 0.105f, 0.24f, 0.0f, 10, 5, c_armor2, c_armor);
+    }
+
+    /* Sculpted lofted torso (pelvis -> waist -> belt -> chest cuirass -> collar) */
+    {
+        LoftRing torso[8] = {
+            { 0.635f, 0.000f, 0.118f, 0.182f, 0.80f, c_suit[0],   c_suit[1],   c_suit[2]   },
+            { 0.705f, 0.002f, 0.138f, 0.205f, 0.72f, c_slate[0],  c_slate[1],  c_slate[2]  },
+            { 0.770f, 0.006f, 0.130f, 0.188f, 0.72f, c_suit[0],   c_suit[1],   c_suit[2]   },
+            { 0.855f, 0.015f, 0.146f, 0.206f, 0.68f, c_armor2[0], c_armor2[1], c_armor2[2] },
+            { 0.965f, 0.028f, 0.172f, 0.236f, 0.62f, c_armor[0],  c_armor[1],  c_armor[2]  },
+            { 1.095f, 0.030f, 0.180f, 0.244f, 0.62f, c_trim[0],   c_trim[1],   c_trim[2]   },
+            { 1.175f, 0.018f, 0.132f, 0.182f, 0.72f, c_armor2[0], c_armor2[1], c_armor2[2] },
+            { 1.215f, 0.012f, 0.095f, 0.115f, 0.90f, c_slate[0],  c_slate[1],  c_slate[2]  }
+        };
+        add_loft(dv, torso, 8, 16, 1, 1);
+        /* Sculpted pectoral plates + chest core indicator */
+        add_ellipsoid(dv, 0.165f, -0.090f, 1.055f, 0.056f, 0.096f, 0.088f, 0.16f, 0.0f, 10, 5, c_armor2, c_trim);
+        add_ellipsoid(dv, 0.165f,  0.090f, 1.055f, 0.056f, 0.096f, 0.088f, 0.16f, 0.0f, 10, 5, c_armor2, c_trim);
+        add_ellipsoid(dv, 0.205f,  0.000f, 1.075f, 0.024f, 0.034f, 0.024f, 0.0f,  0.0f,  8, 4, c_glow, c_glow);
+        /* Belt pouches */
+        {
+            float p1c[3] = { 0.135f,  0.125f, 0.715f }, p1s[3] = { 0.07f, 0.09f, 0.09f };
+            float p2c[3] = { 0.135f, -0.105f, 0.715f }, p2s[3] = { 0.07f, 0.09f, 0.09f };
+            float p3c[3] = { -0.130f, 0.000f, 0.720f }, p3s[3] = { 0.07f, 0.16f, 0.09f };
+            add_oriented_box(dv, p1c, p1s, -0.35f, 0.0f, c_boot, 1.12f, 0.65f);
+            add_oriented_box(dv, p2c, p2s,  0.35f, 0.0f, c_boot, 1.12f, 0.65f);
+            add_oriented_box(dv, p3c, p3s,  0.00f, 0.0f, c_boot, 1.12f, 0.65f);
+        }
+    }
+
+    /* Backpack + twin canisters + whip antenna */
+    {
+        float pk_c[3] = { -0.175f, 0.0f, 0.995f }, pk_s[3] = { 0.145f, 0.245f, 0.315f };
+        float t0a[3] = { -0.250f, -0.082f, 0.855f }, t0b[3] = { -0.250f, -0.082f, 1.150f };
+        float t1a[3] = { -0.250f,  0.082f, 0.855f }, t1b[3] = { -0.250f,  0.082f, 1.150f };
+        float ana[3] = { -0.215f,  0.105f, 1.155f }, anb[3] = { -0.265f,  0.115f, 1.545f };
+        add_oriented_box(dv, pk_c, pk_s, 0.0f, -0.08f, c_slate, 1.12f, 0.65f);
+        add_smooth_tube(dv, t0a, t0b, 0.044f, 0.040f, 10, 1, c_armor2, c_armor, 1, 1);
+        add_smooth_tube(dv, t1a, t1b, 0.044f, 0.040f, 10, 1, c_armor2, c_armor, 1, 1);
+        add_ellipsoid(dv, -0.262f, 0.0f, 1.075f, 0.022f, 0.028f, 0.022f, 0.0f, 0.0f, 8, 4, c_glow, c_glow);
+        add_smooth_tube(dv, ana, anb, 0.011f, 0.005f, 6, 1, c_gun2, c_gun2, 1, 1);
+        add_ellipsoid(dv, anb[0], anb[1], anb[2], 0.015f, 0.015f, 0.015f, 0.0f, 0.0f, 6, 4, c_glow, c_glow);
+    }
+
+    /* Collar, neck, sleek recon helmet, chin guard, comms pods, curved glowing visor */
+    {
+        float nk0[3] = { 0.018f, 0.0f, 1.185f }, nk1[3] = { 0.028f, 0.0f, 1.295f };
+        float el[3] = { 0.005f,  0.145f, 1.355f }, er[3] = { 0.005f, -0.145f, 1.355f };
+        float el2[3] = { 0.005f, 0.165f, 1.355f }, er2[3] = { 0.005f, -0.165f, 1.355f };
+        add_bevel_plinth(dv, 0.020f, 0.0f, 1.180f, 1.235f, 0.132f, 0.112f, 12, c_slate, c_armor2);
+        add_smooth_tube(dv, nk0, nk1, 0.072f, 0.066f, 10, 1, c_suit, c_suit, 0, 1);
+        add_ellipsoid(dv, 0.022f, 0.0f, 1.380f, 0.158f, 0.142f, 0.158f, -0.06f, 0.0f, 16, 10, c_armor2, c_trim);
+        add_ellipsoid(dv, 0.095f, 0.0f, 1.288f, 0.095f, 0.096f, 0.068f,  0.22f, 0.0f, 12, 6, c_slate, c_armor2);
+        add_ellipsoid(dv, 0.015f, 0.0f, 1.500f, 0.135f, 0.036f, 0.044f, -0.10f, 0.0f, 10, 5, c_armor2, c_trim);
+        add_smooth_tube(dv, el, el2, 0.048f, 0.042f, 8, 1, c_slate, c_armor, 1, 1);
+        add_smooth_tube(dv, er, er2, 0.048f, 0.042f, 8, 1, c_slate, c_armor, 1, 1);
+        add_visor_arc(dv, 0.030f, 0.0f, 1.382f, 0.168f, 0.152f, 0.158f, -0.06f, 1.02f, -0.06f, 0.24f, 14, 4, c_glow);
+    }
+
+    /* Sculpted pauldrons & two-handed articulated arms gripping carbine */
+    {
+        float r_sh[3] = { 0.020f, -0.255f, 1.078f }, r_el[3] = { 0.088f, -0.285f, 0.855f }, r_hd[3] = { 0.268f, -0.125f, 0.922f };
+        float l_sh[3] = { 0.028f,  0.255f, 1.078f }, l_el[3] = { 0.210f,  0.215f, 0.848f }, l_hd[3] = { 0.435f, -0.058f, 0.942f };
+        add_ellipsoid(dv, 0.018f, -0.268f, 1.102f, 0.118f, 0.095f, 0.105f, 0.0f,  0.34f, 12, 7, c_armor2, c_trim);
+        add_ellipsoid(dv, 0.024f,  0.268f, 1.102f, 0.118f, 0.095f, 0.105f, 0.0f, -0.34f, 12, 7, c_armor2, c_trim);
+        add_capsule_seg(dv, r_sh, r_el, 0.068f, 0.056f, 8, c_armor2, c_suit);
+        add_capsule_seg(dv, r_el, r_hd, 0.054f, 0.044f, 8, c_armor2, c_boot);
+        add_capsule_seg(dv, l_sh, l_el, 0.068f, 0.056f, 8, c_armor2, c_suit);
+        add_capsule_seg(dv, l_el, l_hd, 0.054f, 0.044f, 8, c_armor2, c_boot);
+        /* Forearm bracers */
+        add_ellipsoid(dv, 0.195f, -0.198f, 0.892f, 0.052f, 0.048f, 0.044f, -0.30f, 0.0f, 8, 4, c_slate, c_armor);
+        add_ellipsoid(dv, 0.345f,  0.058f, 0.900f, 0.052f, 0.048f, 0.044f, -0.35f, 0.0f, 8, 4, c_slate, c_armor);
+    }
+
+    /* Detailed tactical carbine (stock -> receiver -> optic -> mag -> shroud -> barrel -> muzzle) */
+    {
+        float w_org[3] = { 0.255f, -0.125f, 0.960f };
+        float wy = 0.21f, wp = -0.05f;
+        add_weapon_box(dv, w_org, wy, wp, -0.155f, 0.0f,  0.005f, 0.200f, 0.042f, 0.082f, c_gun,  1.10f); /* Stock */
+        add_weapon_box(dv, w_org, wy, wp,  0.065f, 0.0f,  0.005f, 0.295f, 0.056f, 0.094f, c_gun,  1.15f); /* Receiver */
+        add_weapon_box(dv, w_org, wy, wp,  0.275f, 0.0f,  0.015f, 0.185f, 0.048f, 0.068f, c_gun2, 1.12f); /* Vented shroud */
+        add_weapon_box(dv, w_org, wy, wp,  0.005f, 0.0f, -0.068f, 0.048f, 0.036f, 0.090f, c_gun,  1.05f); /* Grip */
+        add_weapon_box(dv, w_org, wy, wp,  0.140f, 0.0f, -0.075f, 0.062f, 0.034f, 0.118f, c_gun2, 1.08f); /* Mag */
+        add_weapon_box(dv, w_org, wy, wp,  0.060f, 0.0f,  0.072f, 0.135f, 0.040f, 0.044f, c_gun2, 1.12f); /* Optic rail */
+        add_weapon_box(dv, w_org, wy, wp,  0.130f, 0.0f,  0.076f, 0.020f, 0.030f, 0.028f, c_glow, 1.05f); /* Optic lens */
+        add_weapon_box(dv, w_org, wy, wp,  0.240f, 0.032f, 0.020f, 0.120f, 0.014f, 0.020f, c_glow, 1.05f);/* Cell strip */
+        add_weapon_tube(dv, w_org, wy, wp, 0.355f, 0.560f, 0.0f, 0.018f, 0.020f, 0.017f, 8, c_gun2);       /* Barrel */
+        add_weapon_tube(dv, w_org, wy, wp, 0.535f, 0.595f, 0.0f, 0.018f, 0.027f, 0.024f, 8, c_slate);      /* Muzzle brake */
+    }
+}
+
+/* Sculpted heavy armored enforcer / guard (facing +X, broader silhouette, ~3,660 tris). */
+static void build_enemy_mesh(DynVec *dv) {
+    const float c_base0[3]  = { 0.10f, 0.10f, 0.12f };
+    const float c_base1[3]  = { 0.20f, 0.19f, 0.22f };
+    const float c_suit[3]   = { 0.15f, 0.15f, 0.17f };
+    const float c_boot[3]   = { 0.19f, 0.18f, 0.20f };
+    const float c_dark[3]   = { 0.27f, 0.26f, 0.29f };
+    const float c_armor[3]  = { 0.55f, 0.55f, 0.58f };
+    const float c_armor2[3] = { 0.44f, 0.44f, 0.48f };
+    const float c_trim[3]   = { 0.63f, 0.62f, 0.64f };
+    const float c_gun[3]    = { 0.16f, 0.16f, 0.18f };
+    const float c_gun2[3]   = { 0.30f, 0.31f, 0.34f };
+    const float c_glow[3]   = { 1.00f, 0.91f, 0.80f };
+
+    /* Heavy chamfered base plinth */
+    add_bevel_plinth(dv, 0.0f, 0.0f, 0.00f, 0.032f, 0.40f, 0.35f, 18, c_base0, c_base1);
+
+    /* Right leg (broad planted stance) */
+    {
+        float r_ank[3] = { -0.075f, -0.170f, 0.090f };
+        float r_kne[3] = { -0.045f, -0.178f, 0.415f };
+        float r_hip[3] = { -0.015f, -0.150f, 0.720f };
+        add_ellipsoid(dv, 0.025f, -0.170f, 0.072f, 0.145f, 0.084f, 0.056f, 0.0f, 0.0f, 12, 6, c_boot, c_dark);
+        add_ellipsoid(dv, -0.095f, -0.170f, 0.072f, 0.080f, 0.080f, 0.056f, 0.0f, 0.0f, 10, 5, c_boot, c_boot);
+        add_capsule_seg(dv, r_ank, r_kne, 0.076f, 0.088f, 10, c_dark, c_armor2);
+        add_ellipsoid(dv, -0.012f, -0.176f, 0.255f, 0.058f, 0.082f, 0.142f, -0.08f, 0.0f, 10, 6, c_armor2, c_armor);
+        add_ellipsoid(dv,  0.005f, -0.180f, 0.420f, 0.058f, 0.078f, 0.066f, 0.0f, 0.0f, 10, 5, c_dark, c_trim);
+        add_capsule_seg(dv, r_kne, r_hip, 0.090f, 0.112f, 10, c_suit, c_dark);
+        /* Heavy armored hip tasset */
+        {
+            float tc[3] = { 0.010f, -0.236f, 0.635f }, ts[3] = { 0.180f, 0.052f, 0.190f };
+            add_oriented_box(dv, tc, ts, 0.0f, 0.06f, c_armor2, 1.12f, 0.65f);
+        }
+    }
+
+    /* Left leg */
+    {
+        float l_ank[3] = { 0.055f, 0.168f, 0.090f };
+        float l_kne[3] = { 0.088f, 0.176f, 0.415f };
+        float l_hip[3] = { 0.020f, 0.150f, 0.720f };
+        add_ellipsoid(dv, 0.150f, 0.168f, 0.072f, 0.145f, 0.084f, 0.056f, 0.0f, 0.0f, 12, 6, c_boot, c_dark);
+        add_ellipsoid(dv, 0.032f, 0.168f, 0.072f, 0.080f, 0.080f, 0.056f, 0.0f, 0.0f, 10, 5, c_boot, c_boot);
+        add_capsule_seg(dv, l_ank, l_kne, 0.076f, 0.088f, 10, c_dark, c_armor2);
+        add_ellipsoid(dv, 0.108f, 0.174f, 0.255f, 0.058f, 0.082f, 0.142f, -0.08f, 0.0f, 10, 6, c_armor2, c_armor);
+        add_ellipsoid(dv, 0.136f, 0.178f, 0.420f, 0.058f, 0.078f, 0.066f, 0.0f, 0.0f, 10, 5, c_dark, c_trim);
+        add_capsule_seg(dv, l_kne, l_hip, 0.090f, 0.112f, 10, c_suit, c_dark);
+        {
+            float tc[3] = { 0.020f, 0.236f, 0.635f }, ts[3] = { 0.180f, 0.052f, 0.190f };
+            add_oriented_box(dv, tc, ts, 0.0f, 0.06f, c_armor2, 1.12f, 0.65f);
+        }
+    }
+
+    /* Broad heavy armored torso loft */
+    {
+        LoftRing torso[8] = {
+            { 0.635f, 0.000f, 0.140f, 0.215f, 0.72f, c_suit[0],   c_suit[1],   c_suit[2]   },
+            { 0.715f, 0.005f, 0.168f, 0.240f, 0.62f, c_dark[0],   c_dark[1],   c_dark[2]   },
+            { 0.785f, 0.010f, 0.162f, 0.228f, 0.65f, c_suit[0],   c_suit[1],   c_suit[2]   },
+            { 0.880f, 0.020f, 0.182f, 0.258f, 0.58f, c_armor2[0], c_armor2[1], c_armor2[2] },
+            { 1.005f, 0.032f, 0.208f, 0.285f, 0.54f, c_armor[0],  c_armor[1],  c_armor[2]  },
+            { 1.135f, 0.028f, 0.210f, 0.280f, 0.56f, c_trim[0],   c_trim[1],   c_trim[2]   },
+            { 1.215f, 0.018f, 0.160f, 0.215f, 0.65f, c_armor2[0], c_armor2[1], c_armor2[2] },
+            { 1.265f, 0.010f, 0.125f, 0.155f, 0.78f, c_dark[0],   c_dark[1],   c_dark[2]   }
+        };
+        add_loft(dv, torso, 8, 16, 1, 1);
+        /* Heavy front chest plate & glowing sternum slit */
+        {
+            float cp_c[3] = { 0.188f, 0.0f, 1.055f }, cp_s[3] = { 0.090f, 0.340f, 0.235f };
+            float gl_c[3] = { 0.236f, 0.0f, 1.080f }, gl_s[3] = { 0.018f, 0.090f, 0.028f };
+            add_oriented_box(dv, cp_c, cp_s, 0.0f, 0.12f, c_trim, 1.12f, 0.68f);
+            add_oriented_box(dv, gl_c, gl_s, 0.0f, 0.12f, c_glow, 1.05f, 0.90f);
+        }
+        /* Heavy waist pouches */
+        {
+            float p1c[3] = { 0.168f,  0.145f, 0.720f }, p1s[3] = { 0.08f, 0.10f, 0.11f };
+            float p2c[3] = { 0.168f, -0.145f, 0.720f }, p2s[3] = { 0.08f, 0.10f, 0.11f };
+            add_oriented_box(dv, p1c, p1s, -0.35f, 0.0f, c_boot, 1.12f, 0.65f);
+            add_oriented_box(dv, p2c, p2s,  0.35f, 0.0f, c_boot, 1.12f, 0.65f);
+        }
+    }
+
+    /* Heavy reactor backpack + dual exhaust vents */
+    {
+        float pk_c[3] = { -0.215f, 0.0f, 1.015f }, pk_s[3] = { 0.195f, 0.320f, 0.355f };
+        float v0a[3] = { -0.240f, -0.105f, 1.175f }, v0b[3] = { -0.255f, -0.105f, 1.295f };
+        float v1a[3] = { -0.240f,  0.105f, 1.175f }, v1b[3] = { -0.255f,  0.105f, 1.295f };
+        add_oriented_box(dv, pk_c, pk_s, 0.0f, -0.06f, c_dark, 1.12f, 0.65f);
+        add_smooth_tube(dv, v0a, v0b, 0.045f, 0.036f, 8, 1, c_armor2, c_dark, 1, 1);
+        add_smooth_tube(dv, v1a, v1b, 0.045f, 0.036f, 8, 1, c_armor2, c_dark, 1, 1);
+        add_ellipsoid(dv, -0.315f, 0.0f, 1.030f, 0.024f, 0.075f, 0.038f, 0.0f, 0.0f, 8, 4, c_glow, c_glow);
+    }
+
+    /* High blast collar, broader riot helmet, sculpted ridge, twin respirator canisters, visor slit */
+    {
+        float rl0[3] = { 0.120f,  0.105f, 1.295f }, rl1[3] = { 0.178f,  0.135f, 1.275f };
+        float rr0[3] = { 0.120f, -0.105f, 1.295f }, rr1[3] = { 0.178f, -0.135f, 1.275f };
+        add_bevel_plinth(dv, 0.018f, 0.0f, 1.195f, 1.290f, 0.185f, 0.165f, 14, c_armor2, c_dark);
+        add_ellipsoid(dv, 0.028f, 0.0f, 1.402f, 0.174f, 0.158f, 0.165f, -0.04f, 0.0f, 16, 10, c_armor2, c_armor);
+        add_ellipsoid(dv, 0.105f, 0.0f, 1.305f, 0.110f, 0.118f, 0.080f,  0.15f, 0.0f, 12, 6, c_dark, c_armor2);
+        add_ellipsoid(dv, 0.020f, 0.0f, 1.522f, 0.150f, 0.058f, 0.046f, -0.08f, 0.0f, 12, 5, c_dark, c_armor2);
+        add_smooth_tube(dv, rl0, rl1, 0.036f, 0.034f, 8, 1, c_dark, c_armor2, 1, 1);
+        add_smooth_tube(dv, rr0, rr1, 0.036f, 0.034f, 8, 1, c_dark, c_armor2, 1, 1);
+        add_visor_arc(dv, 0.038f, 0.0f, 1.406f, 0.184f, 0.168f, 0.162f, -0.04f, 0.98f, -0.03f, 0.17f, 14, 3, c_glow);
+    }
+
+    /* Oversized heavy pauldrons & thick armored arms holding heavy pulse rifle */
+    {
+        float r_sh[3] = { 0.025f, -0.295f, 1.105f }, r_el[3] = { 0.100f, -0.325f, 0.865f }, r_hd[3] = { 0.285f, -0.140f, 0.925f };
+        float l_sh[3] = { 0.030f,  0.295f, 1.105f }, l_el[3] = { 0.230f,  0.245f, 0.855f }, l_hd[3] = { 0.455f, -0.065f, 0.945f };
+        add_ellipsoid(dv, 0.022f, -0.312f, 1.122f, 0.145f, 0.125f, 0.125f, 0.0f,  0.32f, 12, 7, c_armor2, c_trim);
+        add_ellipsoid(dv, 0.028f,  0.312f, 1.122f, 0.145f, 0.125f, 0.125f, 0.0f, -0.32f, 12, 7, c_armor2, c_trim);
+        /* Shoulder hazard pips */
+        add_ellipsoid(dv, 0.120f, -0.338f, 1.145f, 0.024f, 0.028f, 0.024f, 0.0f, 0.0f, 6, 4, c_glow, c_glow);
+        add_ellipsoid(dv, 0.126f,  0.338f, 1.145f, 0.024f, 0.028f, 0.024f, 0.0f, 0.0f, 6, 4, c_glow, c_glow);
+        add_capsule_seg(dv, r_sh, r_el, 0.080f, 0.068f, 8, c_armor2, c_dark);
+        add_capsule_seg(dv, r_el, r_hd, 0.066f, 0.052f, 8, c_armor2, c_boot);
+        add_capsule_seg(dv, l_sh, l_el, 0.080f, 0.068f, 8, c_armor2, c_dark);
+        add_capsule_seg(dv, l_el, l_hd, 0.066f, 0.052f, 8, c_armor2, c_boot);
+    }
+
+    /* Heavy pulse rifle (bulky receiver, carry rail, drum mag, twin-vent shroud, compensator) */
+    {
+        float w_org[3] = { 0.270f, -0.140f, 0.960f };
+        float wy = 0.20f, wp = -0.04f;
+        add_weapon_box(dv, w_org, wy, wp, -0.145f, 0.0f,  0.006f, 0.195f, 0.056f, 0.098f, c_gun,  1.10f); /* Stock */
+        add_weapon_box(dv, w_org, wy, wp,  0.095f, 0.0f,  0.008f, 0.360f, 0.078f, 0.116f, c_gun,  1.15f); /* Receiver */
+        add_weapon_box(dv, w_org, wy, wp,  0.340f, 0.0f,  0.012f, 0.215f, 0.066f, 0.088f, c_gun2, 1.12f); /* Heavy shroud */
+        add_weapon_box(dv, w_org, wy, wp,  0.010f, 0.0f, -0.078f, 0.055f, 0.042f, 0.096f, c_gun,  1.05f); /* Grip */
+        add_weapon_tube(dv, w_org, wy, wp, 0.145f, 0.205f, 0.0f, -0.095f, 0.056f, 0.056f, 10, c_gun2);     /* Drum mag */
+        add_weapon_box(dv, w_org, wy, wp,  0.100f, 0.0f,  0.088f, 0.220f, 0.048f, 0.036f, c_gun2, 1.12f); /* Carry rail */
+        add_weapon_box(dv, w_org, wy, wp,  0.255f, 0.042f, 0.018f, 0.165f, 0.016f, 0.024f, c_glow, 1.05f);/* Pulse rail */
+        add_weapon_tube(dv, w_org, wy, wp, 0.435f, 0.625f, 0.0f, 0.014f, 0.027f, 0.024f, 8, c_gun2);      /* Heavy barrel */
+        add_weapon_box(dv, w_org, wy, wp,  0.605f, 0.0f,  0.014f, 0.075f, 0.052f, 0.062f, c_dark, 1.12f); /* Compensator */
+    }
+}
+
 static void build_mega_meshes(MK_Renderer *r) {
     DynVec dv;
     memset(&dv, 0, sizeof(dv));
@@ -360,31 +1134,14 @@ static void build_mega_meshes(MK_Renderer *r) {
     add_box(&dv, 0.0f, 0.0f, 0.0f, 0.8f, 0.8f, 0.8f, 0.85f, 0.85f, 0.85f, 1.15f, 0.65f);
     r->slices[MK_MESH_BOX].index_count = dv.icount - r->slices[MK_MESH_BOX].index_offset;
 
-    /* 1: Tactical Ranger (facing +X) */
+    /* 1: Sculpted Tactical Operative (facing +X) */
     r->slices[MK_MESH_RANGER].index_offset = dv.icount;
-    add_disc(&dv, 0.0f, 0.0f, 0.02f, 0.48f, 10, 0.06f, 0.07f, 0.09f);
-    add_box(&dv,  0.0f, -0.14f, 0.02f, 0.20f, 0.16f, 0.58f, 0.24f, 0.30f, 0.36f, 1.05f, 0.6f);
-    add_box(&dv,  0.0f,  0.14f, 0.02f, 0.20f, 0.16f, 0.58f, 0.24f, 0.30f, 0.36f, 1.05f, 0.6f);
-    add_box(&dv,  0.0f,  0.00f, 0.60f, 0.34f, 0.48f, 0.58f, 0.90f, 0.94f, 0.98f, 1.10f, 0.72f);
-    add_box(&dv, -0.22f, 0.00f, 0.72f, 0.16f, 0.34f, 0.40f, 0.28f, 0.34f, 0.40f, 1.05f, 0.65f);
-    add_box(&dv,  0.00f,-0.30f, 0.96f, 0.24f, 0.16f, 0.20f, 0.78f, 0.86f, 0.94f, 1.12f, 0.70f);
-    add_box(&dv,  0.00f, 0.30f, 0.96f, 0.24f, 0.16f, 0.20f, 0.78f, 0.86f, 0.94f, 1.12f, 0.70f);
-    add_box(&dv,  0.02f, 0.00f, 1.18f, 0.30f, 0.28f, 0.30f, 0.88f, 0.92f, 0.96f, 1.12f, 0.75f);
-    add_box(&dv,  0.17f, 0.00f, 1.28f, 0.07f, 0.22f, 0.10f, 0.95f, 1.00f, 1.00f, 1.05f, 0.95f);
-    add_box(&dv,  0.42f,-0.22f, 0.86f, 0.70f, 0.08f, 0.11f, 0.18f, 0.20f, 0.22f, 1.10f, 0.60f);
+    build_ranger_mesh(&dv);
     r->slices[MK_MESH_RANGER].index_count = dv.icount - r->slices[MK_MESH_RANGER].index_offset;
 
-    /* 2: Raider Enemy (facing +X) */
+    /* 2: Sculpted Heavy Enforcer (facing +X) */
     r->slices[MK_MESH_ENEMY].index_offset = dv.icount;
-    add_disc(&dv, 0.0f, 0.0f, 0.02f, 0.50f, 10, 0.06f, 0.06f, 0.07f);
-    add_box(&dv,  0.0f, -0.16f, 0.02f, 0.22f, 0.18f, 0.56f, 0.20f, 0.18f, 0.20f, 1.05f, 0.6f);
-    add_box(&dv,  0.0f,  0.16f, 0.02f, 0.22f, 0.18f, 0.56f, 0.20f, 0.18f, 0.20f, 1.05f, 0.6f);
-    add_box(&dv,  0.0f,  0.00f, 0.58f, 0.40f, 0.56f, 0.58f, 0.92f, 0.88f, 0.88f, 1.08f, 0.68f);
-    add_box(&dv,  0.00f,-0.34f, 0.96f, 0.28f, 0.18f, 0.24f, 0.36f, 0.22f, 0.22f, 1.10f, 0.60f);
-    add_box(&dv,  0.00f, 0.34f, 0.96f, 0.28f, 0.18f, 0.24f, 0.36f, 0.22f, 0.22f, 1.10f, 0.60f);
-    add_box(&dv,  0.04f, 0.00f, 1.16f, 0.32f, 0.30f, 0.30f, 0.24f, 0.22f, 0.24f, 1.12f, 0.68f);
-    add_box(&dv,  0.20f, 0.00f, 1.26f, 0.07f, 0.22f, 0.09f, 1.00f, 0.85f, 0.70f, 1.05f, 0.95f);
-    add_box(&dv,  0.44f,-0.25f, 0.84f, 0.76f, 0.10f, 0.13f, 0.14f, 0.14f, 0.16f, 1.10f, 0.55f);
+    build_enemy_mesh(&dv);
     r->slices[MK_MESH_ENEMY].index_count = dv.icount - r->slices[MK_MESH_ENEMY].index_offset;
 
     /* 3: Tracer projectile */
