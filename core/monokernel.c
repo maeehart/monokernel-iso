@@ -896,6 +896,10 @@ void mk_step_fused_soa(MK_World *w, float dt) {
         uint32_t tile_idx;
         float sep_x = 0.0f, sep_y = 0.0f;
         uint32_t neighbors = 0u;
+        /* Hoist cold projectile metadata out of the hot 3x3 neighbor loop */
+        uint32_t p_owner = UINT32_MAX;
+        float    p_dmg   = 0.0f;
+        uint8_t  p_owner_team = 0u;
 
         if (cell == UINT32_MAX) continue;
         x  = px[i];
@@ -905,6 +909,12 @@ void mk_step_fused_soa(MK_World *w, float dt) {
         tm = team[i];
         cx0 = (int32_t)(cell % gw);
         cy0 = (int32_t)(cell / gw);
+        if (tm == MK_TEAM_PROJECTILE) {
+            const MK_UnitCold *ci = &w->cold[i];
+            p_owner = ci->owner_id;
+            p_dmg   = ci->damage;
+            if (p_owner != UINT32_MAX && p_owner < n) p_owner_team = team[p_owner];
+        }
 
         for (int32_t oy = -1; oy <= 1; ++oy) {
             int32_t cy = cy0 + oy;
@@ -928,15 +938,14 @@ void mk_step_fused_soa(MK_World *w, float dt) {
                     tj = team[j];
 
                     if (tm == MK_TEAM_PROJECTILE) {
-                        uint32_t owner = w->cold[i].owner_id;
                         if (tj == MK_TEAM_PROJECTILE || !(flags[j] & MK_ENT_ALIVE)) continue;
-                        if (owner != UINT32_MAX && owner < n && (j == owner || tj == team[owner])) continue;
+                        if (p_owner != UINT32_MAX && p_owner < n && (j == p_owner || tj == p_owner_team)) continue;
                         dx = px[j] - x;
                         dy = py[j] - y;
                         min_d = ri + radius[j];
                         d2 = dx * dx + dy * dy;
                         if (d2 <= min_d * min_d) {
-                            float dmg = w->cold[i].damage;
+                            float dmg = p_dmg;
                             if (flags[j] & MK_ENT_FULL_COVER) dmg *= 0.5f;
                             else if (flags[j] & MK_ENT_IN_COVER) dmg *= 0.75f;
                             hp[j] -= dmg;
