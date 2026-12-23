@@ -2660,7 +2660,7 @@ static void draw_instanced_buckets_masked(MK_Renderer *r, uint32_t total_inst, i
         ++ncmd;
     }
     if (ncmd == 0u) return;
-    if (r->use_mdi) {
+    if (r->use_mdi && (r->flags & MK_RF_MULTI_DRAW)) {
         bind_inst_attribs_at(0u);
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, r->mdi_buf);
         glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, (GLsizeiptr)(ncmd * sizeof(MK_MdiCmd)), cmds);

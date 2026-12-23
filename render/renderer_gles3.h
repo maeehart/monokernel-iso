@@ -64,7 +64,13 @@ typedef enum MK_RenderFlags {
     MK_RF_SHADOWS          = 1u << 2,
     MK_RF_SHADOWS_HIGH     = 1u << 3,
     MK_RF_SHADOWS_INST     = 1u << 4,
-    MK_RF_NO_COVER_MARKERS = 1u << 5
+    MK_RF_NO_COVER_MARKERS = 1u << 5,
+    /* Opt-in fused single-call instanced dispatch (GL_EXT_multi_draw_indirect +
+     * GL_EXT_base_instance). Collapses N mesh-bucket draws into 1 indirect call.
+     * Measured neutral/slightly slower on N100 Mesa (fragment-bound, indirect
+     * submit +0.02-0.03 ms), so it is opt-in for high-draw-overhead mobile
+     * drivers / A-B testing (iso_app --mdi). */
+    MK_RF_MULTI_DRAW       = 1u << 6
 } MK_RenderFlags;
 
 typedef struct MK_Renderer MK_Renderer;

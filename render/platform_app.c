@@ -189,7 +189,7 @@ static void bench_orbit_dynamic_lights(MK_World *w, int frame) {
     }
 }
 
-static int run_headless(const char *shot_dir, int bench48, int live48, int vw, int vh, float pitch_rad, int zpre, int top4, int shadows, int shd_high, int shd_inst, MK_GpuProfile req_profile) {
+static int run_headless(const char *shot_dir, int bench48, int live48, int mdi, int vw, int vh, float pitch_rad, int zpre, int top4, int shadows, int shd_high, int shd_inst, MK_GpuProfile req_profile) {
     EGLDisplay dpy;
     EGLConfig cfg;
     EGLContext ctx;
@@ -317,6 +317,9 @@ static int run_headless(const char *shot_dir, int bench48, int live48, int vw, i
     }
     if (shd_inst) {
         mk_renderer_set_flags(ren, mk_renderer_get_flags(ren) | MK_RF_SHADOWS | MK_RF_SHADOWS_INST);
+    }
+    if (mdi) {
+        mk_renderer_set_flags(ren, mk_renderer_get_flags(ren) | MK_RF_MULTI_DRAW);
     }
 
     if (bench48) {
@@ -828,7 +831,7 @@ static int run_x11(MK_GpuProfile req_profile) {
 }
 
 int main(int argc, char **argv) {
-    int headless = 0, bench48 = 0, live48 = 0, zpre = -1, top4 = 0, shadows = 0, shd_high = 0, shd_inst = 0;
+    int headless = 0, bench48 = 0, live48 = 0, mdi = 0, zpre = -1, top4 = 0, shadows = 0, shd_high = 0, shd_inst = 0;
     MK_GpuProfile req_profile = MK_PROFILE_AUTO;
     int vw = WIN_W, vh = WIN_H;
     float pitch_rad = 0.42f;
@@ -837,6 +840,7 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--headless") == 0) headless = 1;
         else if (strcmp(argv[i], "--bench48") == 0) { headless = 1; bench48 = 1; }
         else if (strcmp(argv[i], "--bench48-live") == 0) { headless = 1; bench48 = 1; live48 = 1; }
+        else if (strcmp(argv[i], "--mdi") == 0) mdi = 1;
         else if (strcmp(argv[i], "--zpre") == 0) zpre = 1;
         else if (strcmp(argv[i], "--no-zpre") == 0) zpre = 0;
         else if (strcmp(argv[i], "--top4") == 0) top4 = 1;
@@ -858,6 +862,6 @@ int main(int argc, char **argv) {
             if (sscanf(argv[++i], "%dx%d", &tw, &th) == 2 && tw > 64 && th > 64) { vw = tw; vh = th; }
         }
     }
-    return headless ? run_headless(shots, bench48, live48, vw, vh, pitch_rad, zpre, top4, shadows, shd_high, shd_inst, req_profile)
+    return headless ? run_headless(shots, bench48, live48, mdi, vw, vh, pitch_rad, zpre, top4, shadows, shd_high, shd_inst, req_profile)
                     : run_x11(req_profile);
 }

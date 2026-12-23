@@ -101,13 +101,13 @@ Scene: `BENCH-48L` (`48` static + `12` dynamic/projectile = `60` lights, `152` i
 
 | Hypothesis / change | Metric | Before | After | Delta |
 |---|---|---:|---:|---:|
-| Fuse instanced mesh buckets into one `glMultiDrawElementsIndirectEXT` call (per-instance mesh id in tint alpha) | Draw calls / frame (`BENCH-48L`, `zpre=1`) | `10` | **`4`** | `-6` draws |
+| Fuse instanced mesh buckets into one `glMultiDrawElementsIndirectEXT` call (`--mdi`, opt-in; per-instance mesh id in tint alpha) | Draw calls / frame (`BENCH-48L`, `zpre=1`) | `10` | **`4`** | `-6` draws |
 | same (ASTRAL BREACH 1080p `--headless --bench`) | Draw calls / frame | `32` | **`6`** | `-26` draws |
-| same (interleaved A/B, 3 repeats, `INTEL+G8`) | Frame time | `9.906–9.948 ms` | `9.943–9.975 ms` | `±0.03 ms` (noise; pixel-identical shots) |
-| Cache static light-grid base + merge only moving dynamic lights (`--bench48-live`, 12 lights orbiting every frame, `up=1`) | Frame time / fps | `10.391–10.488 ms` (`95.3–96.2 fps`) | **`9.798–9.822 ms` (`101.8–102.0 fps`)** | **`-0.59 ms` (`+5.7%`, +6 fps)** |
+| same (interleaved A/B, 3 repeats, `INTEL+G8`) | Frame time / CPU submit | `9.906–9.948 ms` / `0.185–0.202 ms` | `9.943–9.975 ms` / `0.216–0.224 ms` | `+0.03 ms` frame / `+0.02–0.03 ms` submit — **kept opt-in (`MK_RF_MULTI_DRAW`)** |
+| Cache static light-grid base + merge only moving dynamic lights (`--bench48-live`, 12 lights orbiting every frame, `up=1`, default path) | Frame time / fps | `10.391–10.488 ms` (`95.3–96.2 fps`) | **`9.755–9.763 ms` (`102.4–102.5 fps`)** | **`-0.68 ms` (`+6.9%`, +6.6 fps)** |
 | Core tick: hoist cold projectile `owner_id` / `damage` reads out of 3×3 neighbor loop | `bench_core` 32,768 entities | `14.95 ms` | `14.59 ms` | `-0.36 ms` (noise-level; semantics identical) |
 
-Notes: `--bench48-live` is the new dynamic-light churn mode (`--bench48` remains the static-light reference). `glMultiDrawElementsIndirectEXT` requires `GL_EXT_multi_draw_indirect` + `GL_EXT_base_instance`; the renderer falls back to one `glDrawElementsInstanced` per bucket automatically. The fused light grid is uploaded once per frame when dynamic lights move (`up=1`); untouched tiles are never re-evaluated.
+Notes: `--bench48-live` is the new dynamic-light churn mode (`--bench48` remains the static-light reference) and the light-grid base cache (`-0.68 ms / +6.9%`) is enabled by default. `glMultiDrawElementsIndirectEXT` (`--mdi` / `MK_RF_MULTI_DRAW`) requires `GL_EXT_multi_draw_indirect` + `GL_EXT_base_instance`, cuts draw calls `10→4` / `32→6`, is pixel-identical, and is opt-in because it measured frame-time neutral (`+0.02–0.03 ms` submit) on the fragment-bound N100 Mesa driver; measure on Mali/Adreno before enabling by default. The fused light grid is uploaded once per frame when dynamic lights move (`up=1`); untouched tiles are never re-evaluated.
 
 ## Wanted Community Profiles & Open Optimization Issues
 
