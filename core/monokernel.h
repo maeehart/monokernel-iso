@@ -77,8 +77,22 @@ enum {
     MK_MESH_DISC        = 6,
     MK_MESH_ALIEN_BUG   = 7,
     MK_MESH_ALIEN_BRUTE = 8,
-    MK_MESH_COUNT       = 9
+    MK_MESH_RING        = 9,
+    MK_MESH_ALIEN_NEST  = 10,
+    MK_MESH_COUNT       = 11
 };
+
+/* Pack procedural GPU animation parameters into MK_Instance.height_q8 (zero ABI change).
+ * Legacy default 256u (0x0100) and 0u both remain strictly static/idle.
+ *   bits  0..7 : phase8  (0..255 cycle phase or normalized action progress)
+ *   bits  8..13: amp6    (0..63 animation amplitude)
+ *   bits 14..15: action2 (0=walk/idle, 1=attack windup/strike, 2=fire recoil+walk, 3=dash/roar) */
+static inline uint16_t mk_pack_anim(uint8_t phase8, uint8_t amp6, uint8_t action2) {
+    uint16_t v = (uint16_t)(((uint16_t)(action2 & 3u) << 14) |
+                            ((uint16_t)(amp6 & 63u) << 8) |
+                            (uint16_t)phase8);
+    return (v == 256u) ? 257u : v;
+}
 
 /* ---- Compact damage / hit event (16 bytes) ---- */
 typedef struct MK_Event {

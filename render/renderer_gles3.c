@@ -43,6 +43,7 @@ typedef struct ProgUniforms {
     GLint uLights;
     GLint uShadowBiasVP;
     GLint uShadowMap;
+    GLint uMeshId;
 } ProgUniforms;
 
 struct MK_Renderer {
@@ -59,6 +60,7 @@ struct MK_Renderer {
     GLuint       zonly_inst_prog;
     GLint        zt_uViewProj;
     GLint        zi_uViewProj;
+    GLint        zi_uMeshId;
 
     /* Dirty-checked 512x512 (or opt-in 1024x1024) DEPTH_COMPONENT16 directional sun shadow map */
     GLuint       shadow_fbo;
@@ -1254,6 +1256,116 @@ static void build_alien_brute_mesh(DynVec *dv) {
     }
 }
 
+/* Flat hollow beveled ring (outer=0.50, inner=0.435, z=0..0.045) for sleek player indicators & AoE telegraphs. */
+static void build_ring_mesh(DynVec *dv) {
+    const int segs = 32;
+    const float r_in = 0.435f, r_out = 0.50f, z0 = 0.0f, z1 = 0.045f;
+    const float c_lo = 0.80f, c_hi = 1.00f;
+    uint32_t b_ti, b_to, b_bo, b_bi;
+    if (!dv_reserve_v(dv, (uint32_t)(segs * 8)) || !dv_reserve_i(dv, (uint32_t)(segs * 18))) return;
+
+    /* Top annulus */
+    b_ti = dv->vcount;
+    for (int i = 0; i < segs; ++i) {
+        float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+        dv->verts[dv->vcount++] = (MeshVert){ cosf(a) * r_in, sinf(a) * r_in, z1, 0.0f, 0.0f, 1.0f, c_hi, c_hi, c_hi };
+    }
+    b_to = dv->vcount;
+    for (int i = 0; i < segs; ++i) {
+        float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+        dv->verts[dv->vcount++] = (MeshVert){ cosf(a) * r_out, sinf(a) * r_out, z1, 0.0f, 0.0f, 1.0f, c_lo, c_lo, c_lo };
+    }
+    for (int i = 0; i < segs; ++i) {
+        uint32_t ni = (uint32_t)((i + 1) % segs);
+        dv->inds[dv->icount++] = b_ti + (uint32_t)i;
+        dv->inds[dv->icount++] = b_to + (uint32_t)i;
+        dv->inds[dv->icount++] = b_to + ni;
+        dv->inds[dv->icount++] = b_ti + (uint32_t)i;
+        dv->inds[dv->icount++] = b_to + ni;
+        dv->inds[dv->icount++] = b_ti + ni;
+    }
+
+    /* Outer skirt */
+    b_bo = dv->vcount;
+    for (int i = 0; i < segs; ++i) {
+        float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+        float ca = cosf(a), sa = sinf(a);
+        dv->verts[dv->vcount++] = (MeshVert){ ca * r_out, sa * r_out, z0, ca, sa, 0.0f, c_lo * 0.8f, c_lo * 0.8f, c_lo * 0.8f };
+    }
+    b_bi = dv->vcount;
+    for (int i = 0; i < segs; ++i) {
+        float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+        float ca = cosf(a), sa = sinf(a);
+        dv->verts[dv->vcount++] = (MeshVert){ ca * r_out, sa * r_out, z1, ca, sa, 0.0f, c_hi, c_hi, c_hi };
+    }
+    for (int i = 0; i < segs; ++i) {
+        uint32_t ni = (uint32_t)((i + 1) % segs);
+        dv->inds[dv->icount++] = b_bo + (uint32_t)i;
+        dv->inds[dv->icount++] = b_bo + ni;
+        dv->inds[dv->icount++] = b_bi + ni;
+        dv->inds[dv->icount++] = b_bo + (uint32_t)i;
+        dv->inds[dv->icount++] = b_bi + ni;
+        dv->inds[dv->icount++] = b_bi + (uint32_t)i;
+    }
+
+    /* Inner skirt */
+    b_bo = dv->vcount;
+    for (int i = 0; i < segs; ++i) {
+        float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+        float ca = cosf(a), sa = sinf(a);
+        dv->verts[dv->vcount++] = (MeshVert){ ca * r_in, sa * r_in, z0, -ca, -sa, 0.0f, c_lo * 0.8f, c_lo * 0.8f, c_lo * 0.8f };
+    }
+    b_bi = dv->vcount;
+    for (int i = 0; i < segs; ++i) {
+        float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+        float ca = cosf(a), sa = sinf(a);
+        dv->verts[dv->vcount++] = (MeshVert){ ca * r_in, sa * r_in, z1, -ca, -sa, 0.0f, c_hi, c_hi, c_hi };
+    }
+    for (int i = 0; i < segs; ++i) {
+        uint32_t ni = (uint32_t)((i + 1) % segs);
+        dv->inds[dv->icount++] = b_bo + ni;
+        dv->inds[dv->icount++] = b_bo + (uint32_t)i;
+        dv->inds[dv->icount++] = b_bi + (uint32_t)i;
+        dv->inds[dv->icount++] = b_bo + ni;
+        dv->inds[dv->icount++] = b_bi + (uint32_t)i;
+        dv->inds[dv->icount++] = b_bi + ni;
+    }
+}
+
+/* Sculpted organic alien hive nest crater with fluted chitin petals & glowing egg pods. */
+static void build_alien_nest_mesh(DynVec *dv) {
+    const float c_dark[3]  = { 0.16f, 0.13f, 0.19f };
+    const float c_mid[3]   = { 0.32f, 0.24f, 0.36f };
+    const float c_shell[3] = { 0.50f, 0.38f, 0.54f };
+    const float c_ridge[3] = { 0.62f, 0.48f, 0.64f };
+    const float c_glow[3]  = { 1.00f, 0.94f, 0.88f };
+
+    /* Broad organic plinth mound */
+    add_bevel_plinth(dv, 0.0f, 0.0f, 0.00f, 0.18f, 0.66f, 0.54f, 18, c_dark, c_mid);
+    add_bevel_plinth(dv, 0.0f, 0.0f, 0.16f, 0.34f, 0.52f, 0.40f, 18, c_mid, c_shell);
+
+    /* 6 curving chitin buttress petals forming a menacing hive crater */
+    for (int k = 0; k < 6; ++k) {
+        float a = (2.0f * MK_PI_F * (float)k) / 6.0f;
+        float ca = cosf(a), sa = sinf(a);
+        float p0[3] = { ca * 0.56f, sa * 0.56f, 0.06f };
+        float p1[3] = { ca * 0.48f, sa * 0.48f, 0.42f };
+        float p2[3] = { ca * 0.34f, sa * 0.34f, 0.72f };
+        float p3[3] = { ca * 0.46f, sa * 0.46f, 0.88f };
+        add_capsule_seg(dv, p0, p1, 0.15f, 0.12f, 8, c_dark, c_mid);
+        add_capsule_seg(dv, p1, p2, 0.12f, 0.085f, 8, c_mid, c_shell);
+        add_smooth_tube(dv, p2, p3, 0.080f, 0.018f, 7, 1, c_ridge, c_glow, 0, 1);
+    }
+
+    /* Central brood sac + 4 nestled glowing egg pods */
+    add_ellipsoid(dv, 0.0f, 0.0f, 0.44f, 0.22f, 0.22f, 0.28f, 0.0f, 0.0f, 12, 8, c_shell, c_glow);
+    for (int k = 0; k < 4; ++k) {
+        float a = (2.0f * MK_PI_F * (float)k) / 4.0f + 0.42f;
+        float cx = cosf(a) * 0.22f, cy = sinf(a) * 0.22f;
+        add_ellipsoid(dv, cx, cy, 0.36f, 0.13f, 0.13f, 0.17f, sinf(a) * 0.25f, -cosf(a) * 0.25f, 10, 6, c_mid, c_glow);
+    }
+}
+
 static void build_mega_meshes(MK_Renderer *r) {
     DynVec dv;
     memset(&dv, 0, sizeof(dv));
@@ -1292,7 +1404,7 @@ static void build_mega_meshes(MK_Renderer *r) {
     }
     r->slices[MK_MESH_SPHERE].index_count = dv.icount - r->slices[MK_MESH_SPHERE].index_offset;
 
-    /* 6: Flat ground disc z=0..0.06 (radius 0.5) for mines, player rings, blast zones, beacons */
+    /* 6: Flat ground disc z=0..0.06 (radius 0.5) for mines, blast zones, beacons */
     r->slices[MK_MESH_DISC].index_offset = dv.icount;
     {
         const float d0[3] = { 0.88f, 0.88f, 0.90f };
@@ -1310,6 +1422,16 @@ static void build_mega_meshes(MK_Renderer *r) {
     r->slices[MK_MESH_ALIEN_BRUTE].index_offset = dv.icount;
     build_alien_brute_mesh(&dv);
     r->slices[MK_MESH_ALIEN_BRUTE].index_count = dv.icount - r->slices[MK_MESH_ALIEN_BRUTE].index_offset;
+
+    /* 9: Hollow beveled ground ring (outer radius 0.5, inner radius 0.37) */
+    r->slices[MK_MESH_RING].index_offset = dv.icount;
+    build_ring_mesh(&dv);
+    r->slices[MK_MESH_RING].index_count = dv.icount - r->slices[MK_MESH_RING].index_offset;
+
+    /* 10: Organic hive nest crater with chitin petals & glowing egg pods */
+    r->slices[MK_MESH_ALIEN_NEST].index_offset = dv.icount;
+    build_alien_nest_mesh(&dv);
+    r->slices[MK_MESH_ALIEN_NEST].index_count = dv.icount - r->slices[MK_MESH_ALIEN_NEST].index_offset;
 
     glGenVertexArrays(1, &r->empty_vao);
     glGenVertexArrays(1, &r->mega_vao);
@@ -1343,6 +1465,9 @@ static void build_mega_meshes(MK_Renderer *r) {
     glEnableVertexAttribArray(5);
     glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance), (const void *)offsetof(MK_Instance, rgba_tint));
     glVertexAttribDivisor(5, 1);
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance), (const void *)offsetof(MK_Instance, height_q8));
+    glVertexAttribDivisor(6, 1);
 
     glBindVertexArray(0);
     dv_free(&dv);
@@ -1493,25 +1618,88 @@ static const char *TERRAIN_VS =
     "    gl_Position = uViewProj * vec4(aPos, 1.0);\n"
     "}\n";
 
+/* Shared GPU articulated vertex animation (uses packed MK_Instance.height_q8).
+ * Legacy idle values (0 or 256) return immediately with zero deformation. */
+static const char *MK_INST_ANIM_GLSL =
+"void mkRotY(inout vec3 p, inout vec3 n, vec3 piv, float a){\n"
+"float c=cos(a),s=sin(a);vec3 q=p-piv;\n"
+"p=vec3(c*q.x+s*q.z,q.y,-s*q.x+c*q.z)+piv;\n"
+"n=vec3(c*n.x+s*n.z,n.y,-s*n.x+c*n.z);}\n"
+"void mkApplyAnim(int mid, highp float an, inout vec3 p, inout vec3 n){\n"
+"highp float raw=floor(an*65535.0+0.5);\n"
+"if(raw<0.5||abs(raw-256.0)<0.5)return;\n"
+"highp float ph=mod(raw,256.0)*0.0245436926;\n"
+"highp float hi=floor(raw*0.00390625);\n"
+"float amp=mod(hi,64.0)*0.015873016;\n"
+"float act=floor(hi*0.015625);\n"
+"if(mid==1){\n"
+"float wa=(act<2.5)?amp:0.25;\n"
+"if(p.z>0.04&&p.z<0.72){\n"
+"float sd=(p.y>=0.0)?1.0:-1.0;\n"
+"float lw=smoothstep(0.73,0.56,p.z)*smoothstep(0.02,0.07,abs(p.y));\n"
+"mkRotY(p,n,vec3(0.0,sd*0.13,0.72),sin(ph)*0.52*wa*sd*lw);\n"
+"p.z=max(p.z,0.032+max(0.0,sin(ph)*sd)*0.07*wa*lw);\n"
+"}else if(p.z>=0.70){\n"
+"p.z+=abs(sin(ph))*0.055*wa;\n"
+"mkRotY(p,n,vec3(0.0,0.0,0.74),0.13*wa+((act>2.5)?0.28*amp:0.0));\n"
+"if(act>1.5&&act<2.5&&p.x>0.15&&p.z>0.78){\n"
+"float k=0.5+0.5*sin(ph*2.0);p.x-=0.095*k;p.z+=0.025*k;}\n"
+"}}else if(mid==7){\n"
+"if(act>0.5&&act<1.5){\n"
+"float u=mod(raw,256.0)*0.003921569;\n"
+"float r=(u<0.62)?(u/0.62):((u<0.80)?mix(1.0,-0.75,(u-0.62)/0.18):mix(-0.75,0.0,(u-0.80)/0.20));\n"
+"float lg=(u<0.62)?(-0.12*r):((u<0.80)?mix(-0.12,0.42,(u-0.62)/0.18):mix(0.42,0.0,(u-0.80)/0.20));\n"
+"mkRotY(p,n,vec3(-0.12,0.0,0.28),-0.45*r*amp);\n"
+"p.x+=lg*amp;p.z+=max(0.0,r)*0.16*amp;\n"
+"}else{\n"
+"float lw=smoothstep(0.16,0.29,abs(p.y));\n"
+"float g=(p.x>0.10?0.0:(p.x<-0.10?0.0:1.0));\n"
+"if(p.y<0.0)g=1.0-g;\n"
+"float lp=ph+g*3.14159265;\n"
+"p.x+=sin(lp)*0.15*amp*lw;p.z+=max(0.0,cos(lp))*0.12*amp*lw;\n"
+"p.z+=abs(sin(ph))*0.045*amp*(1.0-lw);\n"
+"if(p.x<-0.18)p.y+=sin(ph)*0.04*amp*(1.0-lw);\n"
+"}}else if(mid==8){\n"
+"if(act>0.5&&act<1.5){\n"
+"float u=mod(raw,256.0)*0.003921569;\n"
+"float lf=(u<0.65)?(u/0.65):((u<0.82)?mix(1.0,-0.85,(u-0.65)/0.17):mix(-0.85,0.0,(u-0.82)/0.18));\n"
+"float aw=smoothstep(0.24,0.42,abs(p.y))*smoothstep(0.55,0.90,p.z);\n"
+"mkRotY(p,n,vec3(0.0,0.0,0.72),-0.34*lf*amp);\n"
+"p.z+=lf*0.34*amp*aw;p.x+=max(0.0,-lf)*0.42*amp*aw;\n"
+"}else if(p.z>0.04){\n"
+"if(p.z<0.78){\n"
+"float sd=(p.y>=0.0)?1.0:-1.0;float lw=smoothstep(0.80,0.58,p.z);\n"
+"mkRotY(p,n,vec3(0.0,sd*0.24,0.78),sin(ph)*0.40*amp*sd*lw);\n"
+"p.z=max(p.z,0.032+max(0.0,sin(ph)*sd)*0.08*amp*lw);\n"
+"}else{p.z+=abs(sin(ph))*0.075*amp;mkRotY(p,n,vec3(0.0,0.0,0.80),0.10*amp);}\n"
+"}}else if(mid==10){\n"
+"float pl=sin(ph)*0.07*amp+((act>0.5&&act<1.5)?0.16*amp:0.0);\n"
+"p.xy*=(1.0+pl*smoothstep(0.05,0.45,p.z));p.z*=(1.0+pl*0.75);\n"
+"}}\n";
+
 static const char *INST_VS =
-    "#version 300 es\n"
     "layout(location=0) in vec3 aPos;\n"
     "layout(location=1) in vec3 aNormal;\n"
     "layout(location=2) in vec3 aColor;\n"
     "layout(location=3) in vec4 aInstPosScale;\n"
     "layout(location=4) in float aInstYawNorm;\n"
     "layout(location=5) in vec4 aInstTint;\n"
+    "layout(location=6) in highp float aInstAnimNorm;\n"
     "uniform mat4 uViewProj;\n"
+    "uniform int uMeshId;\n"
     "out vec3 vWorldPos;\n"
     "out vec3 vNormal;\n"
     "out vec3 vColor;\n"
     "void main() {\n"
+    "    vec3 ap = aPos;\n"
+    "    vec3 an = aNormal;\n"
+    "    mkApplyAnim(uMeshId, aInstAnimNorm, ap, an);\n"
     "    float ang = aInstYawNorm * 6.2831853;\n"
     "    float cs = cos(ang);\n"
     "    float sn = sin(ang);\n"
-    "    vec3 lp = aPos * aInstPosScale.w;\n"
+    "    vec3 lp = ap * aInstPosScale.w;\n"
     "    vec3 wp = vec3(lp.x * cs - lp.y * sn, lp.x * sn + lp.y * cs, lp.z) + aInstPosScale.xyz;\n"
-    "    vec3 wn = vec3(aNormal.x * cs - aNormal.y * sn, aNormal.x * sn + aNormal.y * cs, aNormal.z);\n"
+    "    vec3 wn = vec3(an.x * cs - an.y * sn, an.x * sn + an.y * cs, an.z);\n"
     "    vWorldPos = wp;\n"
     "    vNormal = wn;\n"
     "    vColor = aColor * aInstTint.rgb;\n"
@@ -1677,15 +1865,19 @@ static const char *ZONLY_TERRAIN_VS =
     "}\n";
 
 static const char *ZONLY_INST_VS =
-    "#version 300 es\n"
     "layout(location=0) in vec3 aPos;\n"
     "layout(location=3) in vec4 aInstPosScale;\n"
     "layout(location=4) in float aInstYawNorm;\n"
+    "layout(location=6) in highp float aInstAnimNorm;\n"
     "uniform mat4 uViewProj;\n"
+    "uniform int uMeshId;\n"
     "void main() {\n"
+    "    vec3 ap = aPos;\n"
+    "    vec3 dummyN = vec3(0.0, 0.0, 1.0);\n"
+    "    mkApplyAnim(uMeshId, aInstAnimNorm, ap, dummyN);\n"
     "    float ang = aInstYawNorm * 6.2831853;\n"
     "    float cs = cos(ang); float sn = sin(ang);\n"
-    "    vec3 lp = aPos * aInstPosScale.w;\n"
+    "    vec3 lp = ap * aInstPosScale.w;\n"
     "    vec3 wp = vec3(lp.x * cs - lp.y * sn, lp.x * sn + lp.y * cs, lp.z) + aInstPosScale.xyz;\n"
     "    gl_Position = uViewProj * vec4(wp, 1.0);\n"
     "}\n";
@@ -1715,12 +1907,9 @@ static GLuint compile_shader_parts(GLenum type, const char *hdr, const char *src
     return s;
 }
 
-static GLuint compile_shader_hdr(GLenum type, const char *hdr, const char *src, int quiet) {
-    return compile_shader_parts(type, hdr, src, NULL, quiet);
-}
-
-static GLuint link_program_hdr2_fs2(const char *vs_hdr, const char *vs_src, const char *fs_hdr, const char *fs_src, const char *fs_src2, int quiet) {
-    GLuint vs = compile_shader_hdr(GL_VERTEX_SHADER, vs_hdr, vs_src, quiet);
+static GLuint link_program_vs2_fs2(const char *vs_hdr, const char *vs_src, const char *vs_src2,
+                                  const char *fs_hdr, const char *fs_src, const char *fs_src2, int quiet) {
+    GLuint vs = compile_shader_parts(GL_VERTEX_SHADER, vs_hdr, vs_src, vs_src2, quiet);
     GLuint fs = compile_shader_parts(GL_FRAGMENT_SHADER, fs_hdr, fs_src, fs_src2, quiet);
     GLuint p;
     GLint ok = 0;
@@ -1746,6 +1935,10 @@ static GLuint link_program_hdr2_fs2(const char *vs_hdr, const char *vs_src, cons
     return p;
 }
 
+static GLuint link_program_hdr2_fs2(const char *vs_hdr, const char *vs_src, const char *fs_hdr, const char *fs_src, const char *fs_src2, int quiet) {
+    return link_program_vs2_fs2(vs_hdr, vs_src, NULL, fs_hdr, fs_src, fs_src2, quiet);
+}
+
 static GLuint link_program_hdr2(const char *vs_hdr, const char *vs_src, const char *fs_hdr, const char *fs_src, int quiet) {
     return link_program_hdr2_fs2(vs_hdr, vs_src, fs_hdr, fs_src, NULL, quiet);
 }
@@ -1769,6 +1962,7 @@ static void fetch_uniforms(GLuint p, ProgUniforms *u) {
     u->uLights       = glGetUniformLocation(p, "uLights");
     u->uShadowBiasVP = glGetUniformLocation(p, "uShadowBiasVP");
     u->uShadowMap    = glGetUniformLocation(p, "uShadowMap");
+    u->uMeshId       = glGetUniformLocation(p, "uMeshId");
 }
 
 static void mat4_mul_cm(float out[16], const float a[16], const float b[16]) {
@@ -1898,7 +2092,7 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
     }
 
     r->fwd_terrain_prog = link_program_hdr2_fs2(NULL, TERRAIN_VS, NULL, FWD_TERRAIN_FS, FWD_TERRAIN_FS_B, 0);
-    r->fwd_inst_prog    = link_program(INST_VS, FWD_INST_FS, 0);
+    r->fwd_inst_prog    = link_program_vs2_fs2("#version 300 es\n", MK_INST_ANIM_GLSL, INST_VS, NULL, FWD_INST_FS, NULL, 0);
     if (!r->fwd_terrain_prog || !r->fwd_inst_prog) {
         mk_renderer_destroy(r);
         return NULL;
@@ -1907,10 +2101,11 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
     fetch_uniforms(r->fwd_inst_prog, &r->fi_u);
 
     r->zonly_terrain_prog = link_program(ZONLY_TERRAIN_VS, ZONLY_FS, 0);
-    r->zonly_inst_prog    = link_program(ZONLY_INST_VS,    ZONLY_FS, 0);
+    r->zonly_inst_prog    = link_program_vs2_fs2("#version 300 es\n", MK_INST_ANIM_GLSL, ZONLY_INST_VS, NULL, ZONLY_FS, NULL, 0);
     if (r->zonly_terrain_prog && r->zonly_inst_prog) {
         r->zt_uViewProj = glGetUniformLocation(r->zonly_terrain_prog, "uViewProj");
         r->zi_uViewProj = glGetUniformLocation(r->zonly_inst_prog, "uViewProj");
+        r->zi_uMeshId   = glGetUniformLocation(r->zonly_inst_prog, "uMeshId");
     }
 
     {
@@ -1952,12 +2147,12 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         if (r->mali_terrain_sh_prog) fetch_uniforms(r->mali_terrain_sh_prog, &r->mt_sh_u);
         if (r->mali_inst_sh_prog)    fetch_uniforms(r->mali_inst_sh_prog,    &r->mi_sh_u);
 
-        r->intel_terrain_prog    = link_program_hdr2(hdr_g8, INTEL_UHD_TERRAIN_VS, hdr_g8, INTEL_UHD_TERRAIN_FS, 0);
-        r->intel_inst_prog       = link_program_hdr2(hdr_g8, INTEL_UHD_INST_VS,    hdr_g8, INTEL_UHD_INST_FS,    0);
-        r->intel_terrain_g4_prog = link_program_hdr2(hdr_g8, INTEL_UHD_TERRAIN_VS, hdr_g4, INTEL_UHD_TERRAIN_FS, 0);
-        r->intel_inst_g4_prog    = link_program_hdr2(hdr_g8, INTEL_UHD_INST_VS,    hdr_g4, INTEL_UHD_INST_FS,    0);
-        r->intel_terrain_sh_prog = link_program_hdr2(hdr_sh, INTEL_UHD_TERRAIN_VS, hdr_sh, INTEL_UHD_TERRAIN_FS, 0);
-        r->intel_inst_sh_prog    = link_program_hdr2(hdr_sh, INTEL_UHD_INST_VS,    hdr_sh, INTEL_UHD_INST_FS,    0);
+        r->intel_terrain_prog    = link_program_hdr2_fs2(hdr_g8, INTEL_UHD_TERRAIN_VS, hdr_g8, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
+        r->intel_inst_prog       = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, INTEL_UHD_INST_VS, hdr_g8, INTEL_UHD_INST_FS, NULL, 0);
+        r->intel_terrain_g4_prog = link_program_hdr2_fs2(hdr_g8, INTEL_UHD_TERRAIN_VS, hdr_g4, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
+        r->intel_inst_g4_prog    = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, INTEL_UHD_INST_VS, hdr_g4, INTEL_UHD_INST_FS, NULL, 0);
+        r->intel_terrain_sh_prog = link_program_hdr2_fs2(hdr_sh, INTEL_UHD_TERRAIN_VS, hdr_sh, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
+        r->intel_inst_sh_prog    = link_program_vs2_fs2(hdr_sh, MK_INST_ANIM_GLSL, INTEL_UHD_INST_VS, hdr_sh, INTEL_UHD_INST_FS, NULL, 0);
         if (r->intel_terrain_prog && r->intel_inst_prog) {
             fetch_uniforms(r->intel_terrain_prog, &r->it_u);
             fetch_uniforms(r->intel_inst_prog, &r->ii_u);
@@ -2008,7 +2203,7 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
     if (has_pls) {
         r->pls_clear_prog   = link_program(FS_TRI_VS,  PLS_CLEAR_FS,           0);
         r->pls_terrain_prog = link_program(TERRAIN_VS, PLS_TERRAIN_FS,         0);
-        r->pls_inst_prog    = link_program(INST_VS,    PLS_INST_FS,            0);
+        r->pls_inst_prog    = link_program_vs2_fs2("#version 300 es\n", MK_INST_ANIM_GLSL, INST_VS, NULL, PLS_INST_FS, NULL, 0);
         r->pls_resolve_prog = link_program(FS_TRI_VS,  PLS_RESOLVE_FS,         0);
         r->pls_cluster_prog = link_program(FS_TRI_VS,  PLS_CLUSTER_RESOLVE_FS, 0);
         if (r->pls_clear_prog && r->pls_terrain_prog && r->pls_inst_prog && r->pls_resolve_prog) {
@@ -2268,7 +2463,7 @@ void mk_renderer_destroy(MK_Renderer *r) {
     free(r);
 }
 
-static void draw_instanced_buckets(MK_Renderer *r, uint32_t total_inst, int upload_vbo, uint32_t *draws) {
+static void draw_instanced_buckets(MK_Renderer *r, uint32_t total_inst, int upload_vbo, GLint uMeshId, uint32_t *draws) {
     if (total_inst == 0u) return;
     glBindVertexArray(r->mega_vao);
     glBindBuffer(GL_ARRAY_BUFFER, r->inst_vbo);
@@ -2280,12 +2475,15 @@ static void draw_instanced_buckets(MK_Renderer *r, uint32_t total_inst, int uplo
         uint32_t base_inst = r->mesh_offsets[m];
         const MeshSlice *sl = &r->slices[m];
         if (cnt == 0u || sl->index_count == 0u) continue;
+        if (uMeshId >= 0) glUniform1i(uMeshId, (GLint)m);
         glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(MK_Instance),
                               (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, wx)));
         glVertexAttribPointer(4, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
                               (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, yaw_u16)));
         glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance),
                               (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, rgba_tint)));
+        glVertexAttribPointer(6, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
+                              (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, height_q8)));
         glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)sl->index_count, GL_UNSIGNED_INT,
                                 (const void *)((size_t)sl->index_offset * sizeof(uint32_t)), (GLsizei)cnt);
         (*draws)++;
@@ -2603,7 +2801,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         if (total_inst > 0u) {
             glUseProgram(r->pls_inst_prog);
             glUniformMatrix4fv(r->pi_u.uViewProj, 1, GL_FALSE, w->cam.view_proj);
-            draw_instanced_buckets(r, total_inst, 1, &draws);
+            draw_instanced_buckets(r, total_inst, 1, r->pi_u.uMeshId, &draws);
         }
 
         /* 3. Resolve pass -> reads PLS tile SRAM, evaluates lights ONCE per pixel! */
@@ -2699,7 +2897,8 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             sh ^= (uint64_t)r->terrain_rebuilds; sh *= UINT64_C(1099511628211);
             for (uint32_t m = 0u; m < MK_MESH_COUNT; ++m) {
                 uint32_t base_i = r->mesh_offsets[m], cnt = r->mesh_counts[m];
-                if (m == MK_MESH_MARKER || m == MK_MESH_PROJECTILE || cnt == 0u) continue;
+                if (m == MK_MESH_MARKER || m == MK_MESH_PROJECTILE ||
+                    m == MK_MESH_DISC || m == MK_MESH_RING || m == MK_MESH_SPHERE || cnt == 0u) continue;
                 caster_cnt += cnt;
                 for (uint32_t k = 0u; k < cnt; ++k) {
                     const MK_Instance *in = &r->sorted_inst[base_i + k];
@@ -2710,6 +2909,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                     sh ^= (uint64_t)qy; sh *= UINT64_C(1099511628211);
                     sh ^= (uint64_t)qz; sh *= UINT64_C(1099511628211);
                     sh ^= (uint64_t)(in->yaw_u16 >> 4); sh *= UINT64_C(1099511628211);
+                    sh ^= (uint64_t)(in->height_q8 >> 2); sh *= UINT64_C(1099511628211);
                 }
             }
             if (!r->shadow_key_valid || r->shadow_key_hash != sh) {
@@ -2739,13 +2939,18 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                     for (uint32_t m = 0u; m < MK_MESH_COUNT; ++m) {
                         uint32_t cnt = r->mesh_counts[m], base_inst = r->mesh_offsets[m];
                         const MeshSlice *sl = &r->slices[m];
-                        if (m == MK_MESH_MARKER || m == MK_MESH_PROJECTILE || cnt == 0u || sl->index_count == 0u) continue;
+                        if (m == MK_MESH_MARKER || m == MK_MESH_PROJECTILE ||
+                            m == MK_MESH_DISC || m == MK_MESH_RING || m == MK_MESH_SPHERE ||
+                            cnt == 0u || sl->index_count == 0u) continue;
+                        if (r->zi_uMeshId >= 0) glUniform1i(r->zi_uMeshId, (GLint)m);
                         glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(MK_Instance),
                                               (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, wx)));
                         glVertexAttribPointer(4, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
                                               (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, yaw_u16)));
                         glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance),
                                               (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, rgba_tint)));
+                        glVertexAttribPointer(6, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
+                                              (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, height_q8)));
                         glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)sl->index_count, GL_UNSIGNED_INT,
                                                 (const void *)((size_t)sl->index_offset * sizeof(uint32_t)), (GLsizei)cnt);
                         draws++;
@@ -2771,7 +2976,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             if (total_inst > 0u) {
                 glUseProgram(r->zonly_inst_prog);
                 glUniformMatrix4fv(r->zi_uViewProj, 1, GL_FALSE, w->cam.view_proj);
-                draw_instanced_buckets(r, total_inst, !inst_uploaded, &draws);
+                draw_instanced_buckets(r, total_inst, !inst_uploaded, r->zi_uMeshId, &draws);
                 inst_uploaded = 1;
             }
             if (r->terrain_index_count > 0u) {
@@ -2828,7 +3033,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                 glUniform4fv(iu->uLightPosRad, lcnt, lpos);
                 glUniform4fv(iu->uLightColInt, lcnt, lcol);
             }
-            draw_instanced_buckets(r, total_inst, !inst_uploaded, &draws);
+            draw_instanced_buckets(r, total_inst, !inst_uploaded, iu->uMeshId, &draws);
         }
         if (use_zpre) {
             glDepthMask(GL_TRUE);
@@ -2872,7 +3077,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                 glUniform4fv(r->fi_u.uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
                 glUniform4fv(r->fi_u.uLightColInt, (GLsizei)light_n, r->light_col_int);
             }
-            draw_instanced_buckets(r, total_inst, 1, &draws);
+            draw_instanced_buckets(r, total_inst, 1, r->fi_u.uMeshId, &draws);
         }
     }
 
