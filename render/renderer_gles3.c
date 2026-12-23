@@ -1527,20 +1527,58 @@ static const char *FWD_TERRAIN_FS =
     "uniform vec2 uMapSize;\n"
     "uniform vec3 uEye;\n"
     "uniform vec3 uSunDir;\n"
+    "uniform float uTime;\n"
     "uniform sampler2D uFoWTex;\n"
     "uniform int uLightCount;\n"
     "uniform vec4 uLightPosRad[64];\n"
     "uniform vec4 uLightColInt[64];\n"
     "out vec4 outColor;\n"
+    "float hash21(vec2 p) {\n"
+    "    p = fract(p * vec2(123.34, 456.21));\n"
+    "    p += dot(p, p + 45.32);\n"
+    "    return fract(p.x * p.y);\n"
+    "}\n"
     "void main() {\n"
     "    vec3 N = normalize(vNormal);\n"
     "    vec3 L = normalize(uSunDir);\n"
     "    vec3 V = normalize(uEye - vWorldPos);\n"
     "    vec3 base = pow(vColor, vec3(2.2));\n"
+    "    float gridMul = 1.0;\n"
+    "    vec3 sheenAdd = vec3(0.0);\n"
     "    if (N.z > 0.7) {\n"
-    "        vec2 gf = abs(fract(vWorldPos.xy) - 0.5);\n"
-    "        float line = smoothstep(0.468, 0.494, max(gf.x, gf.y));\n"
-    "        base = mix(base, base * 0.62, line * 0.75);\n"
+    "        vec2 fp = fract(vWorldPos.xy);\n"
+    "        vec2 gf = abs(fp - 0.5);\n"
+    "        float line = smoothstep(0.464, 0.494, max(gf.x, gf.y));\n"
+    "        if (vWorldPos.z < -0.08) {\n"
+    "            float w1 = sin(vWorldPos.x * 5.2 + vWorldPos.y * 3.1 + uTime * 2.1);\n"
+    "            float w2 = sin(vWorldPos.x * 3.7 - vWorldPos.y * 6.4 - uTime * 1.6);\n"
+    "            float rip = w1 * w2;\n"
+    "            float caus = smoothstep(0.35, 0.92, rip * 0.5 + 0.5);\n"
+    "            gridMul = (0.94 + 0.14 * rip) * (1.0 - line * 0.18);\n"
+    "            sheenAdd = vec3(0.06, 0.11, 0.13) * caus + base * (0.28 * caus);\n"
+    "        } else if (vWorldPos.z > 0.28) {\n"
+    "            float sub = smoothstep(0.44, 0.49, max(abs(fract(vWorldPos.x * 2.0) - 0.5), abs(fract(vWorldPos.y * 2.0) - 0.5)));\n"
+    "            float rivet = (gf.x > 0.36 && gf.y > 0.36) ? 1.12 : 1.0;\n"
+    "            float brushed = 0.95 + 0.05 * sin(vWorldPos.y * 38.0);\n"
+    "            gridMul = (1.0 - line * 0.34 - sub * 0.10) * brushed * rivet;\n"
+    "            sheenAdd = vec3(0.020, 0.024, 0.030) * (1.0 - line);\n"
+    "        } else {\n"
+    "            float tn = hash21(floor(vWorldPos.xy));\n"
+    "            float gr = hash21(floor(vWorldPos.xy * 8.0)) - 0.5;\n"
+    "            float bevel = smoothstep(0.41, 0.464, max(gf.x, gf.y)) * (1.0 - line);\n"
+    "            gridMul = (0.90 + 0.16 * tn + 0.09 * gr) * (1.0 - line * 0.34 + bevel * 0.08);\n"
+    "        }\n";
+static const char *FWD_TERRAIN_FS_B =
+    "    } else {\n"
+    "        float uC = (abs(N.x) > 0.5) ? vWorldPos.y : vWorldPos.x;\n"
+    "        float zRow = vWorldPos.z * 2.2;\n"
+    "        float rowId = floor(zRow);\n"
+    "        float hSeam = smoothstep(0.44, 0.49, abs(fract(zRow) - 0.5));\n"
+    "        float vSeam = smoothstep(0.45, 0.495, abs(fract(uC * 1.4 + rowId * 0.5) - 0.5));\n"
+    "        float bHash = hash21(vec2(floor(uC * 1.4 + rowId * 0.5), rowId));\n"
+    "        float grime = mix(0.68, 1.05, clamp(vWorldPos.z * 0.52, 0.0, 1.0));\n"
+    "        float lip = smoothstep(2.14, 2.34, vWorldPos.z) * 0.14;\n"
+    "        gridMul = (0.90 + 0.14 * bHash) * (1.0 - max(hSeam, vSeam * 0.85) * 0.30) * grime + lip;\n"
     "    }\n"
     "    float ao = (N.z > 0.7) ? 1.0 : mix(0.42, 1.0, clamp(vWorldPos.z / 0.9, 0.0, 1.0));\n"
     "    vec2 uv = clamp(vWorldPos.xy / uMapSize, 0.0, 1.0);\n"
@@ -1566,7 +1604,7 @@ static const char *FWD_TERRAIN_FS =
     "    }\n"
     "    vec3 H = normalize(L + V);\n"
     "    float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.06 * step(0.1, ndl);\n"
-    "    vec3 lit = base * (hemi + sunCol + pointSum) * ao + vec3(spec);\n"
+    "    vec3 lit = (base * (hemi + sunCol + pointSum) * ao) * gridMul + sheenAdd + vec3(spec);\n"
     "    vec3 shroud = mix(vec3(0.010, 0.014, 0.024), lit * vec3(0.24, 0.32, 0.46), smoothstep(0.05, 0.5, rawFoW));\n"
     "    lit = mix(shroud, lit, clamp(fowLit * 1.15, 0.0, 1.0));\n"
     "    float dist = length(uEye - vWorldPos);\n"
@@ -1597,6 +1635,9 @@ static const char *FWD_INST_FS =
     "    vec3 base = pow(vColor, vec3(2.2));\n"
     "    float ndl = max(dot(N, L), 0.0);\n"
     "    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.8) * 0.40;\n"
+    "    float coat = pow(max(N.z, 0.0), 12.0) * 0.12;\n"
+    "    vec3 H = normalize(L + V);\n"
+    "    float spec = pow(max(dot(N, H), 0.0), 28.0) * 0.16 * step(0.1, ndl);\n"
     "    vec3 hemi = mix(vec3(0.07, 0.07, 0.08), vec3(0.16, 0.22, 0.32), N.z * 0.5 + 0.5);\n"
     "    vec3 pointSum = vec3(0.0);\n"
     "    for (int i = 0; i < 64; ++i) {\n"
@@ -1613,7 +1654,8 @@ static const char *FWD_INST_FS =
     "            pointSum += lc.rgb * (lc.w * att * ndlp);\n"
     "        }\n"
     "    }\n"
-    "    vec3 lit = base * (hemi + vec3(0.95, 0.84, 0.72) * ndl + pointSum) + base * rim;\n"
+    "    vec3 sheen = mix(base, vec3(0.85, 0.92, 1.0), 0.35) * coat + vec3(spec);\n"
+    "    vec3 lit = base * (hemi + vec3(0.95, 0.84, 0.72) * ndl + pointSum) + base * rim + sheen;\n"
     "    float lum = dot(vColor, vec3(0.299, 0.587, 0.114));\n"
     "    if (lum > 0.72) lit += base * (0.75 + 0.18 * sin(uTime * 5.0));\n"
     "    float dist = length(uEye - vWorldPos);\n"
@@ -1650,11 +1692,15 @@ static const char *ZONLY_FS =
     "#version 300 es\n"
     "void main() {}\n";
 
-static GLuint compile_shader_hdr(GLenum type, const char *hdr, const char *src, int quiet) {
+static GLuint compile_shader_parts(GLenum type, const char *hdr, const char *src, const char *src2, int quiet) {
     GLuint s = glCreateShader(type);
-    const char *parts[2] = { hdr, src };
+    const char *parts[3];
+    GLsizei n = 0;
     GLint ok = 0;
-    glShaderSource(s, hdr ? 2 : 1, hdr ? parts : &src, NULL);
+    if (hdr)  parts[n++] = hdr;
+    if (src)  parts[n++] = src;
+    if (src2) parts[n++] = src2;
+    glShaderSource(s, n, parts, NULL);
     glCompileShader(s);
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok) {
@@ -1667,9 +1713,13 @@ static GLuint compile_shader_hdr(GLenum type, const char *hdr, const char *src, 
     return s;
 }
 
-static GLuint link_program_hdr2(const char *vs_hdr, const char *vs_src, const char *fs_hdr, const char *fs_src, int quiet) {
+static GLuint compile_shader_hdr(GLenum type, const char *hdr, const char *src, int quiet) {
+    return compile_shader_parts(type, hdr, src, NULL, quiet);
+}
+
+static GLuint link_program_hdr2_fs2(const char *vs_hdr, const char *vs_src, const char *fs_hdr, const char *fs_src, const char *fs_src2, int quiet) {
     GLuint vs = compile_shader_hdr(GL_VERTEX_SHADER, vs_hdr, vs_src, quiet);
-    GLuint fs = compile_shader_hdr(GL_FRAGMENT_SHADER, fs_hdr, fs_src, quiet);
+    GLuint fs = compile_shader_parts(GL_FRAGMENT_SHADER, fs_hdr, fs_src, fs_src2, quiet);
     GLuint p;
     GLint ok = 0;
     if (!vs || !fs) {
@@ -1692,6 +1742,10 @@ static GLuint link_program_hdr2(const char *vs_hdr, const char *vs_src, const ch
         return 0;
     }
     return p;
+}
+
+static GLuint link_program_hdr2(const char *vs_hdr, const char *vs_src, const char *fs_hdr, const char *fs_src, int quiet) {
+    return link_program_hdr2_fs2(vs_hdr, vs_src, fs_hdr, fs_src, NULL, quiet);
 }
 
 static GLuint link_program(const char *vs_src, const char *fs_src, int quiet) {
@@ -1841,7 +1895,7 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         return NULL;
     }
 
-    r->fwd_terrain_prog = link_program(TERRAIN_VS, FWD_TERRAIN_FS, 0);
+    r->fwd_terrain_prog = link_program_hdr2_fs2(NULL, TERRAIN_VS, NULL, FWD_TERRAIN_FS, FWD_TERRAIN_FS_B, 0);
     r->fwd_inst_prog    = link_program(INST_VS, FWD_INST_FS, 0);
     if (!r->fwd_terrain_prog || !r->fwd_inst_prog) {
         mk_renderer_destroy(r);
@@ -1862,11 +1916,11 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         const char *hdr_g4 = "#version 300 es\n#define MK_TOP4 1\n";
         const char *hdr_sh = "#version 300 es\n#define MK_SHADOWS 1\n";
 
-        r->amd_terrain_prog    = link_program_hdr2(hdr_g8, AMD_IGPU_TERRAIN_VS, hdr_g8, AMD_IGPU_TERRAIN_FS, 0);
+        r->amd_terrain_prog    = link_program_hdr2_fs2(hdr_g8, AMD_IGPU_TERRAIN_VS, hdr_g8, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, 0);
         r->amd_inst_prog       = link_program_hdr2(hdr_g8, AMD_IGPU_INST_VS,    hdr_g8, AMD_IGPU_INST_FS,    0);
-        r->amd_terrain_g4_prog = link_program_hdr2(hdr_g8, AMD_IGPU_TERRAIN_VS, hdr_g4, AMD_IGPU_TERRAIN_FS, 0);
+        r->amd_terrain_g4_prog = link_program_hdr2_fs2(hdr_g8, AMD_IGPU_TERRAIN_VS, hdr_g4, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, 0);
         r->amd_inst_g4_prog    = link_program_hdr2(hdr_g8, AMD_IGPU_INST_VS,    hdr_g4, AMD_IGPU_INST_FS,    0);
-        r->amd_terrain_sh_prog = link_program_hdr2(hdr_sh, AMD_IGPU_TERRAIN_VS, hdr_sh, AMD_IGPU_TERRAIN_FS, 0);
+        r->amd_terrain_sh_prog = link_program_hdr2_fs2(hdr_sh, AMD_IGPU_TERRAIN_VS, hdr_sh, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, 0);
         r->amd_inst_sh_prog    = link_program_hdr2(hdr_sh, AMD_IGPU_INST_VS,    hdr_sh, AMD_IGPU_INST_FS,    0);
         if (r->amd_terrain_prog && r->amd_inst_prog) {
             fetch_uniforms(r->amd_terrain_prog, &r->at_u);
@@ -1879,11 +1933,11 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         if (r->amd_terrain_sh_prog) fetch_uniforms(r->amd_terrain_sh_prog, &r->at_sh_u);
         if (r->amd_inst_sh_prog)    fetch_uniforms(r->amd_inst_sh_prog,    &r->ai_sh_u);
 
-        r->mali_terrain_prog    = link_program_hdr2(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g8, MALI_FWD_TERRAIN_FS, 0);
+        r->mali_terrain_prog    = link_program_hdr2_fs2(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g8, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
         r->mali_inst_prog       = link_program_hdr2(hdr_g8, MALI_FWD_INST_VS,    hdr_g8, MALI_FWD_INST_FS,    0);
-        r->mali_terrain_g4_prog = link_program_hdr2(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g4, MALI_FWD_TERRAIN_FS, 0);
+        r->mali_terrain_g4_prog = link_program_hdr2_fs2(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g4, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
         r->mali_inst_g4_prog    = link_program_hdr2(hdr_g8, MALI_FWD_INST_VS,    hdr_g4, MALI_FWD_INST_FS,    0);
-        r->mali_terrain_sh_prog = link_program_hdr2(hdr_sh, MALI_FWD_TERRAIN_VS, hdr_sh, MALI_FWD_TERRAIN_FS, 0);
+        r->mali_terrain_sh_prog = link_program_hdr2_fs2(hdr_sh, MALI_FWD_TERRAIN_VS, hdr_sh, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
         r->mali_inst_sh_prog    = link_program_hdr2(hdr_sh, MALI_FWD_INST_VS,    hdr_sh, MALI_FWD_INST_FS,    0);
         if (r->mali_terrain_prog && r->mali_inst_prog) {
             fetch_uniforms(r->mali_terrain_prog, &r->mt_u);
@@ -2737,6 +2791,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             glUniform2i(tu->uMapSizeI, (GLint)r->map_w, (GLint)r->map_h);
             glUniform3fv(tu->uEye, 1, w->cam.eye);
             glUniform3fv(tu->uSunDir, 1, sun_dir);
+            if (tu->uTime >= 0) glUniform1f(tu->uTime, sim_time);
             glUniform1i(tu->uFoWTex, 0);
             glUniform1i(tu->uLightGridTex, 1);
             if (use_shadows && tu->uShadowBiasVP >= 0 && tu->uShadowMap >= 0) {
@@ -2793,6 +2848,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             glUniform2f(r->ft_u.uMapSize, (float)r->map_w, (float)r->map_h);
             glUniform3fv(r->ft_u.uEye, 1, w->cam.eye);
             glUniform3fv(r->ft_u.uSunDir, 1, sun_dir);
+            if (r->ft_u.uTime >= 0) glUniform1f(r->ft_u.uTime, sim_time);
             glUniform1i(r->ft_u.uFoWTex, 0);
             glUniform1i(r->ft_u.uLightCount, (GLint)light_n);
             if (light_n > 0u) {
