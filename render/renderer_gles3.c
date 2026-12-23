@@ -1366,6 +1366,81 @@ static void build_alien_nest_mesh(DynVec *dv) {
     }
 }
 
+/* Steel fuel barrel (base z=0, radius ~0.30, height ~0.90) with hazard band & valve. */
+static void build_fuel_barrel_mesh(DynVec *dv) {
+    const float c_red[3]   = { 0.78f, 0.17f, 0.09f };
+    const float c_red2[3]  = { 0.92f, 0.28f, 0.11f };
+    const float c_band[3]  = { 0.90f, 0.72f, 0.14f };
+    const float c_steel[3] = { 0.34f, 0.36f, 0.40f };
+    const float c_dark[3]  = { 0.17f, 0.18f, 0.21f };
+    const float c_glow[3]  = { 0.96f, 0.58f, 0.22f };
+    float a0[3] = { 0.0f, 0.0f, 0.02f };
+    float a1[3] = { 0.0f, 0.0f, 0.76f };
+    float b0[3] = { 0.0f, 0.0f, 0.34f };
+    float b1[3] = { 0.0f, 0.0f, 0.52f };
+    float r0[3] = { 0.0f, 0.0f, 0.14f };
+    float r1[3] = { 0.0f, 0.0f, 0.20f };
+    float r2[3] = { 0.0f, 0.0f, 0.66f };
+    float r3[3] = { 0.0f, 0.0f, 0.72f };
+    float v0[3] = { 0.09f, 0.0f, 0.83f };
+    float v1[3] = { 0.09f, 0.0f, 0.95f };
+
+    /* Main drum */
+    add_smooth_tube(dv, a0, a1, 0.30f, 0.30f, 14, 4, c_red, c_red2, 1, 1);
+    /* Hazard caution band */
+    add_smooth_tube(dv, b0, b1, 0.315f, 0.315f, 14, 2, c_band, c_band, 0, 0);
+    /* Reinforcing steel ribs */
+    add_smooth_tube(dv, r0, r1, 0.325f, 0.325f, 14, 1, c_steel, c_steel, 1, 1);
+    add_smooth_tube(dv, r2, r3, 0.325f, 0.325f, 14, 1, c_steel, c_steel, 1, 1);
+    /* Top lid */
+    add_bevel_plinth(dv, 0.0f, 0.0f, 0.76f, 0.84f, 0.30f, 0.27f, 14, c_steel, c_dark);
+    /* Valve stack + hatch */
+    add_smooth_tube(dv, v0, v1, 0.045f, 0.032f, 8, 1, c_steel, c_glow, 1, 1);
+    add_ellipsoid(dv, -0.09f, 0.06f, 0.865f, 0.062f, 0.062f, 0.035f, 0.0f, 0.0f, 10, 5, c_dark, c_steel);
+}
+
+/* Deployable sentry turret (facing +X): tripod base, housing, ammo drum, twin barrels. */
+static void build_turret_mesh(DynVec *dv) {
+    const float c_steel[3] = { 0.27f, 0.30f, 0.35f };
+    const float c_dark[3]  = { 0.13f, 0.15f, 0.18f };
+    const float c_mid[3]   = { 0.40f, 0.44f, 0.50f };
+    const float c_glow[3]  = { 0.78f, 1.00f, 0.98f };
+    const float c_warn[3]  = { 0.82f, 0.56f, 0.11f };
+    float hub[3] = { 0.02f, 0.0f, 0.56f };
+    float hub_s[3] = { 0.34f, 0.30f, 0.22f };
+    float p0[3] = { 0.0f, 0.0f, 0.30f };
+    float p1[3] = { 0.0f, 0.0f, 0.47f };
+
+    /* Three tripod legs */
+    for (int k = 0; k < 3; ++k) {
+        float a = (2.0f * MK_PI_F * (float)k) / 3.0f + 0.5235988f;
+        float foot[3] = { cosf(a) * 0.44f, sinf(a) * 0.44f, 0.05f };
+        float hip[3]  = { cosf(a) * 0.11f, sinf(a) * 0.11f, 0.26f };
+        add_capsule_seg(dv, foot, hip, 0.045f, 0.040f, 6, c_dark, c_steel);
+        add_ellipsoid(dv, foot[0], foot[1], 0.045f, 0.075f, 0.075f, 0.04f, 0.0f, 0.0f, 8, 4, c_dark, c_steel);
+    }
+    /* Base hub, hazard ring, pedestal */
+    add_bevel_plinth(dv, 0.0f, 0.0f, 0.16f, 0.30f, 0.21f, 0.18f, 12, c_dark, c_steel);
+    add_bevel_plinth(dv, 0.0f, 0.0f, 0.30f, 0.335f, 0.185f, 0.16f, 12, c_warn, c_warn);
+    add_smooth_tube(dv, p0, p1, 0.115f, 0.095f, 10, 2, c_dark, c_steel, 1, 1);
+    /* Armored head housing */
+    add_oriented_box(dv, hub, hub_s, 0.0f, 0.0f, c_steel, 1.16f, 0.62f);
+    add_oriented_box(dv, hub, (float[3]){ 0.20f, 0.18f, 0.08f }, 0.0f, 0.0f, c_mid, 1.10f, 0.70f);
+    /* Side ammo drum */
+    add_ellipsoid(dv, -0.04f, 0.20f, 0.52f, 0.10f, 0.075f, 0.125f, 0.0f, 0.0f, 10, 6, c_dark, c_steel);
+    /* Twin barrels + muzzle shroud */
+    for (int s = -1; s <= 1; s += 2) {
+        float m0[3] = { 0.17f, (float)s * 0.075f, 0.60f };
+        float m1[3] = { 0.80f, (float)s * 0.075f, 0.60f };
+        float t0[3] = { 0.72f, (float)s * 0.075f, 0.60f };
+        float t1[3] = { 0.84f, (float)s * 0.075f, 0.60f };
+        add_smooth_tube(dv, m0, m1, 0.034f, 0.029f, 8, 2, c_mid, c_dark, 1, 1);
+        add_smooth_tube(dv, t0, t1, 0.045f, 0.042f, 8, 1, c_dark, c_dark, 1, 1);
+    }
+    /* Glowing sensor eye */
+    add_ellipsoid(dv, 0.17f, 0.0f, 0.675f, 0.048f, 0.055f, 0.042f, 0.0f, 0.0f, 10, 5, c_glow, c_glow);
+}
+
 static void build_mega_meshes(MK_Renderer *r) {
     DynVec dv;
     memset(&dv, 0, sizeof(dv));
@@ -1432,6 +1507,16 @@ static void build_mega_meshes(MK_Renderer *r) {
     r->slices[MK_MESH_ALIEN_NEST].index_offset = dv.icount;
     build_alien_nest_mesh(&dv);
     r->slices[MK_MESH_ALIEN_NEST].index_count = dv.icount - r->slices[MK_MESH_ALIEN_NEST].index_offset;
+
+    /* 11: Explosive fuel barrel (hazard band, ribs, valve) */
+    r->slices[MK_MESH_FUEL_BARREL].index_offset = dv.icount;
+    build_fuel_barrel_mesh(&dv);
+    r->slices[MK_MESH_FUEL_BARREL].index_count = dv.icount - r->slices[MK_MESH_FUEL_BARREL].index_offset;
+
+    /* 12: Deployable sentry turret (facing +X) */
+    r->slices[MK_MESH_TURRET].index_offset = dv.icount;
+    build_turret_mesh(&dv);
+    r->slices[MK_MESH_TURRET].index_count = dv.icount - r->slices[MK_MESH_TURRET].index_offset;
 
     glGenVertexArrays(1, &r->empty_vao);
     glGenVertexArrays(1, &r->mega_vao);

@@ -79,7 +79,9 @@ enum {
     MK_MESH_ALIEN_BRUTE = 8,
     MK_MESH_RING        = 9,
     MK_MESH_ALIEN_NEST  = 10,
-    MK_MESH_COUNT       = 11
+    MK_MESH_FUEL_BARREL = 11,
+    MK_MESH_TURRET      = 12,
+    MK_MESH_COUNT       = 13
 };
 
 /* Pack procedural GPU animation parameters into MK_Instance.height_q8 (zero ABI change).
