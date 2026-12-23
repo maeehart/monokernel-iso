@@ -425,12 +425,15 @@ static const char *MALI_FWD_TERRAIN_FS =
 "        highp vec2 gf = abs(fp - 0.5);\n"
 "        mediump float line = smoothstep(0.464, 0.494, float(max(gf.x, gf.y)));\n"
 "        if (vWorldPosM.z < -0.08) {\n"
-"            mediump float w1 = sin(vWorldXY.x * 5.2 + vWorldXY.y * 3.1 + uTime * 2.1);\n"
-"            mediump float w2 = sin(vWorldXY.x * 3.7 - vWorldXY.y * 6.4 - uTime * 1.6);\n"
-"            mediump float rip = w1 * w2;\n"
-"            mediump float caus = smoothstep(0.35, 0.92, rip * 0.5 + 0.5);\n"
-"            gridMul = (0.94 + 0.14 * rip) * (1.0 - line * 0.18);\n"
-"            sheenAdd = vec3(0.06, 0.11, 0.13) * caus + vAlbAo * (0.28 * caus);\n"
+"            mediump float w1 = sin(vWorldXY.x * 2.3 + vWorldXY.y * 1.7 + uTime * 1.3);\n"
+"            mediump float w2 = sin(vWorldXY.x * 1.5 - vWorldXY.y * 2.8 - uTime * 1.0 + w1 * 0.85);\n"
+"            mediump float rip = 0.5 + 0.5 * sin(vWorldXY.x * 0.9 + vWorldXY.y * 3.1 + w2 * 1.1 + uTime * 0.7);\n"
+"            mediump float caus = smoothstep(0.42, 0.92, rip * (0.65 + 0.35 * (w1 * 0.5 + 0.5)));\n"
+"            mediump float isSlag = step(vAlbAo.b * 1.5 + 0.02, vAlbAo.r);\n"
+"            gridMul = (0.86 + 0.24 * rip) * (1.0 - line * 0.14);\n"
+"            sheenAdd = mix(vec3(0.05, 0.11, 0.14) * caus + vAlbAo * (0.26 * caus),\n"
+"                           vec3(0.32, 0.11, 0.015) * (0.25 + 0.85 * caus), isSlag);\n";
+static const char *MALI_FWD_TERRAIN_FS_B =
 "        } else if (vWorldPosM.z > 0.28) {\n"
 "            mediump float sub = smoothstep(0.44, 0.49, float(max(abs(fract(vWorldXY.x * 2.0) - 0.5), abs(fract(vWorldXY.y * 2.0) - 0.5))));\n"
 "            highp vec2 rv = abs(fp - 0.5);\n"
@@ -443,8 +446,7 @@ static const char *MALI_FWD_TERRAIN_FS =
 "            mediump float gr = hash21(floor(vWorldXY * 8.0)) - 0.5;\n"
 "            mediump float bevel = smoothstep(0.41, 0.464, float(max(gf.x, gf.y))) * (1.0 - line);\n"
 "            gridMul = (0.90 + 0.16 * tn + 0.09 * gr) * (1.0 - line * 0.34 + bevel * 0.08);\n"
-"        }\n";
-static const char *MALI_FWD_TERRAIN_FS_B =
+"        }\n"
 "        pSum = evalLightFlat(i0.x, vWorldPosM) + evalLightFlat(i0.y, vWorldPosM)\n"
 "             + evalLightFlat(i0.z, vWorldPosM) + evalLightFlat(i0.w, vWorldPosM)\n"
 "#ifndef MK_TOP4\n"
