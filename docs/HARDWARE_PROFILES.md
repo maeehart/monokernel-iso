@@ -94,9 +94,24 @@ Each GPU architecture gets a dedicated kernel module under `render/kernels/<fami
 
 *(Note: `G8` vs `G4+RES` visual check on the 60-light stress scene improved from `mean_abs=7.97 / p95=42 / p99=73 / max=204` down to `mean_abs=6.98 / p95=31 / p99=45 / max=160` (`+5.53/255` positive bias vs `G8` from recovering dropped lights 9–60). `G8` remains the default.)*
 
+## Monokernel Dispatch Fusion + Static Light-Grid Base Cache (Stage 3.6, Intel N100)
+
+Device: Intel N100 / ADL-N Gen12 Xe-LP, `GLES 3.2 Mesa 25.2.8`, `1920×1080`, `zpre=1`, `err=0x0`.
+Scene: `BENCH-48L` (`48` static + `12` dynamic/projectile = `60` lights, `152` instances, `pitch=0.42`, `6` warmup + `40` frames `glFinish`).
+
+| Hypothesis / change | Metric | Before | After | Delta |
+|---|---|---:|---:|---:|
+| Fuse instanced mesh buckets into one `glMultiDrawElementsIndirectEXT` call (per-instance mesh id in tint alpha) | Draw calls / frame (`BENCH-48L`, `zpre=1`) | `10` | **`4`** | `-6` draws |
+| same (ASTRAL BREACH 1080p `--headless --bench`) | Draw calls / frame | `32` | **`6`** | `-26` draws |
+| same (interleaved A/B, 3 repeats, `INTEL+G8`) | Frame time | `9.906–9.948 ms` | `9.943–9.975 ms` | `±0.03 ms` (noise; pixel-identical shots) |
+| Cache static light-grid base + merge only moving dynamic lights (`--bench48-live`, 12 lights orbiting every frame, `up=1`) | Frame time / fps | `10.391–10.488 ms` (`95.3–96.2 fps`) | **`9.798–9.822 ms` (`101.8–102.0 fps`)** | **`-0.59 ms` (`+5.7%`, +6 fps)** |
+| Core tick: hoist cold projectile `owner_id` / `damage` reads out of 3×3 neighbor loop | `bench_core` 32,768 entities | `14.95 ms` | `14.59 ms` | `-0.36 ms` (noise-level; semantics identical) |
+
+Notes: `--bench48-live` is the new dynamic-light churn mode (`--bench48` remains the static-light reference). `glMultiDrawElementsIndirectEXT` requires `GL_EXT_multi_draw_indirect` + `GL_EXT_base_instance`; the renderer falls back to one `glDrawElementsInstanced` per bucket automatically. The fused light grid is uploaded once per frame when dynamic lights move (`up=1`); untouched tiles are never re-evaluated.
+
 ## Wanted Community Profiles & Open Optimization Issues
 
 - **Qualcomm Adreno 6xx / 7xx** (`render/kernels/adreno/`, Issue `#3`)
 - **Apple Silicon A/M-series TBDR** (Metal imageblock / MoltenVK, Issue `#5`)
 - **Vulkan 1.3/1.4 `local_read` + subgroup compute cull** (`render/renderer_vk.c`, Issue `#6`)
-- **AMD iGPU FP16 (`mediump`) ALU evaluation** (`render/kernels/amd_igpu/`, Issue `#12`)
+- **Instanced mesh animation parity** on `amd_igpu` / `mali_g57` kernels (`MK_INST_ANIM_GLSL` currently linked on `intel_uhd`, generic and PLS paths only)

@@ -178,7 +178,18 @@ static int parse_profile(const char *s, MK_GpuProfile *out) {
     return 0;
 }
 
-static int run_headless(const char *shot_dir, int bench48, int vw, int vh, float pitch_rad, int zpre, int top4, int shadows, int shd_high, int shd_inst, MK_GpuProfile req_profile) {
+static void bench_orbit_dynamic_lights(MK_World *w, int frame) {
+    uint32_t i, sn = w->static_light_count;
+    if (sn >= w->light_count) return;
+    for (i = sn; i < w->light_count; ++i) {
+        float a = (float)frame * 0.17f + (float)(i - sn) * 0.5235988f;
+        float rad = 1.2f + 0.15f * (float)(i - sn);
+        w->lights[i].wx = 25.5f + cosf(a) * rad * 1.6f;
+        w->lights[i].wy = 13.2f + sinf(a) * rad;
+    }
+}
+
+static int run_headless(const char *shot_dir, int bench48, int live48, int vw, int vh, float pitch_rad, int zpre, int top4, int shadows, int shd_high, int shd_inst, MK_GpuProfile req_profile) {
     EGLDisplay dpy;
     EGLConfig cfg;
     EGLContext ctx;
@@ -439,6 +450,36 @@ static int run_headless(const char *shot_dir, int bench48, int vw, int vh, float
             printf("GPU_BENCH MALI+G8  | %dx%d p=%.2f zpre=%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | speedup=%.2fx | err=0x%x\n",
                    vw, vh, pitch_rad, zpre, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
                    amd_ms, 1000.0 / amd_ms, fwd_ms / amd_ms, (unsigned)glGetError());
+        }
+        if (live48) {
+            /* Live dynamic-light churn: 48 fixed static lights + 12 orbiting dynamic lights.
+             * Exercises the cached static light-grid base + incremental dynamic merge. */
+            mk_renderer_set_flags(ren, zpre ? MK_RF_DEPTH_PREPASS : MK_RF_NONE);
+            mk_renderer_set_path(ren, MK_PATH_FWD_CLUSTERED);
+            for (int i = 0; i < warmup; ++i) { bench_orbit_dynamic_lights(&w, i); mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+            t0 = now_ms();
+            for (int i = 0; i < frames; ++i) { bench_orbit_dynamic_lights(&w, i + warmup); mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+            amd_ms = (now_ms() - t0) / (double)frames;
+            printf("GPU_BENCH LIVE+G8  | %dx%d p=%.2f zpre=%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | err=0x%x\n",
+                   vw, vh, pitch_rad, zpre, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
+                   amd_ms, 1000.0 / amd_ms, (unsigned)glGetError());
+            if (mk_renderer_set_path(ren, MK_PATH_INTEL_UHD)) {
+                for (int i = 0; i < warmup; ++i) { bench_orbit_dynamic_lights(&w, i); mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+                t0 = now_ms();
+                for (int i = 0; i < frames; ++i) { bench_orbit_dynamic_lights(&w, i + warmup); mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+                intel_ms = (now_ms() - t0) / (double)frames;
+                printf("GPU_BENCH LIVI+G8  | %dx%d p=%.2f zpre=%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | err=0x%x\n",
+                       vw, vh, pitch_rad, zpre, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
+                       intel_ms, 1000.0 / intel_ms, (unsigned)glGetError());
+            }
+            mk_renderer_set_path(ren, MK_PATH_FWD_CLUSTERED);
+            for (int i = 0; i < warmup; ++i) { bench_orbit_dynamic_lights(&w, i); mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+            t0 = now_ms();
+            for (int i = 0; i < frames; ++i) { bench_orbit_dynamic_lights(&w, i + warmup); mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+            amd_ms = (now_ms() - t0) / (double)frames;
+            printf("GPU_BENCH LIVE+G4  | %dx%d p=%.2f zpre=%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | err=0x%x\n",
+                   vw, vh, pitch_rad, zpre, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
+                   amd_ms, 1000.0 / amd_ms, (unsigned)glGetError());
         }
         mk_renderer_set_flags(ren, zpre ? MK_RF_DEPTH_PREPASS : MK_RF_NONE);
     } else {
@@ -787,7 +828,7 @@ static int run_x11(MK_GpuProfile req_profile) {
 }
 
 int main(int argc, char **argv) {
-    int headless = 0, bench48 = 0, zpre = -1, top4 = 0, shadows = 0, shd_high = 0, shd_inst = 0;
+    int headless = 0, bench48 = 0, live48 = 0, zpre = -1, top4 = 0, shadows = 0, shd_high = 0, shd_inst = 0;
     MK_GpuProfile req_profile = MK_PROFILE_AUTO;
     int vw = WIN_W, vh = WIN_H;
     float pitch_rad = 0.42f;
@@ -795,6 +836,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--headless") == 0) headless = 1;
         else if (strcmp(argv[i], "--bench48") == 0) { headless = 1; bench48 = 1; }
+        else if (strcmp(argv[i], "--bench48-live") == 0) { headless = 1; bench48 = 1; live48 = 1; }
         else if (strcmp(argv[i], "--zpre") == 0) zpre = 1;
         else if (strcmp(argv[i], "--no-zpre") == 0) zpre = 0;
         else if (strcmp(argv[i], "--top4") == 0) top4 = 1;
@@ -816,6 +858,6 @@ int main(int argc, char **argv) {
             if (sscanf(argv[++i], "%dx%d", &tw, &th) == 2 && tw > 64 && th > 64) { vw = tw; vh = th; }
         }
     }
-    return headless ? run_headless(shots, bench48, vw, vh, pitch_rad, zpre, top4, shadows, shd_high, shd_inst, req_profile)
+    return headless ? run_headless(shots, bench48, live48, vw, vh, pitch_rad, zpre, top4, shadows, shd_high, shd_inst, req_profile)
                     : run_x11(req_profile);
 }

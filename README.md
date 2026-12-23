@@ -32,6 +32,8 @@ Rendered headlessly by `./build/iso_app --headless --shots build` (`153 KB` bina
 - **Hot/cold SoA split + counting-sort CSR spatial grid:** Movement, collision, neighbor separation, LoS/FoW, and 3D frustum culling run linearly in cache without touching cold RPG fields or chasing linked-list pointers.
 - **32-byte 3D GPU instances (zero `mat4` upload bloat):** Each visible entity emits two `vec4`s (`wx, wy, wz, scale`, quantized `yaw_u16` at `0.0055°` precision, `mesh_id`, `flags_team`, `height_q8`, `rgba_tint`, `entity_id`). The vertex shader reconstructs rotation directly.
 - **Dirty-bit cached static 3D terrain mesh + baked AO:** Map tiles, walls, low-cover barricades, and elevation skirts bake corner/contact ambient occlusion directly into sRGB vertex colors (anisotropy-free diagonal flips, `0.00 ms` runtime cost) and only rebuild when `atlas_dirty_bits` flags a change.
+- **Fused instanced dispatch (monokernel launch collapse):** When `GL_EXT_multi_draw_indirect` + `GL_EXT_base_instance` are present, every non-empty mesh bucket is drawn by a **single** `glMultiDrawElementsIndirectEXT` call per pass (`baseInstance` selects each bucket's contiguous `MK_Instance` range, and the mesh id rides in the existing tint alpha byte — zero ABI change). This collapses the instanced pass from `N` bucket draws to 1 (e.g. ASTRAL BREACH 1080p: `32 → 6` total draws/frame; `BENCH-48L`: `10 → 4`) with pixel-identical output and an automatic per-bucket `glDrawElementsInstanced` fallback for older GLES 3.0 drivers.
+- **Cached static light-grid base + incremental dynamic merge:** The top-8/top-4 world-space light cluster grid is split into a cached static base (rebuilt only when static lights or terrain change) plus a per-frame merge of moving dynamic lights over only the tiles they touch, restored to the base afterwards. Live dynamic-light churn (`--bench48-live`, 48 fixed + 12 orbiting lights, 128×128 map, N100): **`10.44 ms → 9.83 ms` (`95.8 → 101.7 fps`, `-0.6 ms/frame`)** with `up=1` (one grid upload/frame).
 - **Single-pass TBDR-friendly shading + opt-in sun shadows:** No G-buffer DRAM round-trips. Directional sun, sky/ground hemisphere ambient, rim light, tactical grid, soft FoW shroud, aerial haze, and ACES tonemap run in a single fragment pass. Opt-in `MK_RF_SHADOWS` adds a camera-following, texel-snapped, dirty-checked `512×512` `DEPTH_COMPONENT16` (`512 KB`) hardware-PCF directional shadow map (`0.00 ms` when off; skipped on static/rotate-only frames), plus optional `MK_RF_SHADOWS_HIGH` (`1024×1024`) and `MK_RF_SHADOWS_INST` (unit self-shadowing).
 - **Zero-alloc stamped A\*, 3D LoS & deterministic tactical UI:** Cold slab arrays after `events` power octile binary-heap A* (`mk_find_path`), 3D elevation-aware LoS (`mk_has_los_3d`), directional cover/flank/high-ground shot previews (`mk_calc_shot_preview`), turn-based AP/attack state, and enemy AI (`mk_tactical_*`) wired directly into X11 & Android via zero-extra-draw-call `MK_MESH_MARKER` overlays (`render/tactical_ui.h`, `mk_renderer_set_overlay()`).
 - **Clean C99 ABI:** Easy to embed in Android NDK (`ANativeWindow`), Vulkan 1.3/1.4 (`VK_KHR_dynamic_rendering_local_read`), Rust (`wgpu`/FFI), or WebAssembly.
@@ -66,7 +68,7 @@ LIBGL_ALWAYS_SOFTWARE=1 make shots
 make run
 ```
 
-Supported CLI flags: `--headless`, `--bench48`, `--shots <dir>`, `--size WxH`, `--pitch <rad>`, `--profile <auto|generic|mali_g57|intel_uhd|amd_igpu>`, `--zpre` / `--no-zpre`, `--top4`, `--shadows`, `--shadows-high`, `--shadows-inst`.
+Supported CLI flags: `--headless`, `--bench48` / `--bench48-live` (live dynamic-light churn A/B), `--shots <dir>`, `--size WxH`, `--pitch <rad>`, `--profile <auto|generic|mali_g57|intel_uhd|amd_igpu>`, `--zpre` / `--no-zpre`, `--top4`, `--shadows`, `--shadows-high`, `--shadows-inst`.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs two jobs on every push and PR:
 - `build-and-smoke`: `make -B all test`, headless Mesa `llvmpipe` screenshot generation, and both `--zpre` / `--no-zpre` 7-row `--bench48` smoke checks.
@@ -148,6 +150,9 @@ GitHub Actions (`.github/workflows/ci.yml`) runs two jobs on every push and PR:
 | `2276×1080` | 65.650 ms (15.2 fps) | 12.958 ms (77.2 fps) | **6.409 ms (156.0 fps)** | 4.675 ms (213.9 fps) | **10.24×** / 14.04× | 10 |
 
 ![Intel N100 ADL-N BENCH-48L Forward+ clustered top-8 light grid with Z-prepass](docs/bench_intel_n100.png)
+
+**Current N100 status after dispatch fusion + light-grid base caching (Mesa 25.2.8, `1920×1080`, `zpre=1`, `err=0x0`):**
+`BENCH-48L` (static lights): `INTEL+G8` `9.67–9.75 ms` (`102.6–103.4 fps`, `draws=4` vs `10` before dispatch fusion, `up=0`; frame time parity `±0.03 ms` in interleaved A/B); **`--bench48-live`** (48 fixed + 12 orbiting lights, previously full grid rebuild every frame): **`10.39–10.45 ms` (`95.3–96.2 fps`) → `9.80–9.82 ms` (`101.8–102.0 fps`, `up=1`)**. ASTRAL BREACH 1080p: `draws 32 → 6`, `9.76–9.78 ms` (`102.3–102.4 fps`), pixel-identical 1080p screenshots.
 
 ### Desktop PC — AMD Ryzen 7 7800X3D + Raphael iGPU (Linux, Mesa 26.2)
 *`gcc -O3 -ffast-math -march=native` (`9ebfb41`):*

@@ -3,11 +3,26 @@
 #include "kernels/mali_g57/shaders.h"
 #include "kernels/intel_uhd/shaders.h"
 
+#include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef GL_DRAW_INDIRECT_BUFFER
+#define GL_DRAW_INDIRECT_BUFFER 0x8F3F
+#endif
+
+/* GL_EXT_multi_draw_indirect command (identical to GLES 3.1 DrawElementsIndirectCommand) */
+typedef struct MK_MdiCmd {
+    uint32_t count;
+    uint32_t instanceCount;
+    uint32_t firstIndex;
+    int32_t  baseVertex;
+    uint32_t baseInstance;
+} MK_MdiCmd;
+typedef void (*MK_MdiFn)(GLenum, GLenum, const void *, GLsizei, GLsizei);
 
 /* ---- Shared vertex layout (36 bytes): pos(3), normal(3), color(3) ---- */
 typedef struct MeshVert {
@@ -141,6 +156,12 @@ struct MK_Renderer {
     GLuint    inst_vbo;
     MeshSlice slices[MK_MESH_COUNT];
 
+    /* Fused single-call instanced dispatch: GL_EXT_multi_draw_indirect + GL_EXT_base_instance.
+     * One multi-draw replaces one instanced draw call per non-empty mesh bucket. */
+    int       use_mdi;
+    MK_MdiFn  mdi_fn;
+    GLuint    mdi_buf;
+
     /* Cached static 3D terrain mesh */
     GLuint   terrain_vao;
     GLuint   terrain_vbo;
@@ -162,6 +183,24 @@ struct MK_Renderer {
     uint32_t grid_key_rebuilds;
     float    grid_key_lights[MK_MAX_LIGHTS * 5u];
     float   *light_grid_sc;
+
+    /* Cached static-light cluster base + incremental dynamic-light merge.
+     * Mirrors the monokernel "read weights far fewer times" idea: the 48 static
+     * lights are only evaluated when they or the terrain change; each frame
+     * only the few moving dynamic lights are merged into the cached base. */
+    uint8_t *light_grid_base_px;
+    float   *light_grid_base_sc;
+    float   *light_grid_res;
+    float   *light_grid_base_res;
+    uint32_t *grid_tile_stamp;
+    uint32_t *grid_touched;
+    uint32_t  grid_stamp;
+    int       grid_base_valid;
+    int       grid_base_top4;
+    uint32_t  grid_base_static_n;
+    uint32_t  grid_base_rebuilds;
+    int       grid_last_dynamic;
+    float     grid_base_key_lights[MK_MAX_LIGHTS * 5u];
 
     /* Pre-allocated CPU staging arrays (zero mallocs per frame!) */
     MK_Instance *sorted_inst;
@@ -1523,6 +1562,12 @@ static void build_mega_meshes(MK_Renderer *r) {
     glGenBuffers(1, &r->mega_vbo);
     glGenBuffers(1, &r->mega_ibo);
     glGenBuffers(1, &r->inst_vbo);
+    if (r->use_mdi) {
+        glGenBuffers(1, &r->mdi_buf);
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, r->mdi_buf);
+        glBufferData(GL_DRAW_INDIRECT_BUFFER, (GLsizeiptr)(MK_MESH_COUNT * sizeof(MK_MdiCmd)), NULL, GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+    }
 
     glBindVertexArray(r->mega_vao);
     glBindBuffer(GL_ARRAY_BUFFER, r->mega_vbo);
@@ -1771,14 +1816,13 @@ static const char *INST_VS =
     "layout(location=5) in vec4 aInstTint;\n"
     "layout(location=6) in highp float aInstAnimNorm;\n"
     "uniform mat4 uViewProj;\n"
-    "uniform int uMeshId;\n"
     "out vec3 vWorldPos;\n"
     "out vec3 vNormal;\n"
     "out vec3 vColor;\n"
     "void main() {\n"
     "    vec3 ap = aPos;\n"
     "    vec3 an = aNormal;\n"
-    "    mkApplyAnim(uMeshId, aInstAnimNorm, ap, an);\n"
+    "    mkApplyAnim(int(aInstTint.a * 255.0 + 0.5), aInstAnimNorm, ap, an);\n"
     "    float ang = aInstYawNorm * 6.2831853;\n"
     "    float cs = cos(ang);\n"
     "    float sn = sin(ang);\n"
@@ -1953,13 +1997,13 @@ static const char *ZONLY_INST_VS =
     "layout(location=0) in vec3 aPos;\n"
     "layout(location=3) in vec4 aInstPosScale;\n"
     "layout(location=4) in float aInstYawNorm;\n"
+    "layout(location=5) in vec4 aInstTint;\n"
     "layout(location=6) in highp float aInstAnimNorm;\n"
     "uniform mat4 uViewProj;\n"
-    "uniform int uMeshId;\n"
     "void main() {\n"
     "    vec3 ap = aPos;\n"
     "    vec3 dummyN = vec3(0.0, 0.0, 1.0);\n"
-    "    mkApplyAnim(uMeshId, aInstAnimNorm, ap, dummyN);\n"
+    "    mkApplyAnim(int(aInstTint.a * 255.0 + 0.5), aInstAnimNorm, ap, dummyN);\n"
     "    float ang = aInstYawNorm * 6.2831853;\n"
     "    float cs = cos(ang); float sn = sin(ang);\n"
     "    vec3 lp = ap * aInstPosScale.w;\n"
@@ -2170,8 +2214,16 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
     r->light_grid_px   = (uint8_t *)malloc((size_t)map_w * (size_t)map_h * 8u);
     r->light_grid_prev = (uint8_t *)malloc((size_t)map_w * (size_t)map_h * 8u);
     r->light_grid_sc   = (float *)malloc((size_t)map_w * (size_t)map_h * 8u * sizeof(float));
+    r->light_grid_base_px  = (uint8_t *)calloc((size_t)map_w * (size_t)map_h, 8u);
+    r->light_grid_base_sc  = (float *)calloc((size_t)map_w * (size_t)map_h * 8u, sizeof(float));
+    r->light_grid_res      = (float *)calloc((size_t)map_w * (size_t)map_h * 3u, sizeof(float));
+    r->light_grid_base_res = (float *)calloc((size_t)map_w * (size_t)map_h * 3u, sizeof(float));
+    r->grid_tile_stamp     = (uint32_t *)calloc((size_t)map_w * (size_t)map_h, sizeof(uint32_t));
+    r->grid_touched        = (uint32_t *)malloc((size_t)map_w * (size_t)map_h * sizeof(uint32_t));
     if (!r->sorted_inst || !r->marker_inst || !r->fow_pixels || !r->fow_prev ||
-        !r->light_grid_px || !r->light_grid_prev || !r->light_grid_sc) {
+        !r->light_grid_px || !r->light_grid_prev || !r->light_grid_sc ||
+        !r->light_grid_base_px || !r->light_grid_base_sc || !r->light_grid_res ||
+        !r->light_grid_base_res || !r->grid_tile_stamp || !r->grid_touched) {
         mk_renderer_destroy(r);
         return NULL;
     }
@@ -2283,6 +2335,16 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         if (has_ext(e, "GL_EXT_shader_framebuffer_fetch")) has_fb = 1;
         if (has_ext(e, "GL_EXT_shader_pixel_local_storage")) has_pls = 1;
         if (has_ext(e, "GL_EXT_texture_filter_anisotropic")) has_aniso = 1;
+        if (has_ext(e, "GL_EXT_multi_draw_indirect")) r->use_mdi = 1;
+    }
+    if (r->use_mdi) {
+        int has_base_inst = 0;
+        for (GLint i = 0; i < num_ext; ++i) {
+            const char *e = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
+            if (has_ext(e, "GL_EXT_base_instance")) { has_base_inst = 1; break; }
+        }
+        r->mdi_fn = (MK_MdiFn)eglGetProcAddress("glMultiDrawElementsIndirectEXT");
+        if (!has_base_inst || !r->mdi_fn) { r->use_mdi = 0; r->mdi_fn = NULL; }
     }
 
     if (has_pls) {
@@ -2531,6 +2593,7 @@ void mk_renderer_destroy(MK_Renderer *r) {
     if (r->mega_vbo)         glDeleteBuffers(1, &r->mega_vbo);
     if (r->mega_ibo)         glDeleteBuffers(1, &r->mega_ibo);
     if (r->inst_vbo)         glDeleteBuffers(1, &r->inst_vbo);
+    if (r->mdi_buf)          glDeleteBuffers(1, &r->mdi_buf);
     if (r->terrain_vao)      glDeleteVertexArrays(1, &r->terrain_vao);
     if (r->terrain_vbo)      glDeleteBuffers(1, &r->terrain_vbo);
     if (r->terrain_ibo)      glDeleteBuffers(1, &r->terrain_ibo);
@@ -2545,34 +2608,79 @@ void mk_renderer_destroy(MK_Renderer *r) {
     free(r->light_grid_px);
     free(r->light_grid_prev);
     free(r->light_grid_sc);
+    free(r->light_grid_base_px);
+    free(r->light_grid_base_sc);
+    free(r->light_grid_res);
+    free(r->light_grid_base_res);
+    free(r->grid_tile_stamp);
+    free(r->grid_touched);
     free(r);
 }
 
-static void draw_instanced_buckets(MK_Renderer *r, uint32_t total_inst, int upload_vbo, GLint uMeshId, uint32_t *draws) {
+static void bind_inst_attribs_at(uint32_t base_inst) {
+    size_t off = (size_t)base_inst * sizeof(MK_Instance);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(MK_Instance),
+                          (const void *)(off + offsetof(MK_Instance, wx)));
+    glVertexAttribPointer(4, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
+                          (const void *)(off + offsetof(MK_Instance, yaw_u16)));
+    glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance),
+                          (const void *)(off + offsetof(MK_Instance, rgba_tint)));
+    glVertexAttribPointer(6, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
+                          (const void *)(off + offsetof(MK_Instance, height_q8)));
+}
+
+/* Fused instanced bucket dispatch.
+ * Mirrors the monokernel idea of collapsing many dispatches into one: when
+ * GL_EXT_multi_draw_indirect + GL_EXT_base_instance are available, every
+ * non-empty mesh bucket is drawn by a SINGLE glMultiDrawElementsIndirectEXT
+ * call (baseInstance selects each bucket's contiguous MK_Instance range, and
+ * per-instance mesh_id is fed to the vertex shader as attribute location 7).
+ * Fallback: one glDrawElementsInstanced per bucket for older GLES 3.0 drivers. */
+static void draw_instanced_buckets_masked(MK_Renderer *r, uint32_t total_inst, int upload_vbo,
+                                          uint32_t exclude_mask, uint32_t *draws) {
+    MK_MdiCmd cmds[MK_MESH_COUNT];
+    uint16_t bmesh[MK_MESH_COUNT];
+    uint32_t ncmd = 0u, m;
     if (total_inst == 0u) return;
     glBindVertexArray(r->mega_vao);
     glBindBuffer(GL_ARRAY_BUFFER, r->inst_vbo);
     if (upload_vbo) {
         glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)total_inst * sizeof(MK_Instance)), r->sorted_inst);
     }
-    for (uint32_t m = 0u; m < MK_MESH_COUNT; ++m) {
+    for (m = 0u; m < MK_MESH_COUNT; ++m) {
         uint32_t cnt = r->mesh_counts[m];
-        uint32_t base_inst = r->mesh_offsets[m];
         const MeshSlice *sl = &r->slices[m];
-        if (cnt == 0u || sl->index_count == 0u) continue;
-        if (uMeshId >= 0) glUniform1i(uMeshId, (GLint)m);
-        glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(MK_Instance),
-                              (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, wx)));
-        glVertexAttribPointer(4, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
-                              (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, yaw_u16)));
-        glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance),
-                              (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, rgba_tint)));
-        glVertexAttribPointer(6, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
-                              (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, height_q8)));
-        glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)sl->index_count, GL_UNSIGNED_INT,
-                                (const void *)((size_t)sl->index_offset * sizeof(uint32_t)), (GLsizei)cnt);
-        (*draws)++;
+        if (cnt == 0u || sl->index_count == 0u || (exclude_mask & (1u << m))) continue;
+        cmds[ncmd].count         = sl->index_count;
+        cmds[ncmd].instanceCount = cnt;
+        cmds[ncmd].firstIndex    = sl->index_offset;
+        cmds[ncmd].baseVertex    = 0;
+        cmds[ncmd].baseInstance  = r->mesh_offsets[m];
+        bmesh[ncmd] = (uint16_t)m;
+        ++ncmd;
     }
+    if (ncmd == 0u) return;
+    if (r->use_mdi) {
+        bind_inst_attribs_at(0u);
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, r->mdi_buf);
+        glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, (GLsizeiptr)(ncmd * sizeof(MK_MdiCmd)), cmds);
+        r->mdi_fn(GL_TRIANGLES, GL_UNSIGNED_INT, (const void *)0, (GLsizei)ncmd, (GLsizei)sizeof(MK_MdiCmd));
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+        (*draws)++;
+    } else {
+        for (uint32_t k = 0u; k < ncmd; ++k) {
+            const MeshSlice *sl = &r->slices[bmesh[k]];
+            bind_inst_attribs_at(cmds[k].baseInstance);
+            glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)sl->index_count, GL_UNSIGNED_INT,
+                                    (const void *)((size_t)sl->index_offset * sizeof(uint32_t)),
+                                    (GLsizei)cmds[k].instanceCount);
+            (*draws)++;
+        }
+    }
+}
+
+static void draw_instanced_buckets(MK_Renderer *r, uint32_t total_inst, int upload_vbo, uint32_t *draws) {
+    draw_instanced_buckets_masked(r, total_inst, upload_vbo, 0u, draws);
 }
 
 static inline void accum_residual_light(float *res, const MK_Renderer *r, const MK_World *w,
@@ -2596,77 +2704,96 @@ static inline void accum_residual_light(float *res, const MK_Renderer *r, const 
     res[2] += l->b * wf;
 }
 
-/* Build 12.8 KB top-8 (or top-4 + energy-conserving residual RGB row) world-space light cluster grid */
-static void build_light_grid(MK_Renderer *r, const MK_World *w, uint32_t light_n, int max_slots) {
+/* Insert one light into a top-8 (or top-4 + residual RGB) world-space light cluster grid.
+ * When `track` is set, each tile touched by this light is first restored from the cached
+ * static-light base so only the moving dynamic lights need per-frame evaluation. */
+static void light_grid_insert_light(MK_Renderer *r, const MK_World *w, uint32_t li, int max_slots,
+                                    float *sc, uint8_t *px, float *res_rgb,
+                                    int track, uint32_t stamp, uint32_t *ntouched) {
     uint32_t mw = r->map_w, mh = r->map_h;
     uint32_t tiles = mw * mh;
     int use_res = (max_slots <= 4);
-    float *res_rgb = use_res ? (r->light_grid_sc + (size_t)tiles * 4u) : NULL;
-    memset(r->light_grid_px, 0, (size_t)tiles * 8u);
-    memset(r->light_grid_sc, 0, (size_t)tiles * (use_res ? 7u : (size_t)max_slots) * sizeof(float));
+    float lx = r->light_pos_rad[li * 4u + 0u];
+    float ly = r->light_pos_rad[li * 4u + 1u];
+    float lz = r->light_pos_rad[li * 4u + 2u];
+    float rad = r->light_pos_rad[li * 4u + 3u];
+    float inten = w->lights[li].intensity;
+    float r2 = rad * rad;
+    int32_t x0 = (int32_t)floorf(lx - rad);
+    int32_t x1 = (int32_t)ceilf(lx + rad);
+    int32_t y0 = (int32_t)floorf(ly - rad);
+    int32_t y1 = (int32_t)ceilf(ly + rad);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= (int32_t)mw) x1 = (int32_t)mw - 1;
+    if (y1 >= (int32_t)mh) y1 = (int32_t)mh - 1;
 
-    for (uint32_t li = 0u; li < light_n; ++li) {
-        float lx = r->light_pos_rad[li * 4u + 0u];
-        float ly = r->light_pos_rad[li * 4u + 1u];
-        float lz = r->light_pos_rad[li * 4u + 2u];
-        float rad = r->light_pos_rad[li * 4u + 3u];
-        float inten = w->lights[li].intensity;
-        float r2 = rad * rad;
-        int32_t x0 = (int32_t)floorf(lx - rad);
-        int32_t x1 = (int32_t)ceilf(lx + rad);
-        int32_t y0 = (int32_t)floorf(ly - rad);
-        int32_t y1 = (int32_t)ceilf(ly + rad);
-        if (x0 < 0) x0 = 0;
-        if (y0 < 0) y0 = 0;
-        if (x1 >= (int32_t)mw) x1 = (int32_t)mw - 1;
-        if (y1 >= (int32_t)mh) y1 = (int32_t)mh - 1;
-
-        for (int32_t ty = y0; ty <= y1; ++ty) {
-            float dy = ((float)ty + 0.5f) - ly;
-            for (int32_t tx = x0; tx <= x1; ++tx) {
-                uint32_t tidx = (uint32_t)ty * mw + (uint32_t)tx;
-                float th = w->tile_height[tidx];
-                float dx = ((float)tx + 0.5f) - lx;
-                float dz = (th + 0.8f) - lz;
-                float d2 = dx * dx + dy * dy + dz * dz * 0.25f;
-                float att, score;
-                int min_s = 0;
-                float min_v;
-                if (d2 >= r2) continue;
-                att = 1.0f - d2 / r2;
-                score = inten * (att * att) / (1.0f + d2 * 0.22f);
-                min_v = r->light_grid_sc[tidx * (uint32_t)max_slots + 0u];
-                for (int s = 1; s < max_slots; ++s) {
-                    float sv = r->light_grid_sc[tidx * (uint32_t)max_slots + (uint32_t)s];
-                    if (sv < min_v) { min_v = sv; min_s = s; }
+    for (int32_t ty = y0; ty <= y1; ++ty) {
+        float dy = ((float)ty + 0.5f) - ly;
+        for (int32_t tx = x0; tx <= x1; ++tx) {
+            uint32_t tidx = (uint32_t)ty * mw + (uint32_t)tx;
+            float th = w->tile_height[tidx];
+            float dx = ((float)tx + 0.5f) - lx;
+            float dz = (th + 0.8f) - lz;
+            float d2 = dx * dx + dy * dy + dz * dz * 0.25f;
+            float att, score, min_v;
+            int min_s = 0;
+            if (d2 >= r2) continue;
+            if (track && r->grid_tile_stamp[tidx] != stamp) {
+                r->grid_tile_stamp[tidx] = stamp;
+                memcpy(&sc[tidx * (uint32_t)max_slots], &r->light_grid_base_sc[tidx * (uint32_t)max_slots],
+                       (size_t)max_slots * sizeof(float));
+                memcpy(&px[tidx * 4u], &r->light_grid_base_px[tidx * 4u], 4u);
+                memcpy(&px[(tiles + tidx) * 4u], &r->light_grid_base_px[(tiles + tidx) * 4u], 4u);
+                if (use_res) {
+                    memcpy(&res_rgb[tidx * 3u], &r->light_grid_base_res[tidx * 3u], 3u * sizeof(float));
                 }
-                if (score > min_v) {
-                    if (use_res) {
-                        uint8_t prev = r->light_grid_px[tidx * 4u + (uint32_t)min_s];
-                        if (prev != 0u) {
-                            accum_residual_light(&res_rgb[tidx * 3u], r, w, (uint32_t)(prev - 1u), tx, ty, th);
-                        }
+                r->grid_touched[(*ntouched)++] = tidx;
+            }
+            att = 1.0f - d2 / r2;
+            score = inten * (att * att) / (1.0f + d2 * 0.22f);
+            min_v = sc[tidx * (uint32_t)max_slots + 0u];
+            for (int sl = 1; sl < max_slots; ++sl) {
+                float sv = sc[tidx * (uint32_t)max_slots + (uint32_t)sl];
+                if (sv < min_v) { min_v = sv; min_s = sl; }
+            }
+            if (score > min_v) {
+                if (use_res) {
+                    uint8_t prev = px[tidx * 4u + (uint32_t)min_s];
+                    if (prev != 0u) {
+                        accum_residual_light(&res_rgb[tidx * 3u], r, w, (uint32_t)(prev - 1u), tx, ty, th);
                     }
-                    r->light_grid_sc[tidx * (uint32_t)max_slots + (uint32_t)min_s] = score;
-                    /* Row 0..mh-1 stores slots 0..3, row mh..2*mh-1 stores slots 4..7 (or G4 residual RGB) */
-                    if (min_s < 4) {
-                        r->light_grid_px[tidx * 4u + (uint32_t)min_s] = (uint8_t)(li + 1u);
-                    } else {
-                        r->light_grid_px[(tiles + tidx) * 4u + (uint32_t)(min_s - 4)] = (uint8_t)(li + 1u);
-                    }
-                } else if (use_res) {
-                    accum_residual_light(&res_rgb[tidx * 3u], r, w, li, tx, ty, th);
                 }
+                sc[tidx * (uint32_t)max_slots + (uint32_t)min_s] = score;
+                if (min_s < 4) {
+                    px[tidx * 4u + (uint32_t)min_s] = (uint8_t)(li + 1u);
+                } else {
+                    px[(tiles + tidx) * 4u + (uint32_t)(min_s - 4)] = (uint8_t)(li + 1u);
+                }
+            } else if (use_res) {
+                accum_residual_light(&res_rgb[tidx * 3u], r, w, li, tx, ty, th);
             }
         }
     }
+}
 
+/* Bake the cached static-light base grid (only rebuilt when static lights or terrain change). */
+static void build_light_grid_base(MK_Renderer *r, const MK_World *w, uint32_t n_static, int max_slots) {
+    uint32_t tiles = r->map_w * r->map_h;
+    int use_res = (max_slots <= 4);
+    memset(r->light_grid_base_px, 0, (size_t)tiles * 8u);
+    memset(r->light_grid_base_sc, 0, (size_t)tiles * (size_t)max_slots * sizeof(float));
+    if (use_res) memset(r->light_grid_base_res, 0, (size_t)tiles * 3u * sizeof(float));
+    for (uint32_t li = 0u; li < n_static; ++li) {
+        light_grid_insert_light(r, w, li, max_slots, r->light_grid_base_sc, r->light_grid_base_px,
+                                r->light_grid_base_res, 0, 0u, NULL);
+    }
     if (use_res) {
         for (uint32_t i = 0u; i < tiles; ++i) {
-            float rr = res_rgb[i * 3u + 0u] * 0.25f;
-            float rg = res_rgb[i * 3u + 1u] * 0.25f;
-            float rb = res_rgb[i * 3u + 2u] * 0.25f;
-            uint8_t *dst = &r->light_grid_px[(tiles + i) * 4u];
+            float rr = r->light_grid_base_res[i * 3u + 0u] * 0.25f;
+            float rg = r->light_grid_base_res[i * 3u + 1u] * 0.25f;
+            float rb = r->light_grid_base_res[i * 3u + 2u] * 0.25f;
+            uint8_t *dst = &r->light_grid_base_px[(tiles + i) * 4u];
             dst[0] = (uint8_t)(sqrtf(rr < 1.0f ? (rr > 0.0f ? rr : 0.0f) : 1.0f) * 255.0f + 0.5f);
             dst[1] = (uint8_t)(sqrtf(rg < 1.0f ? (rg > 0.0f ? rg : 0.0f) : 1.0f) * 255.0f + 0.5f);
             dst[2] = (uint8_t)(sqrtf(rb < 1.0f ? (rb > 0.0f ? rb : 0.0f) : 1.0f) * 255.0f + 0.5f);
@@ -2757,37 +2884,111 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
 
     if (use_grid || pack_pre) {
         int max_slots = use_top4 ? 4 : 8;
-        int grid_dirty = (!r->grid_valid || r->grid_prev_top4 != use_top4 ||
-                          r->grid_key_n != light_n || r->grid_key_rebuilds != r->terrain_rebuilds);
+        uint32_t tiles = r->map_w * r->map_h;
+        uint32_t static_n = w->static_light_count;
+        GLsizei gh    = (GLsizei)(r->map_h * 2u);
+        int base_dirty, dyn_dirty = 0;
+        if (static_n > light_n) static_n = light_n;
+        base_dirty = (!r->grid_base_valid || r->grid_base_top4 != use_top4 ||
+                      r->grid_base_static_n != static_n || r->grid_base_rebuilds != r->terrain_rebuilds);
+        if (light_n != r->grid_key_n) {
+            if (light_n < r->grid_key_n) dyn_dirty = 1;
+            if (static_n != r->grid_base_static_n) base_dirty = 1;
+        }
         for (uint32_t i = 0u; i < light_n; ++i) {
             const MK_Light *l = &w->lights[i];
             float *k = &r->grid_key_lights[i * 5u];
-            if (!grid_dirty && (k[0] != l->wx || k[1] != l->wy || k[2] != l->wz ||
-                                k[3] != l->radius || k[4] != l->intensity)) {
-                grid_dirty = 1;
-            }
-            if (grid_dirty) {
+            int changed = (i >= r->grid_key_n) || k[0] != l->wx || k[1] != l->wy ||
+                          k[2] != l->wz || k[3] != l->radius || k[4] != l->intensity;
+            if (changed) {
+                if (i < static_n) base_dirty = 1;
+                else dyn_dirty = 1;
                 k[0] = l->wx; k[1] = l->wy; k[2] = l->wz; k[3] = l->radius; k[4] = l->intensity;
             }
         }
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, r->light_grid_tex);
-        if (grid_dirty) {
-            GLsizei gh    = (GLsizei)(r->map_h * 2u);
-            size_t gbytes = (size_t)r->map_w * (size_t)gh * 4u;
-            build_light_grid(r, w, light_n, max_slots);
-            r->grid_key_n        = light_n;
-            r->grid_key_rebuilds = r->terrain_rebuilds;
-            if (!r->grid_valid || r->grid_prev_top4 != use_top4 ||
-                memcmp(r->light_grid_px, r->light_grid_prev, gbytes) != 0) {
-                memcpy(r->light_grid_prev, r->light_grid_px, gbytes);
+        if (base_dirty) {
+            for (uint32_t i = 0u; i < static_n; ++i) {
+                const MK_Light *l = &w->lights[i];
+                float *k = &r->grid_base_key_lights[i * 5u];
+                k[0] = l->wx; k[1] = l->wy; k[2] = l->wz; k[3] = l->radius; k[4] = l->intensity;
+            }
+            build_light_grid_base(r, w, static_n, max_slots);
+            memcpy(r->light_grid_sc, r->light_grid_base_sc, (size_t)tiles * (size_t)max_slots * sizeof(float));
+            memcpy(r->light_grid_px, r->light_grid_base_px, (size_t)tiles * 8u);
+            r->grid_base_valid    = 1;
+            r->grid_base_top4     = use_top4;
+            r->grid_base_static_n = static_n;
+            r->grid_base_rebuilds = r->terrain_rebuilds;
+            r->grid_valid         = 1;
+            r->grid_prev_top4     = use_top4;
+        }
+        {
+            int need_base_upload = 0;
+            int submitted_dynamic = 0;
+            if (light_n > static_n && (base_dirty || dyn_dirty)) {
+                uint32_t stamp = ++r->grid_stamp;
+                uint32_t ntouched = 0u;
+                if (stamp == 0u) {
+                    memset(r->grid_tile_stamp, 0, (size_t)tiles * sizeof(uint32_t));
+                    stamp = ++r->grid_stamp;
+                }
+                for (uint32_t li = static_n; li < light_n; ++li) {
+                    light_grid_insert_light(r, w, li, max_slots, r->light_grid_sc, r->light_grid_px,
+                                            r->light_grid_res, 1, stamp, &ntouched);
+                }
+                if (ntouched > 0u) {
+                    uint32_t k;
+                    if (max_slots <= 4) {
+                        for (k = 0u; k < ntouched; ++k) {
+                            uint32_t tidx = r->grid_touched[k];
+                            float rr = r->light_grid_res[tidx * 3u + 0u] * 0.25f;
+                            float rg = r->light_grid_res[tidx * 3u + 1u] * 0.25f;
+                            float rb = r->light_grid_res[tidx * 3u + 2u] * 0.25f;
+                            uint8_t *dst = &r->light_grid_px[(tiles + tidx) * 4u];
+                            dst[0] = (uint8_t)(sqrtf(rr < 1.0f ? (rr > 0.0f ? rr : 0.0f) : 1.0f) * 255.0f + 0.5f);
+                            dst[1] = (uint8_t)(sqrtf(rg < 1.0f ? (rg > 0.0f ? rg : 0.0f) : 1.0f) * 255.0f + 0.5f);
+                            dst[2] = (uint8_t)(sqrtf(rb < 1.0f ? (rb > 0.0f ? rb : 0.0f) : 1.0f) * 255.0f + 0.5f);
+                            dst[3] = 0u;
+                        }
+                    }
+                    /* Upload the merged (base + dynamic) grid BEFORE restoring the working arrays */
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, gh,
+                                    GL_RGBA, GL_UNSIGNED_BYTE, r->light_grid_px);
+                    tex_uploads++;
+                    submitted_dynamic = 1;
+                    r->grid_last_dynamic = 1;
+                    /* Restore touched tiles so the working grid equals the static base between frames */
+                    for (k = 0u; k < ntouched; ++k) {
+                        uint32_t tidx = r->grid_touched[k];
+                        memcpy(&r->light_grid_sc[tidx * (uint32_t)max_slots],
+                               &r->light_grid_base_sc[tidx * (uint32_t)max_slots],
+                               (size_t)max_slots * sizeof(float));
+                        memcpy(&r->light_grid_px[tidx * 4u], &r->light_grid_base_px[tidx * 4u], 4u);
+                        memcpy(&r->light_grid_px[(tiles + tidx) * 4u], &r->light_grid_base_px[(tiles + tidx) * 4u], 4u);
+                    }
+                } else {
+                    r->grid_last_dynamic = 0;
+                    need_base_upload = 1;
+                }
+            } else if (light_n <= static_n && r->grid_last_dynamic) {
+                /* Dynamic lights vanished: re-upload the cached static base grid */
+                r->grid_last_dynamic = 0;
+                need_base_upload = 1;
+            } else if (base_dirty && !submitted_dynamic) {
+                need_base_upload = 1;
+                r->grid_last_dynamic = 0;
+            }
+            if (need_base_upload) {
+                /* light_grid_px equals the static base at this point (invariant) */
                 glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, gh,
                                 GL_RGBA, GL_UNSIGNED_BYTE, r->light_grid_px);
                 tex_uploads++;
             }
-            r->grid_valid     = 1;
-            r->grid_prev_top4 = use_top4;
         }
+        r->grid_key_n        = light_n;
+        r->grid_key_rebuilds = r->terrain_rebuilds;
         glActiveTexture(GL_TEXTURE0);
     }
 
@@ -2837,12 +3038,15 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             uint32_t tint = r->entity_tints[dst.entity_id];
             if ((tint >> 24) != 0u) dst.rgba_tint = tint;
         }
+        /* alpha byte carries the per-instance mesh_id for vertex-shader animation selection */
+        dst.rgba_tint = (dst.rgba_tint & 0x00FFFFFFu) | ((uint32_t)mid << 24);
         r->sorted_inst[r->mesh_cursors[mid]++] = dst;
     }
     for (uint32_t i = 0u; i < marker_cnt; ++i) {
-        uint16_t mid = r->marker_inst[i].mesh_id;
-        if (mid >= MK_MESH_COUNT) mid = MK_MESH_MARKER;
-        r->sorted_inst[r->mesh_cursors[mid]++] = r->marker_inst[i];
+        MK_Instance dst = r->marker_inst[i];
+        uint16_t mid = dst.mesh_id < MK_MESH_COUNT ? dst.mesh_id : MK_MESH_MARKER;
+        dst.rgba_tint = (dst.rgba_tint & 0x00FFFFFFu) | ((uint32_t)mid << 24);
+        r->sorted_inst[r->mesh_cursors[mid]++] = dst;
     }
 
     glViewport(0, 0, viewport_w, viewport_h);
@@ -2886,7 +3090,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         if (total_inst > 0u) {
             glUseProgram(r->pls_inst_prog);
             glUniformMatrix4fv(r->pi_u.uViewProj, 1, GL_FALSE, w->cam.view_proj);
-            draw_instanced_buckets(r, total_inst, 1, r->pi_u.uMeshId, &draws);
+            draw_instanced_buckets(r, total_inst, 1, &draws);
         }
 
         /* 3. Resolve pass -> reads PLS tile SRAM, evaluates lights ONCE per pixel! */
@@ -3015,31 +3219,13 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                     draws++;
                 }
                 if (caster_cnt > 0u) {
+                    const uint32_t shadow_exclude = (1u << MK_MESH_MARKER) | (1u << MK_MESH_PROJECTILE) |
+                                                    (1u << MK_MESH_DISC) | (1u << MK_MESH_RING) |
+                                                    (1u << MK_MESH_SPHERE);
                     glUseProgram(r->zonly_inst_prog);
                     glUniformMatrix4fv(r->zi_uViewProj, 1, GL_FALSE, r->shadow_vp);
-                    glBindVertexArray(r->mega_vao);
-                    glBindBuffer(GL_ARRAY_BUFFER, r->inst_vbo);
-                    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)total_inst * sizeof(MK_Instance)), r->sorted_inst);
+                    draw_instanced_buckets_masked(r, total_inst, 1, shadow_exclude, &draws);
                     inst_uploaded = 1;
-                    for (uint32_t m = 0u; m < MK_MESH_COUNT; ++m) {
-                        uint32_t cnt = r->mesh_counts[m], base_inst = r->mesh_offsets[m];
-                        const MeshSlice *sl = &r->slices[m];
-                        if (m == MK_MESH_MARKER || m == MK_MESH_PROJECTILE ||
-                            m == MK_MESH_DISC || m == MK_MESH_RING || m == MK_MESH_SPHERE ||
-                            cnt == 0u || sl->index_count == 0u) continue;
-                        if (r->zi_uMeshId >= 0) glUniform1i(r->zi_uMeshId, (GLint)m);
-                        glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(MK_Instance),
-                                              (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, wx)));
-                        glVertexAttribPointer(4, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
-                                              (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, yaw_u16)));
-                        glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance),
-                                              (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, rgba_tint)));
-                        glVertexAttribPointer(6, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
-                                              (const void *)((size_t)base_inst * sizeof(MK_Instance) + offsetof(MK_Instance, height_q8)));
-                        glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)sl->index_count, GL_UNSIGNED_INT,
-                                                (const void *)((size_t)sl->index_offset * sizeof(uint32_t)), (GLsizei)cnt);
-                        draws++;
-                    }
                 }
                 glDisable(GL_POLYGON_OFFSET_FILL);
                 glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -3061,7 +3247,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             if (total_inst > 0u) {
                 glUseProgram(r->zonly_inst_prog);
                 glUniformMatrix4fv(r->zi_uViewProj, 1, GL_FALSE, w->cam.view_proj);
-                draw_instanced_buckets(r, total_inst, !inst_uploaded, r->zi_uMeshId, &draws);
+                draw_instanced_buckets(r, total_inst, !inst_uploaded, &draws);
                 inst_uploaded = 1;
             }
             if (r->terrain_index_count > 0u) {
@@ -3118,7 +3304,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                 glUniform4fv(iu->uLightPosRad, lcnt, lpos);
                 glUniform4fv(iu->uLightColInt, lcnt, lcol);
             }
-            draw_instanced_buckets(r, total_inst, !inst_uploaded, iu->uMeshId, &draws);
+            draw_instanced_buckets(r, total_inst, !inst_uploaded, &draws);
         }
         if (use_zpre) {
             glDepthMask(GL_TRUE);
@@ -3162,7 +3348,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                 glUniform4fv(r->fi_u.uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
                 glUniform4fv(r->fi_u.uLightColInt, (GLsizei)light_n, r->light_col_int);
             }
-            draw_instanced_buckets(r, total_inst, 1, r->fi_u.uMeshId, &draws);
+            draw_instanced_buckets(r, total_inst, 1, &draws);
         }
     }
 
