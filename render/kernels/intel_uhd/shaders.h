@@ -117,6 +117,21 @@ static const char *INTEL_UHD_INST_VS =
 "    gl_Position = uViewProj * vec4(wp, 1.0);\n"
 "}\n";
 
+/* Intel/Xe-LP fidelity kernel: sun-gated rim response and a cheap filmic
+ * grade. No duplicate specular lobe and no rim on unlit/shadowed surfaces. */
+#define MK_FIDELITY_GLSL \
+"uniform highp vec3 uEye;\n" \
+"uniform highp vec3 uSunDir;\n" \
+"mediump vec3 mkFidelityGrade(mediump vec3 lit, mediump vec3 wp, mediump vec3 N, mediump float sunVis) {\n" \
+"    mediump vec3 V = normalize(uEye - wp);\n" \
+"    mediump float f = 1.0 - max(dot(N, V), 0.0);\n" \
+"    f = f * f * f;\n" \
+"    mediump float ndl = max(dot(N, uSunDir), 0.0);\n" \
+"    mediump vec3 o = lit * vec3(1.04, 1.01, 0.97);\n" \
+"    o += vec3(0.08, 0.14, 0.20) * (f * 0.20 * ndl * sunVis);\n" \
+"    return o;\n" \
+"}\n"
+
 static const char *INTEL_UHD_TERRAIN_FS =
 "precision mediump float;\n"
 "in highp vec2 vWorldXY;\n"
@@ -136,6 +151,7 @@ static const char *INTEL_UHD_TERRAIN_FS =
 "uniform lowp sampler2D uLightGridTex;\n"
 "uniform highp uvec4 uLights[65];\n"
 "out lowp vec4 outColor;\n"
+MK_FIDELITY_GLSL
 "mediump float hash21m(highp vec2 p) {\n"
 "    p = fract(p * vec2(123.34, 456.21));\n"
 "    p += dot(p, p + 45.32);\n"
@@ -178,9 +194,9 @@ static const char *INTEL_UHD_TERRAIN_FS =
 "    mediump vec3 sheenAdd = vec3(0.0);\n"
 "    mediump float fowLit = smoothstep(0.18, 0.85, rawFoW);\n"
 "    ivec2 tc = clamp(ivec2(floor(vWorldXY)), ivec2(0), uMapSizeI - ivec2(1));\n"
-"    lowp vec4 g0 = texelFetch(uLightGridTex, tc, 0);\n"
+"    mediump vec4 g0 = texelFetch(uLightGridTex, tc, 0);\n"
 "    ivec4 i0 = ivec4(g0 * 255.0 + 0.5);\n"
-"    lowp vec4 g1 = texelFetch(uLightGridTex, ivec2(tc.x, tc.y + uMapSizeI.y), 0);\n"
+"    mediump vec4 g1 = texelFetch(uLightGridTex, ivec2(tc.x, tc.y + uMapSizeI.y), 0);\n"
 "#ifndef MK_TOP4\n"
 "    ivec4 i1 = ivec4(g1 * 255.0 + 0.5);\n"
 "#endif\n"
@@ -193,12 +209,12 @@ static const char *INTEL_UHD_TERRAIN_FS =
 "            highp vec2 subf = abs(fract(vWorldXY * 2.0) - 0.5);\n"
 "            mediump float sub = smoothstep(0.44, 0.49, float(max(subf.x, subf.y)));\n"
 "            mediump float rivet = (mx > 0.37 && float(min(gf.x, gf.y)) > 0.37) ? 1.16 : 1.0;\n"
-"            mediump float brushed = 0.94 + 0.06 * sin(float(vWorldXY.y) * 34.0);\n"
+"            mediump float brushed = 0.94 + 0.06 * abs(fract(vWorldXY.y * 5.5) * 2.0 - 1.0);\n"
 "            gridMul = (1.0 - line * 0.34 - sub * 0.12) * brushed * rivet;\n"
 "            sheenAdd = vec3(0.020, 0.024, 0.032) * (1.0 - line);\n"
 "        } else {\n"
 "            mediump float tn = hash21m(floor(vWorldXY));\n"
-"            mediump float gr = hash21m(floor(vWorldXY * 6.0)) - 0.5;\n"
+"            mediump float gr = fract(tn * 17.0) - 0.5;\n"
 "            mediump float bevel = smoothstep(0.40, 0.456, mx) * (1.0 - line);\n"
 "            mediump float bolt = (gf.x > 0.38 && gf.y > 0.38) ? 0.90 : 1.0;\n"
 "            gridMul = (0.89 + 0.17 * tn + 0.08 * gr) * (1.0 - line * 0.36 + bevel * 0.10) * bolt;\n"
@@ -234,11 +250,18 @@ static const char *INTEL_UHD_TERRAIN_FS_B =
 "             ;\n"
 "    }\n"
 "#ifdef MK_SHADOWS\n"
-"    mediump float sh = (vSunNdl > 0.01) ? texture(uShadowMap, vShadCoord) : 1.0;\n"
+"    mediump float sh = (vSunNdl > 0.01) ? textureLod(uShadowMap, vShadCoord, 0.0) : 1.0;\n"
 "    mediump vec3 ambSh = vAmb - vAlbAo * (vec3(0.88, 0.76, 0.64) * (vSunNdl * (1.0 - sh) * 0.85));\n"
 "    mediump vec3 lit = (ambSh + vAlbAo * pSum) * gridMul + sheenAdd;\n"
 "#else\n"
 "    mediump vec3 lit = (vAmb + vAlbAo * pSum) * gridMul + sheenAdd;\n"
+"#endif\n"
+"#ifdef MK_TOP4\n"
+"#ifdef MK_SHADOWS\n"
+"    lit = mkFidelityGrade(lit, vWorldPosM, vNormal, sh);\n"
+"#else\n"
+"    lit = mkFidelityGrade(lit, vWorldPosM, vNormal, 1.0);\n"
+"#endif\n"
 "#endif\n"
 "    mediump vec3 shroud = mix(vec3(0.010, 0.014, 0.024), lit * vec3(0.24, 0.32, 0.46), smoothstep(0.05, 0.5, rawFoW));\n"
 "    lit = mix(shroud, lit, clamp(fowLit * 1.15, 0.0, 1.0));\n"
@@ -265,6 +288,7 @@ static const char *INTEL_UHD_INST_FS =
 "uniform lowp sampler2D uLightGridTex;\n"
 "uniform highp uvec4 uLights[65];\n"
 "out lowp vec4 outColor;\n"
+MK_FIDELITY_GLSL
 "mediump vec3 evalLight(int idx, mediump vec3 wp, mediump vec3 N) {\n"
 "    highp uvec4 lk = uLights[idx];\n"
 "    mediump vec2 lxy = unpackHalf2x16(lk.x);\n"
@@ -280,9 +304,9 @@ static const char *INTEL_UHD_INST_FS =
 "}\n"
 "void main() {\n"
 "    ivec2 tc = clamp(ivec2(floor(vWorldXY)), ivec2(0), uMapSizeI - ivec2(1));\n"
-"    lowp vec4 g0 = texelFetch(uLightGridTex, tc, 0);\n"
+"    mediump vec4 g0 = texelFetch(uLightGridTex, tc, 0);\n"
 "    ivec4 i0 = ivec4(g0 * 255.0 + 0.5);\n"
-"    lowp vec4 g1 = texelFetch(uLightGridTex, ivec2(tc.x, tc.y + uMapSizeI.y), 0);\n"
+"    mediump vec4 g1 = texelFetch(uLightGridTex, ivec2(tc.x, tc.y + uMapSizeI.y), 0);\n"
 "#ifndef MK_TOP4\n"
 "    ivec4 i1 = ivec4(g1 * 255.0 + 0.5);\n"
 "#endif\n"
@@ -296,10 +320,17 @@ static const char *INTEL_UHD_INST_FS =
 "#endif\n"
 "                      ;\n"
 "#ifdef MK_SHADOWS\n"
-"    mediump float sh = (vSunNdl > 0.01) ? texture(uShadowMap, vShadCoord) : 1.0;\n"
+"    mediump float sh = (vSunNdl > 0.01) ? textureLod(uShadowMap, vShadCoord, 0.0) : 1.0;\n"
 "    mediump vec3 lit = (vAmb - (1.0 - sh) * vSunLit) + vBase * pSum + vSpec * sh;\n"
 "#else\n"
 "    mediump vec3 lit = vAmb + vBase * pSum + vSpec;\n"
+"#endif\n"
+"#ifdef MK_TOP4\n"
+"#ifdef MK_SHADOWS\n"
+"    lit = mkFidelityGrade(lit, vWorldPosM, vNormal, sh);\n"
+"#else\n"
+"    lit = mkFidelityGrade(lit, vWorldPosM, vNormal, 1.0);\n"
+"#endif\n"
 "#endif\n"
 "    lit = mix(lit, vec3(0.014, 0.020, 0.032), vFog);\n"
 "    outColor = vec4(clamp(lit * inversesqrt(lit * lit + 0.09), 0.0, 1.0), 1.0);\n"

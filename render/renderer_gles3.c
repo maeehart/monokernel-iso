@@ -118,7 +118,9 @@ struct MK_Renderer {
     GLuint       intel_inst_g4_prog;
     GLuint       intel_terrain_sh_prog;
     GLuint       intel_inst_sh_prog;
-    ProgUniforms it_u, ii_u, it4_u, ii4_u, it_sh_u, ii_sh_u;
+    GLuint       intel_terrain_g4_sh_prog;
+    GLuint       intel_inst_g4_sh_prog;
+    ProgUniforms it_u, ii_u, it4_u, ii4_u, it_sh_u, ii_sh_u, it4_sh_u, ii4_sh_u;
 
     /* On-chip tile-SRAM PLS deferred programs (zero G-buffer DRAM bytes!) */
     GLuint       pls_clear_prog;
@@ -2077,6 +2079,7 @@ static GLuint link_program(const char *vs_src, const char *fs_src, int quiet) {
 }
 
 static void fetch_uniforms(GLuint p, ProgUniforms *u) {
+    memset(u, 0xff, sizeof(*u)); /* unset uniform locations are -1, never location 0 */
     u->uViewProj     = glGetUniformLocation(p, "uViewProj");
     u->uMapSize      = glGetUniformLocation(p, "uMapSize");
     u->uMapSizeI     = glGetUniformLocation(p, "uMapSizeI");
@@ -2249,6 +2252,7 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         const char *hdr_g8 = "#version 300 es\n";
         const char *hdr_g4 = "#version 300 es\n#define MK_TOP4 1\n";
         const char *hdr_sh = "#version 300 es\n#define MK_SHADOWS 1\n";
+        const char *hdr_g4_sh = "#version 300 es\n#define MK_TOP4 1\n#define MK_SHADOWS 1\n";
 
         r->amd_terrain_prog    = link_program_hdr2_fs2(hdr_g8, AMD_IGPU_TERRAIN_VS, hdr_g8, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, 0);
         r->amd_inst_prog       = link_program_hdr2(hdr_g8, AMD_IGPU_INST_VS,    hdr_g8, AMD_IGPU_INST_FS,    0);
@@ -2290,6 +2294,10 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         r->intel_inst_g4_prog    = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, INTEL_UHD_INST_VS, hdr_g4, INTEL_UHD_INST_FS, NULL, 0);
         r->intel_terrain_sh_prog = link_program_hdr2_fs2(hdr_sh, INTEL_UHD_TERRAIN_VS, hdr_sh, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
         r->intel_inst_sh_prog    = link_program_vs2_fs2(hdr_sh, MK_INST_ANIM_GLSL, INTEL_UHD_INST_VS, hdr_sh, INTEL_UHD_INST_FS, NULL, 0);
+        r->intel_terrain_g4_sh_prog = link_program_hdr2_fs2(hdr_g4_sh, INTEL_UHD_TERRAIN_VS, hdr_g4_sh, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
+        r->intel_inst_g4_sh_prog = link_program_vs2_fs2(hdr_g4_sh, MK_INST_ANIM_GLSL, INTEL_UHD_INST_VS, hdr_g4_sh, INTEL_UHD_INST_FS, NULL, 0);
+        if (r->intel_terrain_g4_sh_prog) fetch_uniforms(r->intel_terrain_g4_sh_prog, &r->it4_sh_u);
+        if (r->intel_inst_g4_sh_prog) fetch_uniforms(r->intel_inst_g4_sh_prog, &r->ii4_sh_u);
         if (r->intel_terrain_prog && r->intel_inst_prog) {
             fetch_uniforms(r->intel_terrain_prog, &r->it_u);
             fetch_uniforms(r->intel_inst_prog, &r->ii_u);
@@ -2581,6 +2589,8 @@ void mk_renderer_destroy(MK_Renderer *r) {
     if (r->intel_inst_g4_prog)    glDeleteProgram(r->intel_inst_g4_prog);
     if (r->intel_terrain_sh_prog) glDeleteProgram(r->intel_terrain_sh_prog);
     if (r->intel_inst_sh_prog)    glDeleteProgram(r->intel_inst_sh_prog);
+    if (r->intel_terrain_g4_sh_prog) glDeleteProgram(r->intel_terrain_g4_sh_prog);
+    if (r->intel_inst_g4_sh_prog) glDeleteProgram(r->intel_inst_g4_sh_prog);
     if (r->pls_clear_prog)   glDeleteProgram(r->pls_clear_prog);
     if (r->pls_terrain_prog) glDeleteProgram(r->pls_terrain_prog);
     if (r->pls_inst_prog)    glDeleteProgram(r->pls_inst_prog);
@@ -2819,6 +2829,11 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                         ((use_mali_fpk && r->mali_terrain_g4_prog && r->mali_inst_g4_prog) ||
                          (use_intel && r->intel_terrain_g4_prog && r->intel_inst_g4_prog) ||
                          (use_amd_grid && r->amd_terrain_g4_prog && r->amd_inst_g4_prog)));
+    int shadows_requested = (r->flags & (MK_RF_SHADOWS | MK_RF_SHADOWS_HIGH)) != 0;
+    int g4_sh_ready = use_intel && use_top4 && r->intel_terrain_g4_sh_prog && r->intel_inst_g4_sh_prog;
+    /* If the specialized G4+shadow variant is unavailable, fall back to the
+     * complete G8+shadow path before the light-grid layout is built. */
+    if (use_top4 && shadows_requested && use_intel && !g4_sh_ready) use_top4 = 0;
 
     if (inst_n > r->max_instances) inst_n = r->max_instances;
     if (light_n > MK_MAX_LIGHTS)   light_n = MK_MAX_LIGHTS;
@@ -3131,25 +3146,31 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         glDepthMask(GL_TRUE);
     } else if (pack_pre) {
         /* --- Specialized Forward+ Clustered (Mali FPK FP16, Intel Xe-LP FP16, or AMD RDNA 2/3) --- */
-        int use_shadows = (!use_top4 && (r->flags & (MK_RF_SHADOWS | MK_RF_SHADOWS_HIGH)) && r->shadow_ready &&
-                           r->zonly_terrain_prog && r->zonly_inst_prog &&
+        int use_shadows = (shadows_requested && r->shadow_ready &&
+                           r->zonly_terrain_prog && r->zonly_inst_prog && (!use_top4 || g4_sh_ready) &&
                            (use_mali_fpk ? r->mali_terrain_sh_prog
-                            : (use_intel ? r->intel_terrain_sh_prog : r->amd_terrain_sh_prog)));
+                            : (use_intel ? (use_top4 ? r->intel_terrain_g4_sh_prog : r->intel_terrain_sh_prog)
+                                         : r->amd_terrain_sh_prog)));
         GLuint i_sh_prog = use_mali_fpk ? r->mali_inst_sh_prog
-                         : (use_intel ? r->intel_inst_sh_prog : r->amd_inst_sh_prog);
+                         : (use_intel ? (use_top4 ? r->intel_inst_g4_sh_prog : r->intel_inst_sh_prog)
+                                      : r->amd_inst_sh_prog);
         int use_inst_sh = (use_shadows && (r->flags & MK_RF_SHADOWS_INST) && i_sh_prog != 0u);
         int want_shadow_res = (r->flags & MK_RF_SHADOWS_HIGH) ? 1024 : 512;
         GLuint t_prog = use_mali_fpk ? (use_top4 ? r->mali_terrain_g4_prog : (use_shadows ? r->mali_terrain_sh_prog : r->mali_terrain_prog))
-                      : (use_intel   ? (use_top4 ? r->intel_terrain_g4_prog : (use_shadows ? r->intel_terrain_sh_prog : r->intel_terrain_prog))
+                      : (use_intel   ? (use_shadows ? (use_top4 ? r->intel_terrain_g4_sh_prog : r->intel_terrain_sh_prog)
+                                                   : (use_top4 ? r->intel_terrain_g4_prog : r->intel_terrain_prog))
                                      : (use_top4 ? r->amd_terrain_g4_prog : (use_shadows ? r->amd_terrain_sh_prog : r->amd_terrain_prog)));
         GLuint i_prog = use_mali_fpk ? (use_top4 ? r->mali_inst_g4_prog : (use_inst_sh ? r->mali_inst_sh_prog : r->mali_inst_prog))
-                      : (use_intel   ? (use_top4 ? r->intel_inst_g4_prog : (use_inst_sh ? r->intel_inst_sh_prog : r->intel_inst_prog))
+                      : (use_intel   ? (use_inst_sh ? (use_top4 ? r->intel_inst_g4_sh_prog : r->intel_inst_sh_prog)
+                                                   : (use_top4 ? r->intel_inst_g4_prog : r->intel_inst_prog))
                                      : (use_top4 ? r->amd_inst_g4_prog : (use_inst_sh ? r->amd_inst_sh_prog : r->amd_inst_prog)));
         const ProgUniforms *tu = use_mali_fpk ? (use_top4 ? &r->mt4_u : (use_shadows ? &r->mt_sh_u : &r->mt_u))
-                               : (use_intel   ? (use_top4 ? &r->it4_u : (use_shadows ? &r->it_sh_u : &r->it_u))
+                               : (use_intel   ? (use_shadows ? (use_top4 ? &r->it4_sh_u : &r->it_sh_u)
+                                                            : (use_top4 ? &r->it4_u : &r->it_u))
                                               : (use_top4 ? &r->at4_u : (use_shadows ? &r->at_sh_u : &r->at_u)));
         const ProgUniforms *iu = use_mali_fpk ? (use_top4 ? &r->mi4_u : (use_inst_sh ? &r->mi_sh_u : &r->mi_u))
-                               : (use_intel   ? (use_top4 ? &r->ii4_u : (use_inst_sh ? &r->ii_sh_u : &r->ii_u))
+                               : (use_intel   ? (use_inst_sh ? (use_top4 ? &r->ii4_sh_u : &r->ii_sh_u)
+                                                            : (use_top4 ? &r->ii4_u : &r->ii_u))
                                               : (use_top4 ? &r->ai4_u : (use_inst_sh ? &r->ai_sh_u : &r->ai_u)));
         const float *lpos = r->mali_lpos;
         const float *lcol = r->mali_lcol;

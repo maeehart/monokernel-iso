@@ -109,6 +109,12 @@ Scene: `BENCH-48L` (`48` static + `12` dynamic/projectile = `60` lights, `152` i
 
 Notes: `--bench48-live` is the new dynamic-light churn mode (`--bench48` remains the static-light reference) and the light-grid base cache (`-0.68 ms / +6.9%`) is enabled by default. `glMultiDrawElementsIndirectEXT` (`--mdi` / `MK_RF_MULTI_DRAW`) requires `GL_EXT_multi_draw_indirect` + `GL_EXT_base_instance`, cuts draw calls `10→4` / `32→6`, is pixel-identical, and is opt-in because it measured frame-time neutral (`+0.02–0.03 ms` submit) on the fragment-bound N100 Mesa driver; measure on Mali/Adreno before enabling by default. The fused light grid is uploaded once per frame when dynamic lights move (`up=1`); untouched tiles are never re-evaluated.
 
+## Intel G4+Residual+PCF+Fidelity Variant (Stage 3.7)
+
+A dedicated Intel program pair now combines top-4 residual lighting, PCF shadows, and the profile-local fidelity grade. This fixes the previous behavior where selecting G4 disabled shadows. Astral Breach enables it only for `MK_PROFILE_INTEL_UHD`; `--g8` remains the comparison path and `--profile intel_uhd` forces it for testing.
+
+Validation completed in the Debian jail: strict C99 builds, `test_core`, `test_astral`, and forced-profile software-GL renders all pass with `err=0x0`. G4/G8 images are intentionally different because residual lighting and the fidelity grade alter the image. **No N100 fps claim is made from llvmpipe.** See `KERNEL_STRATEGY.md` for the required interleaved target-hardware A/B and the <8.33 ms/frame threshold for 120 fps. Blockworld/Astral Breach was active on the TV during this revision, so no target-hardware benchmark was run.
+
 ## Wanted Community Profiles & Open Optimization Issues
 
 - **Qualcomm Adreno 6xx / 7xx** (`render/kernels/adreno/`, Issue `#3`)

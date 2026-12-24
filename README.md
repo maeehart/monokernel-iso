@@ -38,7 +38,7 @@ Rendered headlessly by `./build/iso_app --headless --shots build` (`153 KB` bina
 - **Zero-alloc stamped A\*, 3D LoS & deterministic tactical UI:** Cold slab arrays after `events` power octile binary-heap A* (`mk_find_path`), 3D elevation-aware LoS (`mk_has_los_3d`), directional cover/flank/high-ground shot previews (`mk_calc_shot_preview`), turn-based AP/attack state, and enemy AI (`mk_tactical_*`) wired directly into X11 & Android via zero-extra-draw-call `MK_MESH_MARKER` overlays (`render/tactical_ui.h`, `mk_renderer_set_overlay()`).
 - **Clean C99 ABI:** Easy to embed in Android NDK (`ANativeWindow`), Vulkan 1.3/1.4 (`VK_KHR_dynamic_rendering_local_read`), Rust (`wgpu`/FFI), or WebAssembly.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design rationale, monokernel → mobile TBDR mapping, and notes on why this wasn't written in Rattle.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design rationale, monokernel → mobile TBDR mapping, and notes on why this wasn't written in Rattle. See [docs/KERNEL_STRATEGY.md](docs/KERNEL_STRATEGY.md) for the specialized-kernel audit, the new Intel G4+residual+PCF+fidelity variant, and the target-hardware 120 fps measurement protocol.
 
 ---
 
