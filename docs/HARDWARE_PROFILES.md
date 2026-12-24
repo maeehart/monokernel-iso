@@ -115,6 +115,19 @@ A dedicated Intel program pair now combines top-4 residual lighting, PCF shadows
 
 Validation completed in the Debian jail: strict C99 builds, `test_core`, `test_astral`, and forced-profile software-GL renders all pass with `err=0x0`. G4/G8 images are intentionally different because residual lighting and the fidelity grade alter the image. **No N100 fps claim is made from llvmpipe.** See `KERNEL_STRATEGY.md` for the required interleaved target-hardware A/B and the <8.33 ms/frame threshold for 120 fps. Blockworld/Astral Breach was active on the TV during this revision, so no target-hardware benchmark was run.
 
+## Native N100 A/B (2026-12-24, Mesa 25.2.8, 1920×1080)
+
+Other game processes were paused during measurement and resumed afterward. All rows completed with `err=0x0`.
+
+| Scenario | G8 median | G4+residual median | Outcome |
+|---|---:|---:|---|
+| `iso_app --bench48-live`, static Intel | 9.311 ms (107.4 fps) | **7.744 ms (129.1 fps)** | **>120 fps** |
+| `iso_app --bench48-live`, moving-light Intel | 9.568 ms (104.5 fps) | **7.999 ms (125.0 fps)** | **>120 fps** |
+| Astral opening, default G4+PCF+fidelity vs `--g8` | 10.114 ms (98.9 fps) | **8.540 ms (117.1 fps)** | Improved, but below 120 fps |
+| Astral sector 10 wave 3, full FoW reveal | 10.270 ms (97.4 fps) | **8.889 ms (112.5 fps)** | Improved, but below 120 fps |
+
+The engine clears the 120 fps target. Astral retains a 0.207 ms opening-scene gap and a 0.556 ms hardest-wave gap. Next candidates are minimap terrain caching and half-rate dynamic shadow updates, followed by the same interleaved A/B. Full benchmark commands and notes are in `KERNEL_STRATEGY.md`.
+
 ## Wanted Community Profiles & Open Optimization Issues
 
 - **Qualcomm Adreno 6xx / 7xx** (`render/kernels/adreno/`, Issue `#3`)

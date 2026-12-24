@@ -457,7 +457,7 @@ static int run_headless(const char *shot_dir, int bench48, int live48, int mdi, 
         if (live48) {
             /* Live dynamic-light churn: 48 fixed static lights + 12 orbiting dynamic lights.
              * Exercises the cached static light-grid base + incremental dynamic merge. */
-            mk_renderer_set_flags(ren, zpre ? MK_RF_DEPTH_PREPASS : MK_RF_NONE);
+            mk_renderer_set_flags(ren, (zpre ? MK_RF_DEPTH_PREPASS : 0u) | (top4 ? MK_RF_TOP4_LIGHTS : 0u));
             mk_renderer_set_path(ren, MK_PATH_FWD_CLUSTERED);
             for (int i = 0; i < warmup; ++i) { bench_orbit_dynamic_lights(&w, i); mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
             t0 = now_ms();
@@ -475,6 +475,7 @@ static int run_headless(const char *shot_dir, int bench48, int live48, int mdi, 
                        vw, vh, pitch_rad, zpre, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
                        intel_ms, 1000.0 / intel_ms, (unsigned)glGetError());
             }
+            mk_renderer_set_flags(ren, (zpre ? MK_RF_DEPTH_PREPASS : 0u) | MK_RF_TOP4_LIGHTS);
             mk_renderer_set_path(ren, MK_PATH_FWD_CLUSTERED);
             for (int i = 0; i < warmup; ++i) { bench_orbit_dynamic_lights(&w, i); mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
             t0 = now_ms();
@@ -483,6 +484,15 @@ static int run_headless(const char *shot_dir, int bench48, int live48, int mdi, 
             printf("GPU_BENCH LIVE+G4  | %dx%d p=%.2f zpre=%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | err=0x%x\n",
                    vw, vh, pitch_rad, zpre, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
                    amd_ms, 1000.0 / amd_ms, (unsigned)glGetError());
+            if (mk_renderer_set_path(ren, MK_PATH_INTEL_UHD)) {
+                for (int i = 0; i < warmup; ++i) { bench_orbit_dynamic_lights(&w, i); mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+                t0 = now_ms();
+                for (int i = 0; i < frames; ++i) { bench_orbit_dynamic_lights(&w, i + warmup); mk_renderer_render(ren, &w, vw, vh, &rs); glFinish(); }
+                intel_ms = (now_ms() - t0) / (double)frames;
+                printf("GPU_BENCH LIVI+G4  | %dx%d p=%.2f zpre=%d | lights=%u inst=%u markers=%u draws=%u up=%u | %.3f ms/frame (%.1f fps) | err=0x%x\n",
+                       vw, vh, pitch_rad, zpre, rs.lights_used, rs.instances_drawn, rs.marker_instances, rs.draw_calls, rs.tex_uploads,
+                       intel_ms, 1000.0 / intel_ms, (unsigned)glGetError());
+            }
         }
         mk_renderer_set_flags(ren, zpre ? MK_RF_DEPTH_PREPASS : MK_RF_NONE);
     } else {

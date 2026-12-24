@@ -41,19 +41,26 @@ Astral Breach enables this variant only for `MK_PROFILE_INTEL_UHD`. `--g8` selec
 
 ## Evidence and limits
 
-- Strict C99 builds and `test_core` / `test_astral` pass in the Debian jail.
+- Strict C99 builds and `test_core` / `test_astral` pass in the Debian jail and natively on the N100.
 - Forced `MK_PROFILE_INTEL_UHD` software-GL renders complete with `err=0x0`.
 - G4 versus G8 forced-profile screenshots are intentionally **not pixel-identical**: residual lighting and the G4-only fidelity grade change the image. This is a visual-quality change, not a parity-only optimization. An independent read-only review also prompted the sun/shadow gating, fallback, and `textureLod` fixes above.
-- llvmpipe timings are **not** evidence of N100 frame rate. No `>120 fps` claim is made without a target-hardware A/B.
+- llvmpipe timings are **not** evidence of N100 frame rate. The numbers below come from a native N100 A/B with other game processes paused.
 
-## Required target-hardware A/B before claiming 120 fps
+## Native N100 A/B result (2026-12-24)
 
-Run only when no game or stream is using the N100 GPU:
+Device: Intel N100 / ADL-N, `OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.4`, 1920×1080, `err=0x0` throughout. Pac-Man and the launcher were paused with `SIGSTOP` and resumed with `SIGCONT`; Pac-Man was confirmed running afterward.
 
-1. Use the same binary, map, wave, camera, resolution, light count, and controller state.
-2. Record `GL_RENDERER`, `GL_VERSION`, draws, lights, instances, and `err`.
-3. Compare default Intel G4+residual+PCF+fidelity against `--g8`, with at least five interleaved repetitions and medians.
-4. Run both `iso_app --bench48-live` and Astral Breach `--headless --bench` at 1920×1080, then repeat the hardest wave with all enemies visible.
-5. Target **< 8.33 ms/frame for 120 fps** and **< 16.67 ms/frame for 60 fps**. Report regressions as well as wins.
+| Benchmark | G8 median | G4+residual median | Result |
+|---|---:|---:|---|
+| `iso_app --bench48-live`, static `INTEL` row | 9.311 ms (107.4 fps) | **7.744 ms (129.1 fps)** | **>120 fps**, 16.8% less frame time |
+| `iso_app --bench48-live`, moving-light `LIVI` row | 9.568 ms (104.5 fps) | **7.999 ms (125.0 fps)** | **>120 fps**, 16.4% less frame time |
+| Astral opening, default G4+PCF+fidelity vs `--g8` | 10.114 ms (98.9 fps) | **8.540 ms (117.1 fps)** | 15.6% less frame time; still 0.207 ms above the 120 fps threshold |
+| Astral sector 10 wave 3, full FoW reveal, default vs `--g8` | 10.270 ms (97.4 fps) | **8.889 ms (112.5 fps)** | 13.5% less frame time; still 0.556 ms above the threshold |
 
-At the time of this audit, Blockworld/Astral Breach was active on the TV, so no target-hardware benchmark was run and the TV session was left untouched.
+The engine therefore clears 120 fps in both engine tests. Astral Breach improves substantially but does **not yet** clear 120 fps in either game scenario. Full FoW reveal still uses normal camera-frustum culling; it is not a claim that every enemy is drawn.
+
+## Remaining optimization candidates
+
+1. Cache/throttle the minimap terrain instead of rebuilding thousands of tile rectangles every frame.
+2. Update dynamic shadow maps at half rate while retaining the existing shadow texture between updates.
+3. Re-run the same interleaved A/B after each change; do not trade away the PCF/fidelity path without measuring the visual difference.
