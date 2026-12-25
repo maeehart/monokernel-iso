@@ -59,8 +59,26 @@ Device: Intel N100 / ADL-N, `OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.4`, 1920×
 
 The engine therefore clears 120 fps in both engine tests. Astral Breach improves substantially but does **not yet** clear 120 fps in either game scenario. Full FoW reveal still uses normal camera-frustum culling; it is not a claim that every enemy is drawn.
 
-## Remaining optimization candidates
+## Optimization pass 4 result (2026-12-25)
 
-1. Cache/throttle the minimap terrain instead of rebuilding thousands of tile rectangles every frame.
-2. Update dynamic shadow maps at half rate while retaining the existing shadow texture between updates.
-3. Re-run the same interleaved A/B after each change; do not trade away the PCF/fidelity path without measuring the visual difference.
+Implemented and measured:
+
+- RGBA texture-cached minimap with a dedicated shader, background/border in the texture, live dynamic markers, sector-change invalidation, and hash/upload work limited to every fourth frame. A single minimap flush replaced the former per-tile rectangle submission and extra background flush.
+- Dynamic shadow reuse on every third frame by default, with `--half-shadow-rate` and `--full-shadow-rate` comparisons. Terrain generation changes and simulation reset force an immediate rebuild, preventing stale cross-sector shadows.
+- Current-position CSR neighbor grid for alien separation, four-frame LoS caching, and open-floor fast paths that avoid duplicate wall queries.
+- `AB_PHASE` timers for simulation, render submission, HUD, and GPU wait, plus `--benchmark-invulnerable` for stable absolute stress runs.
+
+Native N100 medians after these changes:
+
+| Scenario | Previous optimized build | New default | Result |
+|---|---:|---:|---|
+| Opening, direct A/B | 8.403 ms (119.0 fps) | **8.300 ms (120.5 fps)** | **Opening now exceeds 120 fps** |
+| Opening, invulnerable | 8.410 ms (118.9 fps) | **8.301 ms (120.5 fps)** | **Opening exceeds 120 fps** |
+| Sector 10 wave 3, direct A/B | 8.574 ms (116.6 fps) | **8.458 ms (118.2 fps)** | Improved, still below 120 fps |
+| Sector 10 wave 3, invulnerable | 8.562 ms (116.8 fps) | **8.471 ms (118.0 fps)** | 0.138 ms above the threshold |
+| Hardest wave, no minimap | — | **8.371 ms (119.5 fps)** | Only 0.038 ms above the threshold |
+| Hardest wave, no shadows | — | **7.945 ms (125.9 fps)** | Shows the remaining shadow cost |
+
+Phase medians for the new default are approximately `sim=0.381`, `submit=0.286`, `hud=0.186`, `gpu_wait=7.444 ms` opening and `sim=1.238`, `submit=0.517`, `hud=0.150`, `gpu_wait=6.565 ms` hardest. GPU completion is therefore the dominant remaining cost. Dynamic shadows account for roughly **0.61 ms opening / 0.53 ms hardest** when disabled entirely; the residual minimap cost is about **0.08–0.10 ms**. CSR separation was retained for scalability but did not materially reduce simulation time, so further AI work should profile movement and LoS rather than pair counting alone.
+
+Pac-Man was resumed after every benchmark pause and confirmed running. All native rows completed with `err=0x0`.

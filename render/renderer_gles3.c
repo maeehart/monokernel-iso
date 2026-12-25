@@ -83,6 +83,8 @@ struct MK_Renderer {
     int          shadow_res;
     int          shadow_ready;
     int          shadow_key_valid;
+    uint32_t     shadow_frame_counter;
+    uint32_t     shadow_terrain_rebuilds;
     uint64_t     shadow_key_hash;
     float        shadow_vp[16];
     float        shadow_bias_vp[16];
@@ -3185,7 +3187,19 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         glEnable(GL_CULL_FACE);
         glCullFace(GL_BACK);
 
-        if (use_shadows) {
+        int shadow_due = 1;
+        if (use_shadows && (r->flags & (MK_RF_SHADOW_HALF_RATE | MK_RF_SHADOW_THIRD_RATE))) {
+            uint32_t frame = r->shadow_frame_counter++;
+            uint32_t interval = (r->flags & MK_RF_SHADOW_THIRD_RATE) ? 3u : 2u;
+            shadow_due = (frame % interval) == 0u || !r->shadow_key_valid ||
+                         w->stats.tick_index == 0u || r->shadow_terrain_rebuilds != r->terrain_rebuilds;
+        }
+        if (use_shadows && !shadow_due) {
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, r->shadow_tex);
+            glActiveTexture(GL_TEXTURE0);
+        }
+        if (use_shadows && shadow_due) {
             float snapped_center[3];
             int32_t snap_ijk[3];
             uint64_t sh = UINT64_C(14695981039346656037);
@@ -3254,6 +3268,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                 glViewport(0, 0, viewport_w, viewport_h);
                 r->shadow_key_hash  = sh;
                 r->shadow_key_valid = 1;
+                r->shadow_terrain_rebuilds = r->terrain_rebuilds;
             }
             glActiveTexture(GL_TEXTURE2);
             glBindTexture(GL_TEXTURE_2D, r->shadow_tex);

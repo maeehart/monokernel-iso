@@ -70,7 +70,12 @@ typedef enum MK_RenderFlags {
      * Measured neutral/slightly slower on N100 Mesa (fragment-bound, indirect
      * submit +0.02-0.03 ms), so it is opt-in for high-draw-overhead mobile
      * drivers / A-B testing (iso_app --mdi). */
-    MK_RF_MULTI_DRAW       = 1u << 6
+    MK_RF_MULTI_DRAW       = 1u << 6,
+    /* Reuse the last valid dynamic shadow map on alternate render calls.
+     * Static cache misses still render immediately. */
+    MK_RF_SHADOW_HALF_RATE = 1u << 7,
+    /* Reuse the last valid dynamic shadow map for two of every three frames. */
+    MK_RF_SHADOW_THIRD_RATE = 1u << 8
 } MK_RenderFlags;
 
 typedef struct MK_Renderer MK_Renderer;

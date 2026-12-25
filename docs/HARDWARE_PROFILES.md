@@ -128,6 +128,24 @@ Other game processes were paused during measurement and resumed afterward. All r
 
 The engine clears the 120 fps target. Astral retains a 0.207 ms opening-scene gap and a 0.556 ms hardest-wave gap. Next candidates are minimap terrain caching and half-rate dynamic shadow updates, followed by the same interleaved A/B. Full benchmark commands and notes are in `KERNEL_STRATEGY.md`.
 
+## Native N100 optimization pass 4 (2026-12-25)
+
+- Minimap is now an RGBA texture with a dedicated shader, cached background/border, live markers, sector invalidation, and hash/upload work every fourth frame. One minimap flush replaced per-tile rectangles and the extra background flush.
+- Dynamic shadows reuse the last valid map on two of every three frames by default. `--half-shadow-rate` and `--full-shadow-rate` remain available; terrain changes and simulation reset force immediate rebuilds.
+- Alien separation uses a current-position CSR grid. LoS is cached for four frames, and open-floor movement avoids duplicate wall queries.
+- `AB_PHASE` now reports simulation, submission, HUD, and GPU wait. `--benchmark-invulnerable` prevents squad wipes from skewing stress results.
+
+| Scenario | Previous optimized | New default | Outcome |
+|---|---:|---:|---|
+| Opening, direct A/B | 8.403 ms (119.0 fps) | **8.300 ms (120.5 fps)** | **>120 fps** |
+| Opening, invulnerable | 8.410 ms (118.9 fps) | **8.301 ms (120.5 fps)** | **>120 fps** |
+| Sector 10 wave 3, direct A/B | 8.574 ms (116.6 fps) | **8.458 ms (118.2 fps)** | Below 120 fps |
+| Sector 10 wave 3, invulnerable | 8.562 ms (116.8 fps) | **8.471 ms (118.0 fps)** | 0.138 ms above threshold |
+| Hardest wave, no minimap | — | **8.371 ms (119.5 fps)** | 0.038 ms above threshold |
+| Hardest wave, no shadows | — | **7.945 ms (125.9 fps)** | Shadow cost remains significant |
+
+GPU wait dominates the remaining frame time. Disabling shadows saves about 0.61 ms opening and 0.53 ms hardest; residual minimap cost is about 0.08–0.10 ms. CSR separation did not materially reduce simulation time, so further AI profiling should target movement and LoS rather than pair counting alone. All rows completed with `err=0x0`, and Pac-Man was resumed after benchmarking.
+
 ## Wanted Community Profiles & Open Optimization Issues
 
 - **Qualcomm Adreno 6xx / 7xx** (`render/kernels/adreno/`, Issue `#3`)
