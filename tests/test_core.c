@@ -187,6 +187,31 @@ static int test_directional_cover_and_lean(void) {
     CHECK(mk_calc_shot_preview(&w, attacker, target, &pv) && pv.cover_tier == 0 && pv.flanked == 1,
           "northern shot must flank western low cover");
 
+    /* Real-time projectile damage uses the same direction, not an omnidirectional flag. */
+    {
+        uint32_t shot;
+        w.cfg.mode = MK_MODE_REALTIME;
+        w.px[attacker] = 7.5f; w.py[attacker] = 7.5f;
+        w.hp[target] = 100.0f;
+        shot = mk_spawn_entity(&w, 9.2f, 7.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f, 1.0f, 0.0f,
+                               MK_TEAM_PROJECTILE, 0u, MK_MESH_PROJECTILE, 0u);
+        w.cold[shot].owner_id = attacker;
+        w.cold[shot].damage = 10.0f;
+        mk_step_fused_soa(&w, 0.0f);
+        CHECK(fabsf(w.hp[target] - 92.5f) < 1e-4f,
+              "western projectile must receive the low-cover damage reduction");
+
+        w.px[attacker] = 9.5f; w.py[attacker] = 10.5f;
+        w.hp[target] = 100.0f;
+        shot = mk_spawn_entity(&w, 9.2f, 7.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f, 1.0f, 0.0f,
+                               MK_TEAM_PROJECTILE, 0u, MK_MESH_PROJECTILE, 0u);
+        w.cold[shot].owner_id = attacker;
+        w.cold[shot].damage = 10.0f;
+        mk_step_fused_soa(&w, 0.0f);
+        CHECK(fabsf(w.hp[target] - 90.0f) < 1e-4f,
+              "northern projectile must flank and deal full damage");
+    }
+
     free(mem);
     return 0;
 }

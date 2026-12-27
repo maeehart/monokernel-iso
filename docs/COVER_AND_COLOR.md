@@ -24,7 +24,7 @@ Cover is evaluated per cardinal edge, not as an omnidirectional badge:
 
 A long or surrounding wall therefore remains blocked. The successful candidate is returned as `muzzle_x/muzzle_y` and `lean_dir`; Maskward uses that exact origin for aiming, muzzle flash, and tracers instead of drawing a shot through the wall from the character's center.
 
-`MK_ShotPreview` carries `cover_dir`, `lean_dir`, and the muzzle origin. Maskward's cursor and sight lines expose these as `FULL W`, `LOW E`, `FLANK S`, `LEAN L`, and similar tags. Nameplates pack the adjacent cover mask into `FULL N+E`-style badges.
+`MK_ShotPreview` carries `cover_dir`, `lean_dir`, and the muzzle origin. Maskward's cursor and sight lines expose these as `FULL W`, `LOW E`, `FLANK S`, `LEAN L`, and similar tags. Nameplates pack the adjacent cover mask into `FULL N+E`-style badges. Real-time projectile damage uses the same target-to-shooter direction in both SoA and baseline AoS paths instead of applying an omnidirectional cover flag.
 
 ## Detail-preserving character palette
 
@@ -42,7 +42,7 @@ The helper is shared by generic, Mali G57, Intel UHD, and AMD iGPU vertex paths,
 
 ## Verification
 
-- Engine tests cover western cover masks, low-cover directional penalties, full-cover flanking, a single tile that permits lean-out, and a long wall that blocks every candidate.
+- Engine tests cover western cover masks, low-cover directional penalties, full-cover flanking, a single tile that permits lean-out, a long wall that blocks every candidate, and real-time projectile damage from covered versus flank directions.
 - Maskward integration tests verify the actual shot origin, `LEAN … FULL W` cursor text, `FLANK S`, sight-line metadata, and nameplate cover masks.
 - Strict C99 builds and full engine/Maskward/Astral/Snowball tests pass.
 - ASan/UBSan passes for all four projects.

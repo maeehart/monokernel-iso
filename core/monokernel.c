@@ -1101,6 +1101,16 @@ static void emit_instance_3d(
     }
 }
 
+static float apply_directional_cover_damage(const MK_World *w, uint32_t target_id,
+                                             float from_x, float from_y, float dmg) {
+    int dir = -1;
+    int tier = mk_cover_tier_toward(w, w->px[target_id], w->py[target_id], from_x, from_y, &dir);
+    (void)dir;
+    if (tier == 2) return dmg * 0.5f;
+    if (tier == 1) return dmg * 0.75f;
+    return dmg;
+}
+
 /* =========================================================================
  * OPTIMIZED PATH: Fused 3D SoA Monokernel + CSR Spatial Grid + 6-Plane Cull
  * ========================================================================= */
@@ -1314,8 +1324,9 @@ void mk_step_fused_soa(MK_World *w, float dt) {
                         d2 = dx * dx + dy * dy;
                         if (d2 <= min_d * min_d) {
                             float dmg = p_dmg;
-                            if (flags[j] & MK_ENT_FULL_COVER) dmg *= 0.5f;
-                            else if (flags[j] & MK_ENT_IN_COVER) dmg *= 0.75f;
+                            float from_x = (p_owner != UINT32_MAX && p_owner < n) ? px[p_owner] : (x - vx[i]);
+                            float from_y = (p_owner != UINT32_MAX && p_owner < n) ? py[p_owner] : (y - vy[i]);
+                            dmg = apply_directional_cover_damage(w, j, from_x, from_y, dmg);
                             hp[j] -= dmg;
                             flags[i] = (uint8_t)(flags[i] & (uint8_t)~MK_ENT_ACTIVE);
                             fl = flags[i];
@@ -1504,8 +1515,9 @@ void mk_step_baseline_aos(MK_World *w, float dt) {
                         d2 = dx * dx + dy * dy;
                         if (d2 <= min_d * min_d) {
                             float dmg = e->cold.damage;
-                            if (o->flags & MK_ENT_FULL_COVER) dmg *= 0.5f;
-                            else if (o->flags & MK_ENT_IN_COVER) dmg *= 0.75f;
+                            float from_x = (owner != UINT32_MAX && owner < n) ? ents[owner].px : (e->px - e->vx);
+                            float from_y = (owner != UINT32_MAX && owner < n) ? ents[owner].py : (e->py - e->vy);
+                            dmg = apply_directional_cover_damage(w, j, from_x, from_y, dmg);
                             o->hp -= dmg;
                             e->flags = (uint8_t)(e->flags & (uint8_t)~MK_ENT_ACTIVE);
                             if (o->hp <= 0.0f) {
