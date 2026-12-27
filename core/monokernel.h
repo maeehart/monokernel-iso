@@ -84,7 +84,13 @@ enum {
     MK_MESH_CIVILIAN    = 13,
     MK_MESH_MEDIC       = 14,
     MK_MESH_TRADER      = 15,
-    MK_MESH_COUNT       = 16
+    MK_MESH_LAMP_POST   = 16,
+    MK_MESH_CRATE_STACK = 17,
+    MK_MESH_PIPE_ARCH   = 18,
+    MK_MESH_SANDBAGS    = 19,
+    MK_MESH_CONSOLE     = 20,
+    MK_MESH_SKIFF       = 21,
+    MK_MESH_COUNT       = 22
 };
 
 /* Pack procedural GPU animation parameters into MK_Instance.height_q8 (zero ABI change).

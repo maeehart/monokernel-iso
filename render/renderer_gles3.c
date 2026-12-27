@@ -104,14 +104,16 @@ struct MK_Renderer {
     GLuint       amd_inst_sh_prog;
     ProgUniforms at_u, ai_u, at4_u, ai4_u, at_sh_u, ai_sh_u;
 
-    /* ARM Mali-G57 MC2 FPK Forward+ clustered FP16 programs (G8, G4, & G8+Shadow) */
+    /* ARM Mali-G57 MC2 FPK Forward+ clustered FP16 programs (G8, G4, G8+Shadow, & G4+Shadow) */
     GLuint       mali_terrain_prog;
     GLuint       mali_inst_prog;
     GLuint       mali_terrain_g4_prog;
     GLuint       mali_inst_g4_prog;
     GLuint       mali_terrain_sh_prog;
     GLuint       mali_inst_sh_prog;
-    ProgUniforms mt_u, mi_u, mt4_u, mi4_u, mt_sh_u, mi_sh_u;
+    GLuint       mali_terrain_g4_sh_prog;
+    GLuint       mali_inst_g4_sh_prog;
+    ProgUniforms mt_u, mi_u, mt4_u, mi4_u, mt_sh_u, mi_sh_u, mt4_sh_u, mi4_sh_u;
 
     /* Intel Gen12 / Xe-LP iGPU Forward+ clustered FP16 programs (G8, G4, & G8+Shadow) */
     GLuint       intel_terrain_prog;
@@ -1679,6 +1681,138 @@ static void build_trader_mesh(DynVec *dv) {
     }
 }
 
+/* 16: Industrial harbor streetlamp / cage worklight (height 2.55, overhanging hood facing +X). */
+static void build_lamp_post_mesh(DynVec *dv) {
+    const float c_iron[3]  = { 0.22f, 0.24f, 0.27f };
+    const float c_steel[3] = { 0.38f, 0.41f, 0.46f };
+    const float c_dark[3]  = { 0.14f, 0.15f, 0.18f };
+    const float c_glow[3]  = { 1.00f, 0.96f, 0.84f };
+    add_bevel_plinth(dv, 0.0f, 0.0f, 0.0f, 0.22f, 0.24f, 0.16f, 10, c_dark, c_iron);
+    add_smooth_tube(dv, (float[3]){ 0.0f, 0.0f, 0.20f }, (float[3]){ 0.0f, 0.0f, 2.38f },
+                    0.065f, 0.048f, 8, 2, c_iron, c_steel, 1, 1);
+    /* Angled gooseneck arm + support strut */
+    add_smooth_tube(dv, (float[3]){ 0.0f, 0.0f, 2.34f }, (float[3]){ 0.46f, 0.0f, 2.50f },
+                    0.044f, 0.034f, 8, 1, c_steel, c_steel, 1, 1);
+    add_smooth_tube(dv, (float[3]){ 0.0f, 0.0f, 2.02f }, (float[3]){ 0.30f, 0.0f, 2.42f },
+                    0.022f, 0.020f, 6, 1, c_dark, c_iron, 1, 1);
+    /* Hood shade + glowing lantern bulb */
+    add_bevel_plinth(dv, 0.46f, 0.0f, 2.38f, 2.52f, 0.24f, 0.14f, 12, c_iron, c_steel);
+    add_ellipsoid(dv, 0.46f, 0.0f, 2.31f, 0.115f, 0.115f, 0.115f, 0.0f, 0.0f, 10, 6, c_glow, c_glow);
+}
+
+/* 17: Weathered cargo crate stack + canvas tarp bundle (footprint ~0.85). */
+static void build_crate_stack_mesh(DynVec *dv) {
+    const float c_wood[3]  = { 0.56f, 0.50f, 0.42f };
+    const float c_wood2[3] = { 0.38f, 0.33f, 0.27f };
+    const float c_strap[3] = { 0.20f, 0.22f, 0.25f };
+    const float c_tarp[3]  = { 0.46f, 0.50f, 0.44f };
+    /* Bottom heavy pallet crate */
+    add_box_ao(dv, -0.06f, 0.04f, 0.0f, 0.68f, 0.56f, 0.48f, c_wood[0], c_wood[1], c_wood[2], 1.12f, 0.64f, 0.60f);
+    add_box(dv, -0.06f, 0.04f, 0.20f, 0.72f, 0.59f, 0.07f, c_strap[0], c_strap[1], c_strap[2], 1.0f, 0.8f);
+    /* Secondary offset crate */
+    add_oriented_box(dv, (float[3]){ 0.24f, -0.22f, 0.19f }, (float[3]){ 0.38f, 0.34f, 0.38f },
+                     0.38f, 0.0f, c_wood2, 1.10f, 0.65f);
+    /* Top canvas supply bundle */
+    add_oriented_box(dv, (float[3]){ -0.10f, 0.05f, 0.62f }, (float[3]){ 0.46f, 0.38f, 0.28f },
+                     -0.22f, 0.0f, c_tarp, 1.12f, 0.68f);
+    add_ellipsoid(dv, 0.12f, 0.14f, 0.56f, 0.18f, 0.11f, 0.11f, 0.0f, 0.15f, 8, 5, c_tarp, c_wood);
+}
+
+/* 18: Industrial riveted steam boiler / vertical pipe manifold with valve wheel. */
+static void build_pipe_arch_mesh(DynVec *dv) {
+    const float c_rust[3]  = { 0.50f, 0.40f, 0.35f };
+    const float c_iron[3]  = { 0.30f, 0.32f, 0.36f };
+    const float c_dark[3]  = { 0.16f, 0.17f, 0.20f };
+    const float c_brass[3] = { 0.72f, 0.62f, 0.34f };
+    const float c_glow[3]  = { 0.94f, 0.98f, 0.96f };
+    /* Base manifold slab */
+    add_bevel_plinth(dv, 0.0f, 0.0f, 0.0f, 0.14f, 0.44f, 0.40f, 12, c_dark, c_iron);
+    /* Twin vertical risers + flanged rings */
+    add_smooth_tube(dv, (float[3]){ -0.16f, 0.0f, 0.12f }, (float[3]){ -0.16f, 0.0f, 1.65f },
+                    0.135f, 0.130f, 10, 3, c_rust, c_iron, 1, 1);
+    add_smooth_tube(dv, (float[3]){  0.18f, 0.0f, 0.12f }, (float[3]){  0.18f, 0.0f, 1.38f },
+                    0.095f, 0.092f, 10, 2, c_iron, c_rust, 1, 1);
+    /* Cross-header pipe */
+    add_smooth_tube(dv, (float[3]){ -0.18f, 0.0f, 1.34f }, (float[3]){  0.22f, 0.0f, 1.34f },
+                    0.088f, 0.088f, 8, 1, c_iron, c_iron, 1, 1);
+    /* Flanges + brass valve wheel + pressure gauge */
+    add_bevel_plinth(dv, -0.16f, 0.0f, 0.76f, 0.85f, 0.175f, 0.175f, 10, c_dark, c_iron);
+    add_smooth_tube(dv, (float[3]){ 0.18f, 0.08f, 0.88f }, (float[3]){ 0.18f, 0.24f, 0.88f },
+                    0.028f, 0.026f, 6, 1, c_iron, c_brass, 1, 1);
+    add_ellipsoid(dv, 0.18f, 0.25f, 0.88f, 0.11f, 0.03f, 0.11f, 0.0f, 0.0f, 10, 5, c_brass, c_brass);
+    add_ellipsoid(dv, -0.16f, 0.145f, 1.12f, 0.065f, 0.025f, 0.065f, 0.0f, 0.0f, 8, 4, c_glow, c_glow);
+}
+
+/* 19: Stacked curved tactical sandbag / rubble barricade (aligned along Y, facing +X). */
+static void build_sandbags_mesh(DynVec *dv) {
+    const float c_bag0[3] = { 0.56f, 0.52f, 0.44f };
+    const float c_bag1[3] = { 0.44f, 0.41f, 0.35f };
+    const float c_bag2[3] = { 0.62f, 0.58f, 0.50f };
+    for (int row = 0; row < 3; ++row) {
+        int cnt = (row == 2) ? 3 : 4;
+        float rz = 0.12f + (float)row * 0.20f;
+        for (int k = 0; k < cnt; ++k) {
+            float t = ((float)k + 0.5f) / (float)cnt - 0.5f;
+            float by = t * 0.92f;
+            float bx = -fabsf(t) * 0.24f + ((row == 1) ? 0.04f : 0.0f);
+            const float *c0 = ((k + row) & 1) ? c_bag0 : c_bag1;
+            const float *c1 = ((k + row) & 1) ? c_bag2 : c_bag0;
+            add_ellipsoid(dv, bx, by, rz, 0.17f, 0.165f, 0.115f, 0.0f, 0.0f, 10, 6, c0, c1);
+        }
+    }
+}
+
+/* 20: Angled CRT / hologram data terminal console (screen faces +X). */
+static void build_console_mesh(DynVec *dv) {
+    const float c_body[3]  = { 0.28f, 0.32f, 0.38f };
+    const float c_dark[3]  = { 0.14f, 0.16f, 0.20f };
+    const float c_trim[3]  = { 0.48f, 0.52f, 0.58f };
+    const float c_glow[3]  = { 0.86f, 0.98f, 1.00f };
+    add_box_ao(dv, 0.0f, 0.0f, 0.0f, 0.54f, 0.68f, 0.72f, c_body[0], c_body[1], c_body[2], 1.12f, 0.62f, 0.58f);
+    /* Sloped keyboard shelf */
+    add_oriented_box(dv, (float[3]){ 0.20f, 0.0f, 0.74f }, (float[3]){ 0.32f, 0.62f, 0.10f },
+                     0.0f, 0.38f, c_trim, 1.08f, 0.72f);
+    /* Upper CRT monitor hood + bright recessed screen */
+    add_oriented_box(dv, (float[3]){ -0.05f, 0.0f, 1.08f }, (float[3]){ 0.38f, 0.62f, 0.46f },
+                     0.0f, -0.22f, c_dark, 1.10f, 0.68f);
+    add_oriented_box(dv, (float[3]){  0.14f, 0.0f, 1.08f }, (float[3]){ 0.04f, 0.50f, 0.32f },
+                     0.0f, -0.22f, c_glow, 1.05f, 0.96f);
+}
+
+/* 21: Sculpted harbor extraction hover-skiff hull (Kestrel-9, facing +X, ~3.4m x 2.0m). */
+static void build_skiff_mesh(DynVec *dv) {
+    const float c_hull[3]  = { 0.52f, 0.56f, 0.60f };
+    const float c_hull2[3] = { 0.34f, 0.38f, 0.42f };
+    const float c_dark[3]  = { 0.16f, 0.18f, 0.22f };
+    const float c_trim[3]  = { 0.70f, 0.68f, 0.56f };
+    const float c_glass[3] = { 0.80f, 0.96f, 1.00f };
+    const float c_glow[3]  = { 0.86f, 1.00f, 0.88f };
+    /* Landing skids */
+    for (int s = -1; s <= 1; s += 2) {
+        float sy = (float)s * 0.78f;
+        add_oriented_box(dv, (float[3]){ 0.0f, sy, 0.08f }, (float[3]){ 2.35f, 0.14f, 0.12f }, 0.0f, 0.0f, c_dark, 1.08f, 0.70f);
+        add_capsule_seg(dv, (float[3]){ -0.75f, sy, 0.12f }, (float[3]){ -0.60f, (float)s * 0.58f, 0.52f }, 0.055f, 0.055f, 6, c_hull2, c_dark);
+        add_capsule_seg(dv, (float[3]){  0.75f, sy, 0.12f }, (float[3]){  0.60f, (float)s * 0.58f, 0.52f }, 0.055f, 0.055f, 6, c_hull2, c_dark);
+    }
+    /* Main armored fuselage + tapered nose + boarding ramp */
+    add_oriented_box(dv, (float[3]){ 0.0f, 0.0f, 0.78f }, (float[3]){ 2.55f, 1.38f, 0.74f }, 0.0f, 0.0f, c_hull, 1.15f, 0.62f);
+    add_oriented_box(dv, (float[3]){ 1.55f, 0.0f, 0.70f }, (float[3]){ 0.90f, 1.06f, 0.54f }, 0.0f, 0.14f, c_hull2, 1.12f, 0.64f);
+    add_oriented_box(dv, (float[3]){ 0.0f, 0.0f, 1.24f }, (float[3]){ 1.75f, 1.08f, 0.26f }, 0.0f, 0.0f, c_trim, 1.10f, 0.72f);
+    /* Rear lowered boarding ramp */
+    add_oriented_box(dv, (float[3]){ -1.62f, 0.0f, 0.34f }, (float[3]){ 0.95f, 0.96f, 0.12f }, 0.0f, 0.42f, c_hull2, 1.08f, 0.70f);
+    /* Glowing forward canopy */
+    add_oriented_box(dv, (float[3]){ 1.26f, 0.0f, 1.08f }, (float[3]){ 0.78f, 0.88f, 0.36f }, 0.0f, 0.36f, c_glass, 1.05f, 0.92f);
+    /* Twin wing-mounted VTOL turbine nacelles + glowing exhaust rings */
+    for (int s = -1; s <= 1; s += 2) {
+        float sy = (float)s * 1.10f;
+        add_oriented_box(dv, (float[3]){ -0.18f, (float)s * 0.82f, 0.88f }, (float[3]){ 0.72f, 0.56f, 0.16f }, 0.0f, 0.0f, c_hull2, 1.10f, 0.68f);
+        add_smooth_tube(dv, (float[3]){ -0.82f, sy, 0.92f }, (float[3]){ 0.52f, sy, 0.92f },
+                        0.28f, 0.24f, 12, 2, c_dark, c_hull, 1, 1);
+        add_ellipsoid(dv, -0.84f, sy, 0.92f, 0.12f, 0.22f, 0.22f, 0.0f, 0.0f, 10, 6, c_glow, c_glow);
+        add_ellipsoid(dv,  0.54f, sy, 0.92f, 0.08f, 0.16f, 0.16f, 0.0f, 0.0f, 8, 5, c_glow, c_glow);
+    }
+}
+
 static void build_mega_meshes(MK_Renderer *r) {
     DynVec dv;
     memset(&dv, 0, sizeof(dv));
@@ -1771,6 +1905,36 @@ static void build_mega_meshes(MK_Renderer *r) {
     build_trader_mesh(&dv);
     r->slices[MK_MESH_TRADER].index_count = dv.icount - r->slices[MK_MESH_TRADER].index_offset;
 
+    /* 16: Industrial harbor streetlamp / cage worklight */
+    r->slices[MK_MESH_LAMP_POST].index_offset = dv.icount;
+    build_lamp_post_mesh(&dv);
+    r->slices[MK_MESH_LAMP_POST].index_count = dv.icount - r->slices[MK_MESH_LAMP_POST].index_offset;
+
+    /* 17: Weathered cargo crate stack + canvas tarp */
+    r->slices[MK_MESH_CRATE_STACK].index_offset = dv.icount;
+    build_crate_stack_mesh(&dv);
+    r->slices[MK_MESH_CRATE_STACK].index_count = dv.icount - r->slices[MK_MESH_CRATE_STACK].index_offset;
+
+    /* 18: Industrial riveted steam pipe manifold */
+    r->slices[MK_MESH_PIPE_ARCH].index_offset = dv.icount;
+    build_pipe_arch_mesh(&dv);
+    r->slices[MK_MESH_PIPE_ARCH].index_count = dv.icount - r->slices[MK_MESH_PIPE_ARCH].index_offset;
+
+    /* 19: Stacked curved tactical sandbag barricade */
+    r->slices[MK_MESH_SANDBAGS].index_offset = dv.icount;
+    build_sandbags_mesh(&dv);
+    r->slices[MK_MESH_SANDBAGS].index_count = dv.icount - r->slices[MK_MESH_SANDBAGS].index_offset;
+
+    /* 20: Angled CRT / hologram data terminal console */
+    r->slices[MK_MESH_CONSOLE].index_offset = dv.icount;
+    build_console_mesh(&dv);
+    r->slices[MK_MESH_CONSOLE].index_count = dv.icount - r->slices[MK_MESH_CONSOLE].index_offset;
+
+    /* 21: Sculpted extraction hover-skiff hull (Kestrel-9) */
+    r->slices[MK_MESH_SKIFF].index_offset = dv.icount;
+    build_skiff_mesh(&dv);
+    r->slices[MK_MESH_SKIFF].index_count = dv.icount - r->slices[MK_MESH_SKIFF].index_offset;
+
     glGenVertexArrays(1, &r->empty_vao);
     glGenVertexArrays(1, &r->mega_vao);
     glGenBuffers(1, &r->mega_vbo);
@@ -1830,7 +1994,38 @@ static float calc_corner_ao(const MK_World *w, int32_t tx, int32_t ty, int32_t s
     float s2 = tile_occ(w, tx, ty + sy, h);
     float dg = tile_occ(w, tx + sx, ty + sy, h);
     float occ = (s1 >= 0.99f && s2 >= 0.99f) ? 3.0f : (s1 + s2 + dg);
-    return 1.0f - occ * 0.21f; /* [0.37 .. 1.00] linear AO */
+    return 1.0f - occ * 0.235f; /* [0.295 .. 1.00] deeper Wasteland contact AO */
+}
+
+/* Face-culled wall box (skips bottom & hidden adjacent interior faces -> fewer tris, zero seams). */
+static void add_wall_culled(
+    DynVec *dv,
+    float x0, float y0, float x1, float y1, float z0, float z1,
+    float r, float g, float b, float top_boost, float ao_base,
+    int cull_n, int cull_s, int cull_e, int cull_w
+) {
+    float p000[3] = { x0, y0, z0 }, p100[3] = { x1, y0, z0 };
+    float p110[3] = { x1, y1, z0 }, p010[3] = { x0, y1, z0 };
+    float p001[3] = { x0, y0, z1 }, p101[3] = { x1, y0, z1 };
+    float p111[3] = { x1, y1, z1 }, p011[3] = { x0, y1, z1 };
+    float tr = fminf(1.0f, r * top_boost), tg = fminf(1.0f, g * top_boost), tb = fminf(1.0f, b * top_boost);
+    add_quad(dv, p001, p101, p111, p011, 0.0f, 0.0f, 1.0f, tr, tg, tb);
+    if (!cull_n) add_quad_ao(dv, p110, p010, p011, p111,  0.0f,  1.0f, 0.0f, r * 0.90f, g * 0.90f, b * 0.90f, ao_base, ao_base, 1.0f, 1.0f);
+    if (!cull_s) add_quad_ao(dv, p000, p100, p101, p001,  0.0f, -1.0f, 0.0f, r, g, b, ao_base, ao_base, 1.0f, 1.0f);
+    if (!cull_e) add_quad_ao(dv, p100, p110, p111, p101,  1.0f,  0.0f, 0.0f, r * 0.95f, g * 0.95f, b * 0.95f, ao_base, ao_base, 1.0f, 1.0f);
+    if (!cull_w) add_quad_ao(dv, p010, p000, p001, p011, -1.0f,  0.0f, 0.0f, r * 0.66f, g * 0.66f, b * 0.68f, ao_base, ao_base, 1.0f, 1.0f);
+}
+
+static int is_high_neighbor(const MK_World *w, int32_t tx, int32_t ty, float h) {
+    uint8_t t = mk_get_tile(w, tx, ty);
+    if (!(t & MK_TILE_HIGH_COVER)) return 0;
+    return fabsf(mk_get_tile_height(w, tx, ty) - h) < 0.15f;
+}
+
+static int is_cover_neighbor(const MK_World *w, int32_t tx, int32_t ty, float h) {
+    uint8_t t = mk_get_tile(w, tx, ty);
+    if (!(t & (MK_TILE_HIGH_COVER | MK_TILE_LOW_COVER))) return 0;
+    return fabsf(mk_get_tile_height(w, tx, ty) - h) < 0.15f;
 }
 
 static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
@@ -1847,14 +2042,16 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
             float x0 = (float)tx, x1 = x0 + 1.0f;
             float y0 = (float)ty, y1 = y0 + 1.0f;
             float gr, gg, gb;
-            float checker = ((tx + ty) & 1u) ? 0.032f : 0.0f;
+            float checker = ((tx + ty) & 1u) ? 0.026f : 0.0f;
+            int has_c = (r->tile_colors && idx < r->tile_color_count && (r->tile_colors[idx] >> 24) != 0u);
+            float raw_r = 0.0f, raw_g = 0.0f, raw_b = 0.0f;
 
-            if (r->tile_colors && idx < r->tile_color_count && (r->tile_colors[idx] >> 24) != 0u) {
+            if (has_c) {
                 uint32_t tc = r->tile_colors[idx];
-                float br = (float)(tc & 0xFFu) / 255.0f;
-                float bg = (float)((tc >> 8) & 0xFFu) / 255.0f;
-                float bb = (float)((tc >> 16) & 0xFFu) / 255.0f;
-                gr = br + checker; gg = bg + checker; gb = bb + checker;
+                raw_r = (float)(tc & 0xFFu) / 255.0f;
+                raw_g = (float)((tc >> 8) & 0xFFu) / 255.0f;
+                raw_b = (float)((tc >> 16) & 0xFFu) / 255.0f;
+                gr = raw_r + checker; gg = raw_g + checker; gb = raw_b + checker;
                 if (gr > 1.0f) gr = 1.0f;
                 if (gg > 1.0f) gg = 1.0f;
                 if (gb > 1.0f) gb = 1.0f;
@@ -1866,7 +2063,8 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
                 gr = 0.30f + checker; gg = 0.31f + checker; gb = 0.28f + checker;
             }
 
-            {
+            /* Floor quad (skipped underneath solid full-tile HIGH_COVER walls to save fillrate) */
+            if (!(tile & MK_TILE_HIGH_COVER)) {
                 float p0[3] = { x0, y0, h }, p1[3] = { x1, y0, h };
                 float p2[3] = { x1, y1, h }, p3[3] = { x0, y1, h };
                 float ao0 = calc_corner_ao(w, (int32_t)tx, (int32_t)ty, -1, -1, h);
@@ -1880,39 +2078,133 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
                 float hs = mk_get_tile_height(w, (int32_t)tx, (int32_t)ty - 1);
                 float he = mk_get_tile_height(w, (int32_t)tx + 1, (int32_t)ty);
                 float hw = mk_get_tile_height(w, (int32_t)tx - 1, (int32_t)ty);
-                int has_c = (r->tile_colors && idx < r->tile_color_count && (r->tile_colors[idx] >> 24) != 0u);
                 float sr = has_c ? gr * 0.72f : 0.25f;
                 float sg = has_c ? gg * 0.72f : 0.26f;
                 float sb = has_c ? gb * 0.72f : 0.28f;
                 if (h > hs + 0.01f) {
                     float a[3]={x0,y0,hs}, b[3]={x1,y0,hs}, c[3]={x1,y0,h}, d[3]={x0,y0,h};
-                    add_quad_ao(&dv, a, b, c, d, 0.0f, -1.0f, 0.0f, sr, sg, sb, 0.50f, 0.50f, 1.0f, 1.0f);
+                    add_quad_ao(&dv, a, b, c, d, 0.0f, -1.0f, 0.0f, sr, sg, sb, 0.45f, 0.45f, 1.0f, 1.0f);
                 }
                 if (h > hn + 0.01f) {
                     float a[3]={x1,y1,hn}, b[3]={x0,y1,hn}, c[3]={x0,y1,h}, d[3]={x1,y1,h};
-                    add_quad_ao(&dv, a, b, c, d, 0.0f,  1.0f, 0.0f, sr * 0.86f, sg * 0.86f, sb * 0.90f, 0.50f, 0.50f, 1.0f, 1.0f);
+                    add_quad_ao(&dv, a, b, c, d, 0.0f,  1.0f, 0.0f, sr * 0.86f, sg * 0.86f, sb * 0.90f, 0.45f, 0.45f, 1.0f, 1.0f);
                 }
                 if (h > he + 0.01f) {
                     float a[3]={x1,y0,he}, b[3]={x1,y1,he}, c[3]={x1,y1,h}, d[3]={x1,y0,h};
-                    add_quad_ao(&dv, a, b, c, d, 1.0f,  0.0f, 0.0f, sr * 0.92f, sg * 0.92f, sb * 0.96f, 0.50f, 0.50f, 1.0f, 1.0f);
+                    add_quad_ao(&dv, a, b, c, d, 1.0f,  0.0f, 0.0f, sr * 0.92f, sg * 0.92f, sb * 0.96f, 0.45f, 0.45f, 1.0f, 1.0f);
                 }
                 if (h > hw + 0.01f) {
                     float a[3]={x0,y1,hw}, b[3]={x0,y0,hw}, c[3]={x0,y0,h}, d[3]={x0,y1,h};
-                    add_quad_ao(&dv, a, b, c, d,-1.0f,  0.0f, 0.0f, sr * 0.78f, sg * 0.78f, sb * 0.82f, 0.50f, 0.50f, 1.0f, 1.0f);
+                    add_quad_ao(&dv, a, b, c, d,-1.0f,  0.0f, 0.0f, sr * 0.78f, sg * 0.78f, sb * 0.82f, 0.45f, 0.45f, 1.0f, 1.0f);
                 }
             }
             if (tile & MK_TILE_HIGH_COVER) {
-                int has_c = (r->tile_colors && idx < r->tile_color_count && (r->tile_colors[idx] >> 24) != 0u);
                 float wr = has_c ? gr : 0.56f, wg = has_c ? gg : 0.55f, wb = has_c ? gb : 0.53f;
-                add_box_ao(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.96f, 0.96f, 2.22f, wr, wg, wb, 1.12f, 0.62f, 0.62f);
-                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 2.22f, 1.00f, 1.00f, 0.18f, wr * 1.12f > 1.0f ? 1.0f : wr * 1.12f, wg * 1.12f > 1.0f ? 1.0f : wg * 1.12f, wb * 1.12f > 1.0f ? 1.0f : wb * 1.12f, 1.08f, 0.72f);
-                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h, 1.00f, 1.00f, 0.16f, wr * 0.42f, wg * 0.42f, wb * 0.44f, 1.0f, 0.8f);
+                int cn = is_high_neighbor(w, (int32_t)tx, (int32_t)ty + 1, h);
+                int cs = is_high_neighbor(w, (int32_t)tx, (int32_t)ty - 1, h);
+                int ce = is_high_neighbor(w, (int32_t)tx + 1, (int32_t)ty, h);
+                int cw = is_high_neighbor(w, (int32_t)tx - 1, (int32_t)ty, h);
+                int n_adj = cn + cs + ce + cw;
+                float cap_r = fminf(1.0f, wr * 1.16f), cap_g = fminf(1.0f, wg * 1.16f), cap_b = fminf(1.0f, wb * 1.16f);
+                if (n_adj == 4) {
+                    /* Interior buried bulkhead tile: only top coping slab is ever visible */
+                    float p0[3] = { x0, y0, h + 2.40f }, p1[3] = { x1, y0, h + 2.40f };
+                    float p2[3] = { x1, y1, h + 2.40f }, p3[3] = { x0, y1, h + 2.40f };
+                    add_quad(&dv, p0, p1, p2, p3, 0.0f, 0.0f, 1.0f, cap_r, cap_g, cap_b);
+                } else {
+                    /* Continuous seamless wall body (hidden faces culled!) + coping lip + dark plinth */
+                    float wx0 = cw ? x0 : (x0 + 0.02f), wx1 = ce ? x1 : (x1 - 0.02f);
+                    float wy0 = cs ? y0 : (y0 + 0.02f), wy1 = cn ? y1 : (y1 - 0.02f);
+                    add_wall_culled(&dv, wx0, wy0, wx1, wy1, h + 0.16f, h + 2.22f, wr, wg, wb, 1.10f, 0.54f, cn, cs, ce, cw);
+                    add_wall_culled(&dv, cw ? x0 : (x0 - 0.01f), cs ? y0 : (y0 - 0.01f),
+                                         ce ? x1 : (x1 + 0.01f), cn ? y1 : (y1 + 0.01f),
+                                         h + 2.22f, h + 2.40f, cap_r, cap_g, cap_b, 1.06f, 0.78f, cn, cs, ce, cw);
+                    add_wall_culled(&dv, x0, y0, x1, y1, h, h + 0.18f, wr * 0.42f, wg * 0.42f, wb * 0.45f, 0.95f, 0.70f, cn, cs, ce, cw);
+                    /* Architectural corner / pillar buttress rib on corners, wall ends, and standalone columns */
+                    if (n_adj <= 2 && !((cn && cs) || (ce && cw))) {
+                        add_box_ao(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.18f, 1.02f, 1.02f, 2.02f,
+                                   wr * 0.88f, wg * 0.88f, wb * 0.90f, 1.08f, 0.62f, 0.56f);
+                    }
+                }
             } else if (tile & MK_TILE_LOW_COVER) {
-                int has_c = (r->tile_colors && idx < r->tile_color_count && (r->tile_colors[idx] >> 24) != 0u);
                 float cr = has_c ? gr : 0.68f, cg = has_c ? gg : 0.48f, cb = has_c ? gb : 0.26f;
-                add_box_ao(&dv, x0 + 0.5f, y0 + 0.5f, h, 0.88f, 0.64f, 0.82f, cr, cg, cb, 1.15f, 0.64f, 0.66f);
-                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.82f, 0.92f, 0.68f, 0.13f, cr * 1.14f > 1.0f ? 1.0f : cr * 1.14f, cg * 1.14f > 1.0f ? 1.0f : cg * 1.14f, cb * 1.14f > 1.0f ? 1.0f : cb * 1.14f, 1.06f, 0.72f);
-                add_box(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.25f, 0.90f, 0.12f, 0.30f, cr * 0.52f, cg * 0.52f, cb * 0.54f, 1.0f, 0.8f);
+                float cx = x0 + 0.5f, cy = y0 + 0.5f;
+                uint32_t th = (tx * 73856093u) ^ (ty * 19349663u);
+                int ln = is_cover_neighbor(w, (int32_t)tx, (int32_t)ty + 1, h);
+                int ls = is_cover_neighbor(w, (int32_t)tx, (int32_t)ty - 1, h);
+                int le = is_cover_neighbor(w, (int32_t)tx + 1, (int32_t)ty, h);
+                int lw = is_cover_neighbor(w, (int32_t)tx - 1, (int32_t)ty, h);
+                int is_bars = (has_c && h < 0.12f && raw_b > raw_r + 0.045f && (raw_b - raw_r) < 0.145f &&
+                               raw_b > 0.28f && raw_b < 0.415f && raw_g < 0.375f);
+                int is_term = (has_c && raw_b > raw_r * 1.35f && raw_b > 0.55f);
+                int is_med  = (has_c && raw_g > raw_r * 1.25f && raw_g > raw_b * 1.15f);
+                int is_stall = (has_c && ((raw_r > 0.61f && raw_r > raw_g * 1.75f && raw_b < 0.28f) ||
+                                          (raw_r > 0.62f && raw_g > 0.45f && raw_b < 0.228f)));
+
+                if (is_bars) {
+                    /* See-through vertical iron prison bars / security gate aligned along wall axis */
+                    int ns_axis = (ln || ls) && !(le && lw);
+                    float ir = cr * 0.85f, ig = cg * 0.88f, ib = cb * 0.94f;
+                    if (ns_axis) {
+                        add_box_ao(&dv, cx, cy, h, 0.26f, 1.00f, 0.16f, cr * 0.52f, cg * 0.52f, cb * 0.55f, 1.05f, 0.65f, 0.60f);
+                        add_box(&dv, cx, cy, h + 1.44f, 0.22f, 1.00f, 0.14f, ir, ig, ib, 1.15f, 0.68f);
+                        add_box(&dv, cx, cy, h + 0.78f, 0.14f, 1.00f, 0.08f, ir * 0.9f, ig * 0.9f, ib * 0.9f, 1.10f, 0.70f);
+                        for (int b = -1; b <= 1; ++b) {
+                            add_box(&dv, cx, cy + (float)b * 0.31f, h + 0.14f, 0.09f, 0.09f, 1.34f, ir, ig, ib, 1.12f, 0.65f);
+                        }
+                    } else {
+                        add_box_ao(&dv, cx, cy, h, 1.00f, 0.26f, 0.16f, cr * 0.52f, cg * 0.52f, cb * 0.55f, 1.05f, 0.65f, 0.60f);
+                        add_box(&dv, cx, cy, h + 1.02f, 1.00f, 0.20f, 0.12f, ir, ig, ib, 1.15f, 0.68f);
+                        for (int b = -1; b <= 1; ++b) {
+                            add_box(&dv, cx + (float)b * 0.31f, cy, h + 0.14f, 0.09f, 0.09f, 0.92f, ir, ig, ib, 1.12f, 0.65f);
+                        }
+                    }
+                } else if (is_term) {
+                    /* Glowing Wasteland CRT terminal pedestal */
+                    add_box_ao(&dv, cx, cy, h, 0.76f, 0.68f, 0.70f, 0.24f, 0.28f, 0.34f, 1.10f, 0.62f, 0.58f);
+                    add_box(&dv, cx, cy, h + 0.70f, 0.80f, 0.72f, 0.10f, 0.38f, 0.42f, 0.48f, 1.08f, 0.72f);
+                    add_box(&dv, cx, cy - 0.06f, h + 0.80f, 0.64f, 0.44f, 0.42f, 0.16f, 0.20f, 0.26f, 1.08f, 0.66f);
+                    add_box(&dv, cx, cy + 0.17f, h + 0.86f, 0.52f, 0.06f, 0.28f, fminf(1.0f, cr * 1.4f), fminf(1.0f, cg * 1.3f), fminf(1.0f, cb * 1.25f), 1.05f, 0.92f);
+                } else if (is_med) {
+                    /* Green medical supply chest with white cross lid */
+                    add_box_ao(&dv, cx, cy, h, 0.86f, 0.62f, 0.68f, cr * 0.88f, cg * 0.92f, cb * 0.85f, 1.12f, 0.64f, 0.62f);
+                    add_box(&dv, cx, cy, h + 0.68f, 0.90f, 0.66f, 0.12f, cr, cg, cb, 1.10f, 0.74f);
+                    add_box(&dv, cx, cy, h + 0.80f, 0.34f, 0.12f, 0.04f, 0.94f, 0.96f, 0.96f, 1.05f, 0.90f);
+                    add_box(&dv, cx, cy, h + 0.80f, 0.12f, 0.34f, 0.04f, 0.94f, 0.96f, 0.96f, 1.05f, 0.90f);
+                } else if (is_stall) {
+                    /* Covered bazaar stall counter + 4 timber posts + pitched fabric canopy */
+                    add_box_ao(&dv, cx, cy, h, 0.88f, 0.68f, 0.74f, 0.46f, 0.36f, 0.26f, 1.10f, 0.62f, 0.60f);
+                    add_box(&dv, cx, cy, h + 0.74f, 0.94f, 0.74f, 0.08f, 0.56f, 0.44f, 0.30f, 1.08f, 0.72f);
+                    for (int px = -1; px <= 1; px += 2) {
+                        for (int py = -1; py <= 1; py += 2) {
+                            add_box(&dv, cx + (float)px * 0.38f, cy + (float)py * 0.28f, h + 0.78f,
+                                    0.07f, 0.07f, 0.88f, 0.30f, 0.24f, 0.18f, 1.05f, 0.70f);
+                        }
+                    }
+                    add_box(&dv, cx, cy, h + 1.64f, 0.98f, 0.82f, 0.14f, cr, cg, cb, 1.15f, 0.68f);
+                    add_box(&dv, cx, cy, h + 1.76f, 0.68f, 0.56f, 0.08f, fminf(1.0f, cr * 1.12f), fminf(1.0f, cg * 1.12f), fminf(1.0f, cb * 1.12f), 1.08f, 0.75f);
+                } else if ((le || lw) && !(ln || ls)) {
+                    /* Linked E/W concrete/steel jersey barricade */
+                    add_box_ao(&dv, cx, cy, h, 1.00f, 0.56f, 0.78f, cr, cg, cb, 1.12f, 0.62f, 0.60f);
+                    add_box(&dv, cx, cy, h + 0.78f, 1.00f, 0.44f, 0.14f, fminf(1.0f, cr * 1.14f), fminf(1.0f, cg * 1.14f), fminf(1.0f, cb * 1.14f), 1.06f, 0.72f);
+                    add_box(&dv, cx, cy, h, 1.00f, 0.68f, 0.16f, cr * 0.50f, cg * 0.50f, cb * 0.52f, 1.0f, 0.78f);
+                } else if ((ln || ls) && !(le || lw)) {
+                    /* Linked N/S concrete/steel jersey barricade */
+                    add_box_ao(&dv, cx, cy, h, 0.56f, 1.00f, 0.78f, cr, cg, cb, 1.12f, 0.62f, 0.60f);
+                    add_box(&dv, cx, cy, h + 0.78f, 0.44f, 1.00f, 0.14f, fminf(1.0f, cr * 1.14f), fminf(1.0f, cg * 1.14f), fminf(1.0f, cb * 1.14f), 1.06f, 0.72f);
+                    add_box(&dv, cx, cy, h, 0.68f, 1.00f, 0.16f, cr * 0.50f, cg * 0.50f, cb * 0.52f, 1.0f, 0.78f);
+                } else {
+                    /* Varied industrial shipping crate (alternating orientation, pallet base, iron straps) */
+                    float sx = (th & 1u) ? 0.66f : 0.88f;
+                    float sy = (th & 1u) ? 0.88f : 0.66f;
+                    float sz = (th & 2u) ? 0.86f : 0.74f;
+                    add_box(&dv, cx, cy, h, sx + 0.06f, sy + 0.06f, 0.10f, cr * 0.42f, cg * 0.40f, cb * 0.38f, 1.0f, 0.76f);
+                    add_box_ao(&dv, cx, cy, h + 0.10f, sx, sy, sz - 0.10f, cr, cg, cb, 1.14f, 0.64f, 0.64f);
+                    add_box(&dv, cx, cy, h + sz, sx + 0.04f, sy + 0.04f, 0.11f,
+                            fminf(1.0f, cr * 1.15f), fminf(1.0f, cg * 1.15f), fminf(1.0f, cb * 1.15f), 1.08f, 0.72f);
+                    add_box(&dv, cx, cy, h + sz * 0.44f, sx + 0.03f, sy + 0.03f, 0.10f,
+                            cr * 0.38f, cg * 0.40f, cb * 0.44f, 1.02f, 0.78f);
+                }
             }
         }
     }
@@ -1969,6 +2261,10 @@ static const char *MK_INST_ANIM_GLSL =
 "float c=cos(a),s=sin(a);vec3 q=p-piv;\n"
 "p=vec3(c*q.x+s*q.z,q.y,-s*q.x+c*q.z)+piv;\n"
 "n=vec3(c*n.x+s*n.z,n.y,-s*n.x+c*n.z);}\n"
+"void mkRotZ(inout vec3 p, inout vec3 n, vec3 piv, float a){\n"
+"float c=cos(a),s=sin(a);vec3 q=p-piv;\n"
+"p=vec3(c*q.x-s*q.y,s*q.x+c*q.y,q.z)+piv;\n"
+"n=vec3(c*n.x-s*n.y,s*n.x+c*n.y,n.z);}\n"
 "void mkApplyAnim(int mid, highp float an, inout vec3 p, inout vec3 n){\n"
 "highp float raw=floor(an*65535.0+0.5);\n"
 "if(raw<0.5||abs(raw-256.0)<0.5)return;\n"
@@ -1976,19 +2272,55 @@ static const char *MK_INST_ANIM_GLSL =
 "highp float hi=floor(raw*0.00390625);\n"
 "float amp=mod(hi,64.0)*0.015873016;\n"
 "float act=floor(hi*0.015625);\n"
-"if(mid==1){\n"
-"float wa=(act<2.5)?amp:0.25;\n"
-"if(p.z>0.04&&p.z<0.72){\n"
+"if(mid==1||mid==2||mid==13||mid==14||mid==15){\n"
+"float isCrouch=(act>0.5&&act<1.5)?1.0:0.0;\n"
+"float wa=(act<0.5||act>1.5)?((act>2.5)?0.25:amp):0.0;\n"
+"float stride=smoothstep(0.11,0.28,wa);\n"
+"float sPh=sin(ph), cPh=cos(ph);\n"
+"if(isCrouch>0.5){\n"
+"if(p.z>0.04){\n"
+"float kW=smoothstep(0.05,0.45,p.z);\n"
+"p.z-=0.16*amp*kW;\n"
+"if(p.z>0.52)mkRotY(p,n,vec3(0.0,0.0,0.56),0.26*amp);\n"
+"else p.x+=0.08*amp*smoothstep(0.05,0.38,p.z);\n"
+"}\n"
+"}else if(stride<0.02){\n"
+"/* Natural idle breathing, weight shift & slow head lookout */\n"
+"float br=sPh*0.018;\n"
+"if(p.z>0.72){p.z+=br*smoothstep(0.72,1.10,p.z);p.x+=br*0.45*smoothstep(0.75,1.08,p.z);}\n"
+"if(p.z>1.22){mkRotZ(p,n,vec3(0.01,0.0,1.28),sin(ph*0.5)*0.16);}\n"
+"if(p.z>0.68){mkRotZ(p,n,vec3(0.0,0.0,0.72),cPh*0.032);}\n"
+"}else{\n"
+"float sw=wa*stride;\n"
+"if(p.z>0.04&&p.z<0.74){\n"
 "float sd=(p.y>=0.0)?1.0:-1.0;\n"
-"float lw=smoothstep(0.73,0.56,p.z)*smoothstep(0.02,0.07,abs(p.y));\n"
-"mkRotY(p,n,vec3(0.0,sd*0.13,0.72),sin(ph)*0.52*wa*sd*lw);\n"
-"p.z=max(p.z,0.032+max(0.0,sin(ph)*sd)*0.07*wa*lw);\n"
+"if(mid==14||mid==15){\n"
+"/* Flared coat hem sway + subtle boot step */\n"
+"float hem=smoothstep(0.74,0.32,p.z);\n"
+"p.x+=sPh*0.095*sw*sd*hem;p.y+=cPh*0.025*sw*hem;\n"
+"p.z=max(p.z,0.032+max(0.0,sPh*sd)*0.06*sw*hem);\n"
+"}else{\n"
+"float lw=smoothstep(0.74,0.54,p.z)*smoothstep(0.02,0.07,abs(p.y));\n"
+"mkRotY(p,n,vec3(0.0,sd*0.13,0.72),sPh*0.54*sw*sd*lw);\n"
+"p.z=max(p.z,0.032+max(0.0,sPh*sd)*0.095*sw*lw);\n"
+"}\n"
 "}else if(p.z>=0.70){\n"
-"p.z+=abs(sin(ph))*0.055*wa;\n"
-"mkRotY(p,n,vec3(0.0,0.0,0.74),0.13*wa+((act>2.5)?0.28*amp:0.0));\n"
-"if(act>1.5&&act<2.5&&p.x>0.15&&p.z>0.78){\n"
-"float k=0.5+0.5*sin(ph*2.0);p.x-=0.095*k;p.z+=0.025*k;}\n"
-"}}else if(mid==7){\n"
+"p.z+=abs(sPh)*0.052*sw;\n"
+"mkRotY(p,n,vec3(0.0,0.0,0.74),0.14*sw+((act>2.5)?0.28*amp:0.0));\n"
+"mkRotZ(p,n,vec3(0.0,0.0,0.74),-sPh*0.12*sw);\n"
+"if(mid==13&&abs(p.y)>0.16&&p.z<1.12){\n"
+"float asd=(p.y>=0.0)?1.0:-1.0;\n"
+"float aw=smoothstep(0.16,0.22,abs(p.y))*smoothstep(1.12,0.92,p.z);\n"
+"mkRotY(p,n,vec3(0.01,asd*0.22,1.08),-sPh*0.44*sw*asd*aw);\n"
+"}\n"
+"}\n"
+"}\n"
+"if(act>1.5&&act<2.5&&p.z>0.74){\n"
+"float k=0.5+0.5*sin(ph*2.0);\n"
+"mkRotY(p,n,vec3(0.0,0.0,0.74),-0.10*k*amp);\n"
+"if(p.x>0.12){p.x-=0.11*k*amp;p.z+=0.032*k*amp;}\n"
+"}\n"
+"}else if(mid==7){\n"
 "if(act>0.5&&act<1.5){\n"
 "float u=mod(raw,256.0)*0.003921569;\n"
 "float r=(u<0.62)?(u/0.62):((u<0.80)?mix(1.0,-0.75,(u-0.62)/0.18):mix(-0.75,0.0,(u-0.80)/0.20));\n"
@@ -2467,11 +2799,11 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         const char *hdr_g4_sh = "#version 300 es\n#define MK_TOP4 1\n#define MK_SHADOWS 1\n";
 
         r->amd_terrain_prog    = link_program_hdr2_fs2(hdr_g8, AMD_IGPU_TERRAIN_VS, hdr_g8, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, 0);
-        r->amd_inst_prog       = link_program_hdr2(hdr_g8, AMD_IGPU_INST_VS,    hdr_g8, AMD_IGPU_INST_FS,    0);
+        r->amd_inst_prog       = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, AMD_IGPU_INST_VS, hdr_g8, AMD_IGPU_INST_FS, NULL, 0);
         r->amd_terrain_g4_prog = link_program_hdr2_fs2(hdr_g8, AMD_IGPU_TERRAIN_VS, hdr_g4, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, 0);
-        r->amd_inst_g4_prog    = link_program_hdr2(hdr_g8, AMD_IGPU_INST_VS,    hdr_g4, AMD_IGPU_INST_FS,    0);
+        r->amd_inst_g4_prog    = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, AMD_IGPU_INST_VS, hdr_g4, AMD_IGPU_INST_FS, NULL, 0);
         r->amd_terrain_sh_prog = link_program_hdr2_fs2(hdr_sh, AMD_IGPU_TERRAIN_VS, hdr_sh, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, 0);
-        r->amd_inst_sh_prog    = link_program_hdr2(hdr_sh, AMD_IGPU_INST_VS,    hdr_sh, AMD_IGPU_INST_FS,    0);
+        r->amd_inst_sh_prog    = link_program_vs2_fs2(hdr_sh, MK_INST_ANIM_GLSL, AMD_IGPU_INST_VS, hdr_sh, AMD_IGPU_INST_FS, NULL, 0);
         if (r->amd_terrain_prog && r->amd_inst_prog) {
             fetch_uniforms(r->amd_terrain_prog, &r->at_u);
             fetch_uniforms(r->amd_inst_prog, &r->ai_u);
@@ -2483,12 +2815,14 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         if (r->amd_terrain_sh_prog) fetch_uniforms(r->amd_terrain_sh_prog, &r->at_sh_u);
         if (r->amd_inst_sh_prog)    fetch_uniforms(r->amd_inst_sh_prog,    &r->ai_sh_u);
 
-        r->mali_terrain_prog    = link_program_hdr2_fs2(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g8, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
-        r->mali_inst_prog       = link_program_hdr2(hdr_g8, MALI_FWD_INST_VS,    hdr_g8, MALI_FWD_INST_FS,    0);
-        r->mali_terrain_g4_prog = link_program_hdr2_fs2(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g4, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
-        r->mali_inst_g4_prog    = link_program_hdr2(hdr_g8, MALI_FWD_INST_VS,    hdr_g4, MALI_FWD_INST_FS,    0);
-        r->mali_terrain_sh_prog = link_program_hdr2_fs2(hdr_sh, MALI_FWD_TERRAIN_VS, hdr_sh, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
-        r->mali_inst_sh_prog    = link_program_hdr2(hdr_sh, MALI_FWD_INST_VS,    hdr_sh, MALI_FWD_INST_FS,    0);
+        r->mali_terrain_prog       = link_program_hdr2_fs2(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g8, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
+        r->mali_inst_prog          = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, MALI_FWD_INST_VS, hdr_g8, MALI_FWD_INST_FS, NULL, 0);
+        r->mali_terrain_g4_prog    = link_program_hdr2_fs2(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g4, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
+        r->mali_inst_g4_prog       = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, MALI_FWD_INST_VS, hdr_g4, MALI_FWD_INST_FS, NULL, 0);
+        r->mali_terrain_sh_prog    = link_program_hdr2_fs2(hdr_sh, MALI_FWD_TERRAIN_VS, hdr_sh, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
+        r->mali_inst_sh_prog       = link_program_vs2_fs2(hdr_sh, MK_INST_ANIM_GLSL, MALI_FWD_INST_VS, hdr_sh, MALI_FWD_INST_FS, NULL, 0);
+        r->mali_terrain_g4_sh_prog = link_program_hdr2_fs2(hdr_g4_sh, MALI_FWD_TERRAIN_VS, hdr_g4_sh, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
+        r->mali_inst_g4_sh_prog    = link_program_vs2_fs2(hdr_g4_sh, MK_INST_ANIM_GLSL, MALI_FWD_INST_VS, hdr_g4_sh, MALI_FWD_INST_FS, NULL, 0);
         if (r->mali_terrain_prog && r->mali_inst_prog) {
             fetch_uniforms(r->mali_terrain_prog, &r->mt_u);
             fetch_uniforms(r->mali_inst_prog, &r->mi_u);
@@ -2497,8 +2831,10 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
             fetch_uniforms(r->mali_terrain_g4_prog, &r->mt4_u);
             fetch_uniforms(r->mali_inst_g4_prog, &r->mi4_u);
         }
-        if (r->mali_terrain_sh_prog) fetch_uniforms(r->mali_terrain_sh_prog, &r->mt_sh_u);
-        if (r->mali_inst_sh_prog)    fetch_uniforms(r->mali_inst_sh_prog,    &r->mi_sh_u);
+        if (r->mali_terrain_sh_prog)    fetch_uniforms(r->mali_terrain_sh_prog,    &r->mt_sh_u);
+        if (r->mali_inst_sh_prog)       fetch_uniforms(r->mali_inst_sh_prog,       &r->mi_sh_u);
+        if (r->mali_terrain_g4_sh_prog) fetch_uniforms(r->mali_terrain_g4_sh_prog, &r->mt4_sh_u);
+        if (r->mali_inst_g4_sh_prog)    fetch_uniforms(r->mali_inst_g4_sh_prog,    &r->mi4_sh_u);
 
         r->intel_terrain_prog    = link_program_hdr2_fs2(hdr_g8, INTEL_UHD_TERRAIN_VS, hdr_g8, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
         r->intel_inst_prog       = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, INTEL_UHD_INST_VS, hdr_g8, INTEL_UHD_INST_FS, NULL, 0);
@@ -2793,8 +3129,10 @@ void mk_renderer_destroy(MK_Renderer *r) {
     if (r->mali_inst_prog)        glDeleteProgram(r->mali_inst_prog);
     if (r->mali_terrain_g4_prog)  glDeleteProgram(r->mali_terrain_g4_prog);
     if (r->mali_inst_g4_prog)     glDeleteProgram(r->mali_inst_g4_prog);
-    if (r->mali_terrain_sh_prog)  glDeleteProgram(r->mali_terrain_sh_prog);
-    if (r->mali_inst_sh_prog)     glDeleteProgram(r->mali_inst_sh_prog);
+    if (r->mali_terrain_sh_prog)    glDeleteProgram(r->mali_terrain_sh_prog);
+    if (r->mali_inst_sh_prog)       glDeleteProgram(r->mali_inst_sh_prog);
+    if (r->mali_terrain_g4_sh_prog) glDeleteProgram(r->mali_terrain_g4_sh_prog);
+    if (r->mali_inst_g4_sh_prog)    glDeleteProgram(r->mali_inst_g4_sh_prog);
     if (r->intel_terrain_prog)    glDeleteProgram(r->intel_terrain_prog);
     if (r->intel_inst_prog)       glDeleteProgram(r->intel_inst_prog);
     if (r->intel_terrain_g4_prog) glDeleteProgram(r->intel_terrain_g4_prog);
@@ -3042,10 +3380,11 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                          (use_intel && r->intel_terrain_g4_prog && r->intel_inst_g4_prog) ||
                          (use_amd_grid && r->amd_terrain_g4_prog && r->amd_inst_g4_prog)));
     int shadows_requested = (r->flags & (MK_RF_SHADOWS | MK_RF_SHADOWS_HIGH)) != 0;
-    int g4_sh_ready = use_intel && use_top4 && r->intel_terrain_g4_sh_prog && r->intel_inst_g4_sh_prog;
+    int g4_sh_ready = (use_intel && use_top4 && r->intel_terrain_g4_sh_prog && r->intel_inst_g4_sh_prog) ||
+                      (use_mali_fpk && use_top4 && r->mali_terrain_g4_sh_prog && r->mali_inst_g4_sh_prog);
     /* If the specialized G4+shadow variant is unavailable, fall back to the
      * complete G8+shadow path before the light-grid layout is built. */
-    if (use_top4 && shadows_requested && use_intel && !g4_sh_ready) use_top4 = 0;
+    if (use_top4 && shadows_requested && (use_intel || use_mali_fpk) && !g4_sh_ready) use_top4 = 0;
 
     if (inst_n > r->max_instances) inst_n = r->max_instances;
     if (light_n > MK_MAX_LIGHTS)   light_n = MK_MAX_LIGHTS;
@@ -3360,27 +3699,31 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         /* --- Specialized Forward+ Clustered (Mali FPK FP16, Intel Xe-LP FP16, or AMD RDNA 2/3) --- */
         int use_shadows = (shadows_requested && r->shadow_ready &&
                            r->zonly_terrain_prog && r->zonly_inst_prog && (!use_top4 || g4_sh_ready) &&
-                           (use_mali_fpk ? r->mali_terrain_sh_prog
+                           (use_mali_fpk ? (use_top4 ? r->mali_terrain_g4_sh_prog : r->mali_terrain_sh_prog)
                             : (use_intel ? (use_top4 ? r->intel_terrain_g4_sh_prog : r->intel_terrain_sh_prog)
                                          : r->amd_terrain_sh_prog)));
-        GLuint i_sh_prog = use_mali_fpk ? r->mali_inst_sh_prog
+        GLuint i_sh_prog = use_mali_fpk ? (use_top4 ? r->mali_inst_g4_sh_prog : r->mali_inst_sh_prog)
                          : (use_intel ? (use_top4 ? r->intel_inst_g4_sh_prog : r->intel_inst_sh_prog)
                                       : r->amd_inst_sh_prog);
         int use_inst_sh = (use_shadows && (r->flags & MK_RF_SHADOWS_INST) && i_sh_prog != 0u);
         int want_shadow_res = (r->flags & MK_RF_SHADOWS_HIGH) ? 1024 : 512;
-        GLuint t_prog = use_mali_fpk ? (use_top4 ? r->mali_terrain_g4_prog : (use_shadows ? r->mali_terrain_sh_prog : r->mali_terrain_prog))
+        GLuint t_prog = use_mali_fpk ? (use_shadows ? (use_top4 ? r->mali_terrain_g4_sh_prog : r->mali_terrain_sh_prog)
+                                                    : (use_top4 ? r->mali_terrain_g4_prog : r->mali_terrain_prog))
                       : (use_intel   ? (use_shadows ? (use_top4 ? r->intel_terrain_g4_sh_prog : r->intel_terrain_sh_prog)
                                                    : (use_top4 ? r->intel_terrain_g4_prog : r->intel_terrain_prog))
                                      : (use_top4 ? r->amd_terrain_g4_prog : (use_shadows ? r->amd_terrain_sh_prog : r->amd_terrain_prog)));
-        GLuint i_prog = use_mali_fpk ? (use_top4 ? r->mali_inst_g4_prog : (use_inst_sh ? r->mali_inst_sh_prog : r->mali_inst_prog))
+        GLuint i_prog = use_mali_fpk ? (use_inst_sh ? (use_top4 ? r->mali_inst_g4_sh_prog : r->mali_inst_sh_prog)
+                                                    : (use_top4 ? r->mali_inst_g4_prog : r->mali_inst_prog))
                       : (use_intel   ? (use_inst_sh ? (use_top4 ? r->intel_inst_g4_sh_prog : r->intel_inst_sh_prog)
                                                    : (use_top4 ? r->intel_inst_g4_prog : r->intel_inst_prog))
                                      : (use_top4 ? r->amd_inst_g4_prog : (use_inst_sh ? r->amd_inst_sh_prog : r->amd_inst_prog)));
-        const ProgUniforms *tu = use_mali_fpk ? (use_top4 ? &r->mt4_u : (use_shadows ? &r->mt_sh_u : &r->mt_u))
+        const ProgUniforms *tu = use_mali_fpk ? (use_shadows ? (use_top4 ? &r->mt4_sh_u : &r->mt_sh_u)
+                                                             : (use_top4 ? &r->mt4_u : &r->mt_u))
                                : (use_intel   ? (use_shadows ? (use_top4 ? &r->it4_sh_u : &r->it_sh_u)
                                                             : (use_top4 ? &r->it4_u : &r->it_u))
                                               : (use_top4 ? &r->at4_u : (use_shadows ? &r->at_sh_u : &r->at_u)));
-        const ProgUniforms *iu = use_mali_fpk ? (use_top4 ? &r->mi4_u : (use_inst_sh ? &r->mi_sh_u : &r->mi_u))
+        const ProgUniforms *iu = use_mali_fpk ? (use_inst_sh ? (use_top4 ? &r->mi4_sh_u : &r->mi_sh_u)
+                                                             : (use_top4 ? &r->mi4_u : &r->mi_u))
                                : (use_intel   ? (use_inst_sh ? (use_top4 ? &r->ii4_sh_u : &r->ii_sh_u)
                                                             : (use_top4 ? &r->ii4_u : &r->ii_u))
                                               : (use_top4 ? &r->ai4_u : (use_inst_sh ? &r->ai_sh_u : &r->ai_u)));
@@ -3443,7 +3786,10 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                     sh ^= (uint64_t)qy; sh *= UINT64_C(1099511628211);
                     sh ^= (uint64_t)qz; sh *= UINT64_C(1099511628211);
                     sh ^= (uint64_t)(in->yaw_u16 >> 4); sh *= UINT64_C(1099511628211);
-                    sh ^= (uint64_t)(in->height_q8 >> 2); sh *= UINT64_C(1099511628211);
+                    /* Subtle idle breathing (amp6 <= 8, act == 0) should not invalidate the cached shadow map every frame */
+                    if ((((in->height_q8 >> 8) & 63u) > 8u) || ((in->height_q8 >> 14) != 0u)) {
+                        sh ^= (uint64_t)(in->height_q8 >> 2); sh *= UINT64_C(1099511628211);
+                    }
                 }
             }
             if (!r->shadow_key_valid || r->shadow_key_hash != sh) {
