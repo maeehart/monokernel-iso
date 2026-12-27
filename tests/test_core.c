@@ -420,6 +420,130 @@ static int test_projectile_ownership_and_reveal(void) {
     return 0;
 }
 
+static int test_biomechanical_animation(void) {
+    MK_Config cfg = { 64u, 32u, 32u, 16u, 16u, 2.0f, 64u, MK_MODE_REALTIME };
+    size_t req = mk_required_bytes(&cfg, 0);
+    void *mem = malloc(req);
+    MK_World w;
+    uint32_t u;
+    float dt = 1.0f / 60.0f;
+
+    CHECK(mem && mk_world_init(&w, &cfg, mem, req, 0), "bio anim init failed");
+    for (uint32_t y = 0u; y < 32u; ++y) {
+        for (uint32_t x = 0u; x < 32u; ++x) mk_set_tile(&w, x, y, MK_TILE_WALKABLE);
+    }
+
+    /* 1. Verify exact anatomical leg reach across all 16 stride buckets (L1=L2=0.32m) */
+    for (uint8_t q = 0u; q < 16u; ++q) {
+        float Lc = mk_anim_stride_cycle(q);
+        float duty = mk_anim_stance_duty(q);
+        float half_s = 0.5f * duty * Lc;
+        CHECK(half_s > 0.18f && half_s < 0.285f, "half-stride must stay strictly within anatomical IK leg reach");
+    }
+
+    /* 2. Lossless packing of all 16 clips & stride buckets */
+    for (uint8_t c = 0u; c < 16u; ++c) {
+        uint32_t p = mk_pack_anim2(0.75f, -1.2f, c, (uint8_t)(15u - c), 0.5f);
+        CHECK(((p >> 16) & 15u) == (uint32_t)c, "clip id round-trip mismatch");
+        CHECK(((p >> 20) & 15u) == (uint32_t)(15u - c), "stride_q round-trip mismatch");
+    }
+
+    u = mk_spawn_entity(&w, 6.0f, 16.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.35f, 100.0f, 10.0f,
+                        MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+    mk_anim_set_scale(&w, u, 1.15f);
+    mk_anim_snap_pose(&w, u);
+
+    /* 3. Exact 0.000m zero-slip foot stance during steady walk, jog, and sprint */
+    {
+        const float speeds[3] = { 2.4f, 4.8f, 7.4f };
+        const uint8_t want_clips[3] = { MK_ANIM_WALK, MK_ANIM_JOG, MK_ANIM_SPRINT };
+        for (int s = 0; s < 3; ++s) {
+            w.px[u] = 4.0f; w.py[u] = 16.0f;
+            w.vx[u] = speeds[s]; w.vy[u] = 0.0f; w.yaw[u] = 0.0f;
+            mk_anim_snap_pose(&w, u);
+            for (int t = 0; t < 24; ++t) mk_step_fused_soa(&w, dt);
+            CHECK(w.anim[u].active_clip == want_clips[s], "speed must select expected walk/jog/sprint clip");
+            {
+                float Lc = mk_anim_stride_cycle(w.anim[u].stride_q) * w.anim[u].scale;
+                float duty = mk_anim_stance_duty(w.anim[u].stride_q);
+                uint8_t sq0 = w.anim[u].stride_q;
+                float u0 = w.anim[u].gait_phase;
+                float foot_x0, foot_x1;
+                /* Advance until left foot enters stance [0.05 .. duty*0.5] */
+                int guard = 0;
+                while ((u0 < 0.05f || u0 > duty * 0.55f) && guard++ < 120) {
+                    mk_step_fused_soa(&w, dt);
+                    u0 = w.anim[u].gait_phase;
+                }
+                sq0 = w.anim[u].stride_q;
+                Lc = mk_anim_stride_cycle(sq0) * w.anim[u].scale;
+                duty = mk_anim_stance_duty(sq0);
+                foot_x0 = w.px[u] + (0.5f - u0 / duty) * duty * Lc;
+                mk_step_fused_soa(&w, dt);
+                CHECK(w.anim[u].stride_q == sq0, "steady speed must keep constant stride_q");
+                foot_x1 = w.px[u] + (0.5f - w.anim[u].gait_phase / duty) * duty * Lc;
+                CHECK(fabsf(foot_x1 - foot_x0) < 1e-4f, "planted world foot must have 0.000m slip during stance");
+            }
+        }
+    }
+
+    /* 4. Independent upper-body aim vs lower-body 360-deg Strafe & Backpedal */
+    w.px[u] = 16.0f; w.py[u] = 16.0f; w.yaw[u] = 0.0f;
+    w.vx[u] = 0.0f; w.vy[u] = 4.2f; /* Moving North while aiming East */
+    mk_anim_snap_pose(&w, u);
+    for (int t = 0; t < 25; ++t) {
+        mk_anim_set_aim(&w, u, 0.0f);
+        mk_step_fused_soa(&w, dt);
+    }
+    CHECK(w.anim[u].active_clip == MK_ANIM_STRAFE, "lateral move vs aim must select MK_ANIM_STRAFE");
+    CHECK(fabsf(w.anim[u].torso_twist) > 0.20f, "strafe must twist torso toward aim direction");
+
+    w.px[u] = 16.0f; w.py[u] = 16.0f;
+    w.vx[u] = -3.2f; w.vy[u] = 0.0f; /* Moving West while aiming East */
+    mk_anim_snap_pose(&w, u);
+    for (int t = 0; t < 25; ++t) {
+        mk_anim_set_aim(&w, u, 0.0f);
+        mk_step_fused_soa(&w, dt);
+    }
+    CHECK(w.anim[u].active_clip == MK_ANIM_BACKPEDAL, "rearward move vs aim must select MK_ANIM_BACKPEDAL");
+    CHECK(fabsf(w.anim[u].legs_yaw) < 0.25f, "backpedal legs must keep facing threat so knees bend forward");
+
+    /* 5. Standing idle deadzone (+/-41 deg) vs boot step-pivot beyond 41 deg */
+    w.vx[u] = 0.0f; w.vy[u] = 0.0f; w.yaw[u] = 0.0f;
+    mk_anim_snap_pose(&w, u);
+    mk_anim_set_stance(&w, u, MK_STANCE_AIM);
+    for (int t = 0; t < 15; ++t) {
+        mk_anim_set_aim(&w, u, 0.50f); /* 28.6 deg: inside deadzone */
+        mk_step_fused_soa(&w, dt);
+    }
+    CHECK(fabsf(w.anim[u].legs_yaw) < 0.01f, "legs must stay planted inside +/-41 deg aim deadzone");
+    CHECK(fabsf(w.anim[u].torso_twist - 0.50f) < 0.02f, "torso must track aim inside deadzone");
+    CHECK(w.anim[u].active_clip == MK_ANIM_AIM, "standing aim stance must select MK_ANIM_AIM");
+    for (int t = 0; t < 20; ++t) {
+        mk_anim_set_aim(&w, u, 2.00f); /* 115 deg: exceeds deadzone -> boot pivot! */
+        mk_step_fused_soa(&w, dt);
+    }
+    CHECK(w.anim[u].legs_yaw > 0.55f, "boots must step-pivot when aim exceeds +/-41 deg deadzone");
+
+    /* 6. Tactical crouch, explicit action triggers, and automatic hit flinch */
+    mk_anim_set_stance(&w, u, MK_STANCE_CROUCH);
+    for (int t = 0; t < 20; ++t) mk_step_fused_soa(&w, dt);
+    CHECK(w.anim[u].active_clip == MK_ANIM_CROUCH && w.anim[u].crouch_w > 0.7f, "crouch stance must blend smoothly");
+
+    mk_anim_trigger(&w, u, MK_ANIM_THROW, 0.45f);
+    mk_step_fused_soa(&w, dt);
+    CHECK(w.anim[u].active_clip == MK_ANIM_THROW, "triggered throw clip must activate immediately");
+
+    /* Wait for throw to finish, then drop HP to verify automatic flinch */
+    for (int t = 0; t < 35; ++t) mk_step_fused_soa(&w, dt);
+    w.hp[u] -= 12.0f;
+    mk_step_fused_soa(&w, dt);
+    CHECK(w.anim[u].active_clip == MK_ANIM_FLINCH, "taking HP damage must auto-trigger MK_ANIM_FLINCH");
+
+    free(mem);
+    return 0;
+}
+
 int main(void) {
     if (test_struct_packing_and_arena() != 0) return 1;
     if (test_3d_camera_orbit_frustum_and_pick() != 0) return 1;
@@ -429,6 +553,7 @@ int main(void) {
     if (test_tactical_combat_and_ai() != 0) return 1;
     if (test_arena_snapshot_replay() != 0) return 1;
     if (test_projectile_ownership_and_reveal() != 0) return 1;
-    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay, projectile ownership/reveal)\n");
+    if (test_biomechanical_animation() != 0) return 1;
+    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay, projectile ownership/reveal, biomechanical zero-slip animation)\n");
     return 0;
 }

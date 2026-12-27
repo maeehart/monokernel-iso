@@ -105,6 +105,94 @@ static inline uint16_t mk_pack_anim(uint8_t phase8, uint8_t amp6, uint8_t action
     return (v == 256u) ? 257u : v;
 }
 
+/* ---- Biomechanical animation clips (16 distinct full/upper-body motions) ---- */
+typedef enum MK_AnimClip {
+    MK_ANIM_IDLE_CALM   = 0,  /* Relaxed weight shift, calm breathing, low-ready carry */
+    MK_ANIM_IDLE_COMBAT = 1,  /* Athletic staggered stance, sighted weapon, alert breathing */
+    MK_ANIM_WALK        = 2,  /* Inverted-pendulum walk, zero-slip heel-to-toe roll */
+    MK_ANIM_JOG         = 3,  /* Brisk tactical jog, clear forward torso lean & arm drive */
+    MK_ANIM_SPRINT      = 4,  /* High-speed athletic lean, high knee lift, sprint carry */
+    MK_ANIM_STRAFE      = 5,  /* Lateral tactical side-step with torso locked on aim */
+    MK_ANIM_BACKPEDAL   = 6,  /* Cautious rearward stepping with forward-bent knees & aim */
+    MK_ANIM_CROUCH      = 7,  /* Anatomical tactical kneel/crouch behind cover */
+    MK_ANIM_AIM         = 8,  /* Sighted lean toward target, stabilized head & shoulders */
+    MK_ANIM_FIRE_SNAP   = 9,  /* Crisp single-shot shoulder recoil + muzzle climb */
+    MK_ANIM_FIRE_BURST  = 10, /* Sustained rhythmic full-auto kick + braced lean */
+    MK_ANIM_MELEE       = 11, /* Torso coil windup -> explosive twist strike -> follow-through */
+    MK_ANIM_THROW       = 12, /* Overhand shoulder pullback -> arc snap release */
+    MK_ANIM_FLINCH      = 13, /* Snappy upper-body stagger reaction on taking damage */
+    MK_ANIM_HEAL_USE    = 14, /* Forward lean + reaching hands (med-patch, console, loot) */
+    MK_ANIM_DASH        = 15  /* Explosive low-center athletic dodge/lunge */
+} MK_AnimClip;
+
+typedef enum MK_AnimStance {
+    MK_STANCE_CALM   = 0,
+    MK_STANCE_COMBAT = 1,
+    MK_STANCE_CROUCH = 2,
+    MK_STANCE_AIM    = 3
+} MK_AnimStance;
+
+/* Exact shared CPU<->GPU zero-slip stride cycle length (m) & stance duty factor.
+ * During stance [0..duty], planted foot moves by -(p)*L_cycle while root moves +p*L_cycle -> 0.000m slip! */
+static inline float mk_anim_stride_cycle(uint8_t stride_q) {
+    return 0.76f + (float)(stride_q & 15u) * (0.60f / 15.0f);
+}
+static inline float mk_anim_stance_duty(uint8_t stride_q) {
+    return 0.56f - (float)(stride_q & 15u) * (0.16f / 15.0f);
+}
+
+/* Pack 32-bit extended biomechanical pose into sorted_inst.entity_id (zero ABI bloat!).
+ *   byte 0: torso_twist [-pi/2 .. +pi/2] -> [0..255] (128 = 0 deg)
+ *   byte 1: move_angle  [-pi   .. +pi  ] -> [0..255] (128 = 0 deg forward)
+ *   byte 2: low4 = MK_AnimClip (0..15), high4 = stride_q (0..15)
+ *   byte 3: action_t    [0..1] -> [0..255] */
+#define MK_ANIM2_DEFAULT 0x00608080u
+
+static inline uint32_t mk_pack_anim2(float torso_twist_rad, float move_angle_rad,
+                                     uint8_t clip_id, uint8_t stride_q, float action_t01) {
+    float tw = torso_twist_rad / (MK_PI_F * 0.5f);
+    float ma = move_angle_rad / MK_PI_F;
+    float at = action_t01;
+    uint32_t b0, b1, b2, b3;
+    if (tw < -1.0f) tw = -1.0f; else if (tw > 1.0f) tw = 1.0f;
+    if (ma < -1.0f) ma = -1.0f; else if (ma > 1.0f) ma = 1.0f;
+    if (at <  0.0f) at =  0.0f; else if (at > 1.0f) at = 1.0f;
+    b0 = (uint32_t)(tw * 127.0f + 128.5f);
+    b1 = (uint32_t)(ma * 127.0f + 128.5f);
+    if (b0 > 255u) b0 = 255u;
+    if (b1 > 255u) b1 = 255u;
+    b2 = ((uint32_t)(stride_q & 15u) << 4) | (uint32_t)(clip_id & 15u);
+    b3 = (uint32_t)(at * 255.0f + 0.5f);
+    if (b3 > 255u) b3 = 255u;
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+/* Cold per-entity biomechanical controller (zero hot-loop L1 cost). */
+typedef struct MK_AnimState {
+    float    prev_px, prev_py;
+    float    prev_hp;
+    float    gait_phase;     /* [0..1) distance-locked zero-slip gait phase */
+    float    idle_phase;     /* [0..1) slow ambient breathing / scan phase */
+    float    move_speed;     /* Smoothed planar speed (m/s) */
+    float    move_yaw;       /* Smoothed world travel direction (rad) */
+    float    legs_yaw;       /* Lower-body heading (rad) */
+    float    aim_yaw;        /* Upper-body aim heading (rad) */
+    float    torso_twist;    /* Clamped wrap(aim_yaw - legs_yaw) (rad) */
+    float    move_angle;     /* Local step direction wrap(move_yaw - legs_yaw) (rad) */
+    float    crouch_w;       /* Smooth [0..1] crouch/cover blend */
+    float    scale;          /* Entity visual scale (default 1.0f) for zero-slip stride */
+    float    action_t;       /* Active one-shot action elapsed time (s) */
+    float    action_dur;     /* Active one-shot action duration (s) */
+    uint8_t  action_clip;    /* Active one-shot MK_AnimClip (0 if none) */
+    uint8_t  stance;         /* MK_AnimStance */
+    uint8_t  stride_q;       /* Quantized stride bucket [0..15] */
+    uint8_t  active_clip;    /* Resolved MK_AnimClip for this tick */
+    uint8_t  aim_override;   /* 1 if mk_anim_set_aim() was called this tick */
+    uint8_t  initialized;    /* 1 after first spawn/step */
+    uint16_t packed_h;       /* Ready height_q8 */
+    uint32_t packed_ext;     /* Ready mk_pack_anim2 word */
+} MK_AnimState;
+
 /* ---- Compact damage / hit event (16 bytes) ---- */
 typedef struct MK_Event {
     uint32_t attacker_id;
@@ -269,8 +357,9 @@ typedef struct MK_World {
     uint16_t *mesh_id;
     uint32_t *ent_cell;
 
-    /* Cold array (separate slab — never pollutes L1 during spatial/cull passes) */
-    MK_UnitCold *cold;
+    /* Cold arrays (separate slab — never pollutes L1 during spatial/cull passes) */
+    MK_UnitCold  *cold;
+    MK_AnimState *anim;
 
     /* Persistent 3D terrain & fog-of-war / dirty-mesh bitsets */
     uint8_t  *tiles;             /* 1 byte flags per tile */
@@ -363,6 +452,14 @@ void mk_sync_soa_to_aos(MK_World *w);
 /* ---- Core 3D simulation kernels ---- */
 void mk_step_fused_soa(MK_World *w, float dt);     /* Optimized monokernel SoA + CSR + 3D cull */
 void mk_step_baseline_aos(MK_World *w, float dt);  /* Naive multi-pass AoS baseline */
+
+/* ---- Biomechanical animation controller (automatic in mk_step_fused_soa) ---- */
+void mk_anim_update_all(MK_World *w, float dt);
+void mk_anim_set_stance(MK_World *w, uint32_t id, uint8_t stance);
+void mk_anim_set_aim(MK_World *w, uint32_t id, float aim_yaw_rad);
+void mk_anim_set_scale(MK_World *w, uint32_t id, float scale);
+void mk_anim_trigger(MK_World *w, uint32_t id, uint8_t clip_id, float duration_sec);
+void mk_anim_snap_pose(MK_World *w, uint32_t id);
 
 /* ---- Utility: deterministic FNV-1a state hash ---- */
 uint64_t mk_world_hash(const MK_World *w);

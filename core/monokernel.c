@@ -308,8 +308,9 @@ static size_t calc_layout(const MK_Config *cfg, int include_aos_bench) {
     off = align_up(off, MK_CACHE_LINE) + max_e * sizeof(uint16_t); /* mesh_id */
     off = align_up(off, MK_CACHE_LINE) + max_e * sizeof(uint32_t); /* ent_cell */
 
-    /* Cold array */
+    /* Cold arrays */
     off = align_up(off, MK_CACHE_LINE) + max_e * sizeof(MK_UnitCold);
+    off = align_up(off, MK_CACHE_LINE) + max_e * sizeof(MK_AnimState);
 
     /* Terrain map, heights & bitsets */
     off = align_up(off, MK_CACHE_LINE) + tiles * sizeof(uint8_t);
@@ -406,6 +407,7 @@ int mk_world_init(MK_World *w, const MK_Config *cfg, void *backing, size_t backi
     SLICE(w->ent_cell, max_e, uint32_t);
 
     SLICE(w->cold, max_e, MK_UnitCold);
+    SLICE(w->anim, max_e, MK_AnimState);
 
     SLICE(w->tiles,            tiles, uint8_t);
     SLICE(w->tile_height,      tiles, float);
@@ -458,6 +460,9 @@ void mk_world_reset(MK_World *w) {
     memset(w->visible_bits, 0, (size_t)w->bitset_words * sizeof(uint64_t));
     memset(w->explored_bits, 0, (size_t)w->bitset_words * sizeof(uint64_t));
     memset(w->flags, 0, (size_t)w->cfg.max_entities * sizeof(uint8_t));
+    if (w->anim) {
+        memset(w->anim, 0, (size_t)w->cfg.max_entities * sizeof(MK_AnimState));
+    }
     if (w->aos_entities) {
         memset(w->aos_entities, 0, (size_t)w->cfg.max_entities * sizeof(MK_EntityAoS));
     }
@@ -591,6 +596,22 @@ uint32_t mk_spawn_entity(
     w->cold[id].owner_id     = UINT32_MAX;
     w->cold[id].archetype    = archetype;
     w->cold[id].anim_frame   = 0u;
+    if (w->anim) {
+        MK_AnimState *a = &w->anim[id];
+        memset(a, 0, sizeof(*a));
+        a->prev_px     = px;
+        a->prev_py     = py;
+        a->prev_hp     = hp;
+        a->idle_phase  = fmodf((float)id * 0.193f, 1.0f);
+        a->move_yaw    = w->yaw[id];
+        a->legs_yaw    = w->yaw[id];
+        a->aim_yaw     = w->yaw[id];
+        a->scale       = 1.0f;
+        a->stride_q    = 6u;
+        a->initialized = 1u;
+        a->packed_h    = mk_pack_anim((uint8_t)(a->idle_phase * 255.0f), 4u, 0u);
+        a->packed_ext  = MK_ANIM2_DEFAULT;
+    }
     return id;
 }
 
@@ -705,6 +726,311 @@ static void push_event(MK_World *w, uint32_t attacker, uint32_t target, float dm
     }
 }
 
+static int mk_mesh_is_humanoid(uint16_t mid) {
+    return (mid == MK_MESH_RANGER || mid == MK_MESH_ENEMY ||
+            mid == MK_MESH_CIVILIAN || mid == MK_MESH_MEDIC || mid == MK_MESH_TRADER);
+}
+
+static int mk_mesh_is_creature(uint16_t mid) {
+    return (mid == MK_MESH_ALIEN_BUG || mid == MK_MESH_ALIEN_BRUTE);
+}
+
+static float mk_wrap_pi(float a) {
+    while (a >  MK_PI_F) a -= 2.0f * MK_PI_F;
+    while (a < -MK_PI_F) a += 2.0f * MK_PI_F;
+    return a;
+}
+
+void mk_anim_set_stance(MK_World *w, uint32_t id, uint8_t stance) {
+    if (!w || !w->anim || id >= w->cfg.max_entities) return;
+    w->anim[id].stance = stance;
+}
+
+void mk_anim_set_aim(MK_World *w, uint32_t id, float aim_yaw_rad) {
+    if (!w || !w->anim || id >= w->cfg.max_entities) return;
+    w->anim[id].aim_yaw      = aim_yaw_rad;
+    w->anim[id].aim_override = 1u;
+}
+
+void mk_anim_set_scale(MK_World *w, uint32_t id, float scale) {
+    if (!w || !w->anim || id >= w->cfg.max_entities) return;
+    w->anim[id].scale = (scale > 0.05f) ? scale : 1.0f;
+}
+
+void mk_anim_trigger(MK_World *w, uint32_t id, uint8_t clip_id, float duration_sec) {
+    MK_AnimState *a;
+    if (!w || !w->anim || id >= w->cfg.max_entities || duration_sec <= 0.0f) return;
+    a = &w->anim[id];
+    /* Do not let minor flinch overwrite active melee/dash/fire */
+    if (clip_id == MK_ANIM_FLINCH &&
+        (a->action_clip == MK_ANIM_DASH || a->action_clip == MK_ANIM_MELEE ||
+         a->action_clip == MK_ANIM_FIRE_SNAP || a->action_clip == MK_ANIM_FIRE_BURST)) {
+        return;
+    }
+    a->action_clip = clip_id;
+    a->action_t    = 0.0f;
+    a->action_dur  = duration_sec;
+}
+
+void mk_anim_snap_pose(MK_World *w, uint32_t id) {
+    MK_AnimState *a;
+    if (!w || !w->anim || id >= w->cfg.max_entities) return;
+    a = &w->anim[id];
+    a->prev_px     = w->px[id];
+    a->prev_py     = w->py[id];
+    a->prev_hp     = w->hp[id];
+    a->move_speed  = 0.0f;
+    a->move_yaw    = w->yaw[id];
+    a->legs_yaw    = w->yaw[id];
+    a->aim_yaw     = w->yaw[id];
+    a->torso_twist = 0.0f;
+    a->move_angle  = 0.0f;
+    a->aim_override = 0u;
+    a->initialized = 2u;
+}
+
+void mk_anim_update_all(MK_World *w, float dt) {
+    uint32_t n;
+    if (!w || !w->anim) return;
+    if (dt < 0.0f) dt = 0.0f;
+    if (dt > 0.10f) dt = 0.10f;
+    n = w->entity_count;
+
+    for (uint32_t i = 0u; i < n; ++i) {
+        uint8_t fl = w->flags[i];
+        uint16_t mid = w->mesh_id[i];
+        int is_hum, is_cre;
+        MK_AnimState *a;
+        float dx, dy, ds, inst_spd, prev_spd, aim, sc;
+        float pivot_w = 0.0f, act_t01 = 0.0f;
+        uint8_t clip = MK_ANIM_IDLE_CALM;
+        uint8_t legacy_act = 0u;
+
+        if ((fl & (MK_ENT_ACTIVE | MK_ENT_ALIVE)) != (MK_ENT_ACTIVE | MK_ENT_ALIVE)) continue;
+        if (w->team[i] == MK_TEAM_PROJECTILE) continue;
+        is_hum = mk_mesh_is_humanoid(mid);
+        is_cre = !is_hum && mk_mesh_is_creature(mid);
+        if (!is_hum && !is_cre) continue;
+
+        a = &w->anim[i];
+        if (a->scale < 0.05f) a->scale = 1.0f;
+        sc = a->scale;
+
+        if (a->initialized < 2u) {
+            float y0 = a->aim_override ? a->aim_yaw : w->yaw[i];
+            a->prev_px     = w->px[i];
+            a->prev_py     = w->py[i];
+            a->prev_hp     = w->hp[i];
+            a->move_yaw    = y0;
+            a->legs_yaw    = y0;
+            a->aim_yaw     = y0;
+            a->torso_twist = 0.0f;
+            a->move_angle  = 0.0f;
+            a->idle_phase  = fmodf((float)i * 0.193f, 1.0f);
+            a->stride_q    = 6u;
+            a->initialized = 2u;
+        }
+
+        /* Automatic hit-flinch when entity takes damage */
+        if (w->hp[i] < a->prev_hp - 0.5f && a->action_clip == 0u) {
+            mk_anim_trigger(w, i, MK_ANIM_FLINCH, 0.26f);
+        }
+        a->prev_hp = w->hp[i];
+
+        /* True planar world displacement (works for both velocity-driven and position-driven games) */
+        dx = w->px[i] - a->prev_px;
+        dy = w->py[i] - a->prev_py;
+        ds = sqrtf(dx * dx + dy * dy);
+        a->prev_px = w->px[i];
+        a->prev_py = w->py[i];
+
+        aim = a->aim_override ? a->aim_yaw : w->yaw[i];
+        a->aim_yaw = aim;
+        a->aim_override = 0u;
+
+        if (ds > 2.2f) {
+            /* Teleport / spawn warp: snap cleanly without phantom stride */
+            ds = 0.0f;
+            a->move_speed  = 0.0f;
+            a->legs_yaw    = aim;
+            a->move_yaw    = aim;
+            a->torso_twist = 0.0f;
+            a->move_angle  = 0.0f;
+        }
+
+        prev_spd = a->move_speed;
+        inst_spd = (dt > 1e-4f) ? (ds / dt) : 0.0f;
+        {
+            float rate = (inst_spd > prev_spd) ? 18.0f : 12.0f;
+            a->move_speed += (inst_spd - a->move_speed) * clampf(dt * rate, 0.0f, 1.0f);
+            if (a->move_speed < 0.06f && inst_spd < 0.06f) a->move_speed = 0.0f;
+        }
+
+        if (ds > 0.0015f) {
+            float raw_my = atan2f(dy, dx);
+            if (prev_spd < 0.22f) {
+                a->move_yaw = raw_my;
+            } else {
+                a->move_yaw = mk_wrap_pi(a->move_yaw + mk_wrap_pi(raw_my - a->move_yaw) * clampf(dt * 18.0f, 0.0f, 1.0f));
+            }
+        }
+
+        /* Advance active one-shot clip */
+        if (a->action_clip != 0u) {
+            a->action_t += dt;
+            if (a->action_t >= a->action_dur) {
+                a->action_clip = 0u;
+                a->action_t    = 0.0f;
+                a->action_dur  = 0.0f;
+            } else {
+                act_t01 = clampf(a->action_t / (a->action_dur > 1e-4f ? a->action_dur : 0.1f), 0.0f, 1.0f);
+            }
+        }
+
+        a->idle_phase = fmodf(a->idle_phase + dt * 0.34f, 1.0f);
+
+        if (is_cre) {
+            /* Distance-locked creature locomotion (Astral Breach bugs & brutes) */
+            float L_cre = (mid == MK_MESH_ALIEN_BRUTE ? 1.45f : 1.05f) * sc;
+            float amp01 = clampf(a->move_speed / 2.2f, 0.0f, 1.0f);
+            uint8_t act2 = (a->action_clip == MK_ANIM_MELEE) ? 1u : ((a->action_clip == MK_ANIM_DASH) ? 3u : 0u);
+            if (ds > 1e-5f) {
+                a->gait_phase = fmodf(a->gait_phase + ds / L_cre, 1.0f);
+            }
+            a->legs_yaw    = aim;
+            a->torso_twist = 0.0f;
+            a->move_angle  = 0.0f;
+            a->stride_q    = 6u;
+            a->active_clip = (a->action_clip != 0u) ? a->action_clip : (amp01 > 0.1f ? MK_ANIM_JOG : MK_ANIM_IDLE_COMBAT);
+            {
+                float ph = (act2 == 1u) ? act_t01 : (amp01 > 0.08f ? a->gait_phase : a->idle_phase);
+                uint8_t ph8 = (uint8_t)((uint32_t)(ph * 256.0f) & 255u);
+                uint8_t amp6 = (uint8_t)(clampf(act2 == 1u ? 1.0f : (amp01 > 0.06f ? amp01 : 0.10f), 0.0f, 1.0f) * 63.0f + 0.5f);
+                a->packed_h   = mk_pack_anim(ph8, amp6, act2);
+                a->packed_ext = mk_pack_anim2(0.0f, 0.0f, a->active_clip, a->stride_q, act_t01);
+            }
+            continue;
+        }
+
+        /* ---- Humanoid Biomechanics: Independent Lower-Body Gait + Upper-Body Aim ---- */
+        if (a->move_speed > 0.16f) {
+            float diff = mk_wrap_pi(a->move_yaw - aim);
+            float adiff = fabsf(diff);
+            float legs_tgt, legs_rate;
+            if (adiff <= 1.05f) {
+                /* Forward / diagonal movement: legs align along travel, torso twists onto aim */
+                legs_tgt  = a->move_yaw;
+                legs_rate = 14.0f;
+            } else if (adiff <= 2.20f) {
+                /* Lateral strafe: hips angle gently into strafe while torso stays locked on target */
+                legs_tgt  = mk_wrap_pi(aim + (diff > 0.0f ? 0.42f : -0.42f));
+                legs_rate = 12.0f;
+            } else {
+                /* Backpedal: legs face threat so knees bend forward while feet step cleanly backward */
+                legs_tgt  = aim;
+                legs_rate = 12.0f;
+            }
+            a->legs_yaw   = mk_wrap_pi(a->legs_yaw + mk_wrap_pi(legs_tgt - a->legs_yaw) * clampf(dt * legs_rate, 0.0f, 1.0f));
+            a->move_angle = mk_wrap_pi(a->move_yaw - a->legs_yaw);
+        } else {
+            /* Standing idle: torso tracks aim within +/-41 deg deadzone; beyond that, boots step-pivot! */
+            float tw = mk_wrap_pi(aim - a->legs_yaw);
+            float atw = fabsf(tw);
+            if (atw > 0.72f) {
+                float step_a = tw * clampf(dt * 8.5f, 0.0f, 1.0f);
+                a->legs_yaw   = mk_wrap_pi(a->legs_yaw + step_a);
+                a->gait_phase = fmodf(a->gait_phase + fabsf(step_a) * 0.24f, 1.0f);
+                pivot_w       = clampf((atw - 0.65f) / 0.55f, 0.0f, 1.0f);
+            }
+            a->move_angle = 0.0f;
+        }
+        a->torso_twist = clampf(mk_wrap_pi(aim - a->legs_yaw), -1.45f, 1.45f);
+
+        /* Distance-locked zero-slip stride quantization: CPU & GPU use the EXACT same L_cycle! */
+        {
+            int is_strafe = (a->move_speed > 0.16f && fabsf(sinf(a->move_angle)) > 0.58f && fabsf(a->move_angle) < 2.25f);
+            float target_L = is_strafe
+                ? clampf(0.76f + 0.036f * a->move_speed, 0.76f, 0.96f)
+                : clampf(0.76f + 0.072f * a->move_speed, 0.76f, 1.36f);
+            int sq = (int)floorf((target_L - 0.76f) / (0.60f / 15.0f) + 0.5f);
+            float L_cycle;
+            if (sq < 0) sq = 0; else if (sq > 15) sq = 15;
+            a->stride_q = (uint8_t)sq;
+            L_cycle = mk_anim_stride_cycle(a->stride_q) * sc;
+            if (ds > 1e-5f) {
+                a->gait_phase = fmodf(a->gait_phase + ds / L_cycle, 1.0f);
+                if (a->gait_phase < 0.0f) a->gait_phase += 1.0f;
+            }
+        }
+
+        /* Smooth crouch / cover blend */
+        {
+            float c_goal = 0.0f;
+            if (a->stance == MK_STANCE_CROUCH && a->move_speed < 0.35f) c_goal = 1.0f;
+            else if (a->stance == MK_STANCE_COMBAT && (fl & MK_ENT_IN_COVER) && a->move_speed < 0.25f) c_goal = 0.42f;
+            a->crouch_w += (c_goal - a->crouch_w) * clampf(dt * 10.0f, 0.0f, 1.0f);
+            if (a->crouch_w < 0.01f && c_goal == 0.0f) a->crouch_w = 0.0f;
+        }
+
+        /* Resolve active clip */
+        if (a->action_clip != 0u) {
+            clip = a->action_clip;
+        } else if (a->crouch_w > 0.32f && a->move_speed < 0.30f) {
+            clip = MK_ANIM_CROUCH;
+            act_t01 = a->crouch_w;
+        } else if (a->move_speed > 0.16f) {
+            if (fabsf(a->move_angle) > 2.20f)             clip = MK_ANIM_BACKPEDAL;
+            else if (fabsf(sinf(a->move_angle)) > 0.58f)  clip = MK_ANIM_STRAFE;
+            else if (a->move_speed >= 6.4f)               clip = MK_ANIM_SPRINT;
+            else if (a->move_speed >= 3.8f)               clip = MK_ANIM_JOG;
+            else                                          clip = MK_ANIM_WALK;
+        } else if (a->stance == MK_STANCE_AIM) {
+            clip = MK_ANIM_AIM;
+        } else if (a->stance == MK_STANCE_COMBAT) {
+            clip = MK_ANIM_IDLE_COMBAT;
+        } else {
+            clip = MK_ANIM_IDLE_CALM;
+        }
+        a->active_clip = clip;
+
+        /* Pack backward-compatible height_q8 + rich 32-bit packed_ext */
+        {
+            float move_amp = clampf(a->move_speed / 2.2f, 0.0f, 1.0f);
+            float amp01;
+            float ph_use;
+            uint8_t ph8, amp6;
+
+            if (clip == MK_ANIM_CROUCH) {
+                legacy_act = 1u;
+                amp01 = a->crouch_w;
+                ph_use = a->idle_phase;
+            } else if (clip == MK_ANIM_DASH) {
+                legacy_act = 3u;
+                amp01 = 1.0f;
+                ph_use = a->gait_phase;
+            } else {
+                legacy_act = (clip == MK_ANIM_FIRE_SNAP || clip == MK_ANIM_FIRE_BURST) ? 2u : 0u;
+                if (move_amp > 0.08f) {
+                    amp01 = clampf(move_amp, 0.24f, 1.0f);
+                    ph_use = a->gait_phase;
+                } else if (pivot_w > 0.05f) {
+                    amp01 = 0.24f * pivot_w;
+                    ph_use = a->gait_phase;
+                } else {
+                    amp01 = 4.0f / 63.0f; /* Standing feet planted; action_t drives upper-body clip! */
+                    ph_use = a->idle_phase;
+                }
+            }
+
+            ph8  = (uint8_t)((uint32_t)(ph_use * 256.0f) & 255u);
+            amp6 = (uint8_t)(clampf(amp01, 0.0f, 1.0f) * 63.0f + 0.5f);
+            if (amp6 > 63u) amp6 = 63u;
+            a->packed_h   = mk_pack_anim(ph8, amp6, legacy_act);
+            a->packed_ext = mk_pack_anim2(a->torso_twist, a->move_angle, clip, a->stride_q, act_t01);
+        }
+    }
+}
+
 static void emit_instance_3d(
     MK_World *w,
     uint32_t id,
@@ -723,14 +1049,22 @@ static void emit_instance_3d(
     {
         MK_Instance *inst = &w->instances[w->instance_count++];
         float scale = (team == MK_TEAM_PROJECTILE) ? 0.35f : 1.0f;
+        float out_yaw = yaw;
+        uint16_t out_h = 256u;
+        if (team != MK_TEAM_PROJECTILE && w->anim && id < w->cfg.max_entities &&
+            w->anim[id].initialized >= 2u && (mk_mesh_is_humanoid(mesh_id) || mk_mesh_is_creature(mesh_id))) {
+            out_yaw = w->anim[id].legs_yaw;
+            out_h   = w->anim[id].packed_h;
+            if (w->anim[id].scale > 0.05f) scale = w->anim[id].scale;
+        }
         inst->wx         = wx;
         inst->wy         = wy;
         inst->wz         = wz;
         inst->scale      = scale;
-        inst->yaw_u16    = pack_yaw_u16(yaw);
+        inst->yaw_u16    = pack_yaw_u16(out_yaw);
         inst->mesh_id    = mesh_id;
         inst->flags_team = (uint16_t)((uint16_t)flags | ((uint16_t)team << 8));
-        inst->height_q8  = 256u; /* 1.0 */
+        inst->height_q8  = out_h;
         inst->rgba_tint  = default_tint(team, flags);
         inst->entity_id  = id;
     }
@@ -868,6 +1202,9 @@ void mk_step_fused_soa(MK_World *w, float dt) {
             c_count[cell]++;
         }
     }
+
+    /* Update zero-slip biomechanical animation state before Pass 2 emits instances */
+    mk_anim_update_all(w, dt);
 
     /* Prefix sum -> contiguous CSR offsets */
     {

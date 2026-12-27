@@ -36,8 +36,28 @@ typedef struct MeshSlice {
     uint32_t index_count;
 } MeshSlice;
 
+enum {
+    MK_BONE_STATIC      = 0,
+    MK_BONE_PELVIS      = 1,
+    MK_BONE_TORSO       = 2,
+    MK_BONE_HEAD        = 3,
+    MK_BONE_L_THIGH     = 4,
+    MK_BONE_L_SHIN      = 5,
+    MK_BONE_L_FOOT      = 6,
+    MK_BONE_R_THIGH     = 7,
+    MK_BONE_R_SHIN      = 8,
+    MK_BONE_R_FOOT      = 9,
+    MK_BONE_L_UPPER_ARM = 10,
+    MK_BONE_L_FOREARM   = 11,
+    MK_BONE_R_UPPER_ARM = 12,
+    MK_BONE_R_FOREARM   = 13,
+    MK_BONE_WEAPON      = 14,
+    MK_BONE_COAT_HEM    = 15
+};
+
 typedef struct DynVec {
     MeshVert *verts;
+    uint8_t  *joints; /* 4 bytes per vertex: [bone, seg_t, weight, flags] */
     uint32_t  vcount, vcap;
     uint32_t *inds;
     uint32_t  icount, icap;
@@ -154,10 +174,11 @@ struct MK_Renderer {
     GLint        pc_uLightPosRad;
     GLint        pc_uLightColInt;
 
-    /* Static mega mesh VAO/VBO/IBO + empty VAO for fullscreen triangles */
+    /* Static mega mesh VAO/VBO/IBO + joint VBO + empty VAO for fullscreen triangles */
     GLuint    empty_vao;
     GLuint    mega_vao;
     GLuint    mega_vbo;
+    GLuint    mega_joint_vbo;
     GLuint    mega_ibo;
     GLuint    inst_vbo;
     MeshSlice slices[MK_MESH_COUNT];
@@ -232,12 +253,18 @@ struct MK_Renderer {
 
 /* ---- Tiny builder helpers (only used at init or dirty terrain rebuild) ---- */
 static int dv_reserve_v(DynVec *dv, uint32_t add) {
+    uint32_t old_cap = dv->vcap;
     if (dv->vcount + add <= dv->vcap) return 1;
     uint32_t nc = dv->vcap ? dv->vcap * 2u : 1024u;
     while (nc < dv->vcount + add) nc *= 2u;
     MeshVert *p = (MeshVert *)realloc(dv->verts, (size_t)nc * sizeof(MeshVert));
     if (!p) return 0;
-    dv->verts = p; dv->vcap = nc;
+    dv->verts = p;
+    uint8_t *j = (uint8_t *)realloc(dv->joints, (size_t)nc * 4u);
+    if (!j) return 0;
+    memset(j + (size_t)old_cap * 4u, 0, (size_t)(nc - old_cap) * 4u);
+    dv->joints = j;
+    dv->vcap = nc;
     return 1;
 }
 
@@ -252,8 +279,63 @@ static int dv_reserve_i(DynVec *dv, uint32_t add) {
 }
 
 static void dv_free(DynVec *dv) {
-    free(dv->verts); free(dv->inds);
+    free(dv->verts); free(dv->joints); free(dv->inds);
     memset(dv, 0, sizeof(*dv));
+}
+
+static void dv_tag_bone_range(DynVec *dv, uint32_t v0, uint8_t bone,
+                              const float p0[3], const float p1[3], uint8_t flags) {
+    float dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+    float inv_l2 = dx * dx + dy * dy + dz * dz;
+    inv_l2 = (inv_l2 > 1e-6f) ? (1.0f / inv_l2) : 0.0f;
+    for (uint32_t i = v0; i < dv->vcount; ++i) {
+        float rx = dv->verts[i].px - p0[0];
+        float ry = dv->verts[i].py - p0[1];
+        float rz = dv->verts[i].pz - p0[2];
+        float t = (rx * dx + ry * dy + rz * dz) * inv_l2;
+        if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
+        dv->joints[i * 4u + 0u] = bone;
+        dv->joints[i * 4u + 1u] = (uint8_t)(t * 255.0f + 0.5f);
+        dv->joints[i * 4u + 2u] = 255u;
+        dv->joints[i * 4u + 3u] = flags;
+    }
+}
+
+static void dv_tag_bone_z(DynVec *dv, uint32_t v0, uint8_t bone,
+                          float z0, float z1, uint8_t flags) {
+    float inv_dz = (fabsf(z1 - z0) > 1e-5f) ? (1.0f / (z1 - z0)) : 0.0f;
+    for (uint32_t i = v0; i < dv->vcount; ++i) {
+        float t = (dv->verts[i].pz - z0) * inv_dz;
+        if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
+        dv->joints[i * 4u + 0u] = bone;
+        dv->joints[i * 4u + 1u] = (uint8_t)(t * 255.0f + 0.5f);
+        dv->joints[i * 4u + 2u] = 255u;
+        dv->joints[i * 4u + 3u] = flags;
+    }
+}
+
+static void dv_tag_bone_split_z(DynVec *dv, uint32_t v0, float z_split,
+                                uint8_t bone_lo, float z_lo_end,
+                                uint8_t bone_hi, float z_hi_end, uint8_t flags) {
+    float inv_lo = (fabsf(z_lo_end - z_split) > 1e-5f) ? (1.0f / (z_lo_end - z_split)) : 0.0f;
+    float inv_hi = (fabsf(z_hi_end - z_split) > 1e-5f) ? (1.0f / (z_hi_end - z_split)) : 0.0f;
+    for (uint32_t i = v0; i < dv->vcount; ++i) {
+        float z = dv->verts[i].pz;
+        float t;
+        uint8_t b;
+        if (z < z_split) {
+            b = bone_lo;
+            t = (z - z_split) * inv_lo;
+        } else {
+            b = bone_hi;
+            t = (z - z_split) * inv_hi;
+        }
+        if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
+        dv->joints[i * 4u + 0u] = b;
+        dv->joints[i * 4u + 1u] = (uint8_t)(t * 255.0f + 0.5f);
+        dv->joints[i * 4u + 2u] = 255u;
+        dv->joints[i * 4u + 3u] = flags;
+    }
 }
 
 static void add_quad_ao(
@@ -901,8 +983,6 @@ static void add_weapon_tube(
 /* Sculpted tactical scout / operative (facing +X, ~4,140 tris).
  * Armor stays <= 0.68 luminance so only visor/optics/beacons trigger shader bloom. */
 static void build_ranger_mesh(DynVec *dv) {
-    const float c_base0[3]  = { 0.11f, 0.12f, 0.14f };
-    const float c_base1[3]  = { 0.21f, 0.23f, 0.26f };
     const float c_suit[3]   = { 0.17f, 0.20f, 0.24f };
     const float c_boot[3]   = { 0.20f, 0.21f, 0.24f };
     const float c_slate[3]  = { 0.29f, 0.33f, 0.38f };
@@ -912,47 +992,51 @@ static void build_ranger_mesh(DynVec *dv) {
     const float c_gun[3]    = { 0.18f, 0.20f, 0.23f };
     const float c_gun2[3]   = { 0.35f, 0.38f, 0.42f };
     const float c_glow[3]   = { 0.94f, 1.00f, 1.00f };
+    uint32_t vs;
 
-    /* Subtle chamfered base plinth */
-    add_bevel_plinth(dv, 0.0f, 0.0f, 0.00f, 0.030f, 0.38f, 0.33f, 18, c_base0, c_base1);
+    /* Symmetrical grounded legs (L1=0.32 thigh, L2=0.32 shin, boot sole flat on z=0.00) */
+    for (int side = -1; side <= 1; side += 2) {
+        float sy = (float)side;
+        float yh = sy * 0.130f;
+        float ank[3] = { 0.000f, yh, 0.080f };
+        float kne[3] = { 0.012f, yh, 0.400f };
+        float hip[3] = { 0.000f, yh, 0.720f };
+        float f0[3]  = { -0.075f, yh, 0.045f }, f1[3] = { 0.185f, yh, 0.045f };
+        uint8_t b_foot  = (side > 0) ? MK_BONE_L_FOOT  : MK_BONE_R_FOOT;
+        uint8_t b_shin  = (side > 0) ? MK_BONE_L_SHIN  : MK_BONE_R_SHIN;
+        uint8_t b_thigh = (side > 0) ? MK_BONE_L_THIGH : MK_BONE_R_THIGH;
 
-    /* Right leg (braced back) */
-    {
-        float r_ank[3] = { -0.11f, -0.145f, 0.085f };
-        float r_kne[3] = { -0.055f, -0.150f, 0.405f };
-        float r_hip[3] = { -0.025f, -0.125f, 0.715f };
-        float r_toe[3] = { -0.015f, -0.145f, 0.068f };
-        float r_hol_c[3] = { -0.025f, -0.220f, 0.575f }, r_hol_s[3] = { 0.10f, 0.060f, 0.135f };
-        add_ellipsoid(dv, r_toe[0], r_toe[1], r_toe[2], 0.135f, 0.072f, 0.050f, 0.0f, 0.0f, 12, 6, c_boot, c_slate);
-        add_ellipsoid(dv, -0.125f, -0.145f, 0.068f, 0.072f, 0.068f, 0.050f, 0.0f, 0.0f, 10, 5, c_boot, c_boot);
-        add_capsule_seg(dv, r_ank, r_kne, 0.062f, 0.075f, 10, c_slate, c_armor2);
-        add_ellipsoid(dv, -0.044f, -0.148f, 0.25f, 0.046f, 0.066f, 0.132f, -0.16f, 0.0f, 10, 6, c_armor2, c_armor);
-        add_ellipsoid(dv, -0.012f, -0.150f, 0.408f, 0.052f, 0.064f, 0.056f, 0.0f, 0.0f, 10, 5, c_slate, c_armor);
-        add_capsule_seg(dv, r_kne, r_hip, 0.076f, 0.096f, 10, c_suit, c_slate);
-        add_ellipsoid(dv, -0.008f, -0.142f, 0.565f, 0.058f, 0.074f, 0.105f, -0.08f, 0.0f, 10, 5, c_armor2, c_armor);
-        add_oriented_box(dv, r_hol_c, r_hol_s, 0.0f, 0.08f, c_boot, 1.10f, 0.65f);
+        /* Sculpted combat boot planted flat on z=0.00 */
+        vs = dv->vcount;
+        add_ellipsoid(dv,  0.072f, yh, 0.048f, 0.125f, 0.068f, 0.048f, 0.0f, 0.0f, 12, 6, c_boot, c_slate);
+        add_ellipsoid(dv, -0.025f, yh, 0.050f, 0.068f, 0.066f, 0.050f, 0.0f, 0.0f, 10, 5, c_boot, c_boot);
+        dv_tag_bone_range(dv, vs, b_foot, f0, f1, 0u);
+
+        /* Shin + greave plate + kneecap */
+        vs = dv->vcount;
+        add_capsule_seg(dv, ank, kne, 0.060f, 0.074f, 10, c_slate, c_armor2);
+        add_ellipsoid(dv, 0.046f, yh, 0.245f, 0.044f, 0.064f, 0.128f, -0.05f, 0.0f, 10, 6, c_armor2, c_armor);
+        add_ellipsoid(dv, 0.062f, yh, 0.400f, 0.050f, 0.064f, 0.054f,  0.00f, 0.0f, 10, 5, c_slate, c_armor);
+        dv_tag_bone_range(dv, vs, b_shin, kne, ank, 0u);
+
+        /* Thigh + armor plate (+ right holster) */
+        vs = dv->vcount;
+        add_capsule_seg(dv, kne, hip, 0.075f, 0.095f, 10, c_suit, c_slate);
+        add_ellipsoid(dv, 0.036f, yh, 0.560f, 0.056f, 0.074f, 0.105f, 0.04f, 0.0f, 10, 5, c_armor2, c_armor);
+        if (side < 0) {
+            float r_hol_c[3] = { -0.005f, -0.215f, 0.570f }, r_hol_s[3] = { 0.10f, 0.058f, 0.132f };
+            add_oriented_box(dv, r_hol_c, r_hol_s, 0.0f, 0.06f, c_boot, 1.10f, 0.65f);
+        }
+        dv_tag_bone_range(dv, vs, b_thigh, hip, kne, 0u);
     }
 
-    /* Left leg (forward lunge) */
-    {
-        float l_ank[3] = { 0.075f, 0.140f, 0.085f };
-        float l_kne[3] = { 0.125f, 0.142f, 0.405f };
-        float l_hip[3] = { 0.030f, 0.125f, 0.715f };
-        add_ellipsoid(dv, 0.165f, 0.140f, 0.068f, 0.135f, 0.072f, 0.050f, 0.0f, 0.0f, 12, 6, c_boot, c_slate);
-        add_ellipsoid(dv, 0.055f, 0.140f, 0.068f, 0.072f, 0.068f, 0.050f, 0.0f, 0.0f, 10, 5, c_boot, c_boot);
-        add_capsule_seg(dv, l_ank, l_kne, 0.062f, 0.075f, 10, c_slate, c_armor2);
-        add_ellipsoid(dv, 0.132f, 0.142f, 0.25f, 0.046f, 0.066f, 0.132f, -0.15f, 0.0f, 10, 6, c_armor2, c_armor);
-        add_ellipsoid(dv, 0.162f, 0.142f, 0.408f, 0.052f, 0.064f, 0.056f, 0.0f, 0.0f, 10, 5, c_slate, c_armor);
-        add_capsule_seg(dv, l_kne, l_hip, 0.076f, 0.096f, 10, c_suit, c_slate);
-        add_ellipsoid(dv, 0.105f, 0.142f, 0.565f, 0.058f, 0.074f, 0.105f, 0.24f, 0.0f, 10, 5, c_armor2, c_armor);
-    }
-
-    /* Sculpted lofted torso (pelvis -> waist -> belt -> chest cuirass -> collar) */
+    /* Sculpted lofted torso (pelvis < 0.755 -> smooth spine up to collar 1.215) */
+    vs = dv->vcount;
     {
         LoftRing torso[8] = {
-            { 0.635f, 0.000f, 0.118f, 0.182f, 0.80f, c_suit[0],   c_suit[1],   c_suit[2]   },
+            { 0.640f, 0.000f, 0.118f, 0.182f, 0.80f, c_suit[0],   c_suit[1],   c_suit[2]   },
             { 0.705f, 0.002f, 0.138f, 0.205f, 0.72f, c_slate[0],  c_slate[1],  c_slate[2]  },
-            { 0.770f, 0.006f, 0.130f, 0.188f, 0.72f, c_suit[0],   c_suit[1],   c_suit[2]   },
+            { 0.765f, 0.006f, 0.130f, 0.188f, 0.72f, c_suit[0],   c_suit[1],   c_suit[2]   },
             { 0.855f, 0.015f, 0.146f, 0.206f, 0.68f, c_armor2[0], c_armor2[1], c_armor2[2] },
             { 0.965f, 0.028f, 0.172f, 0.236f, 0.62f, c_armor[0],  c_armor[1],  c_armor[2]  },
             { 1.095f, 0.030f, 0.180f, 0.244f, 0.62f, c_trim[0],   c_trim[1],   c_trim[2]   },
@@ -960,27 +1044,31 @@ static void build_ranger_mesh(DynVec *dv) {
             { 1.215f, 0.012f, 0.095f, 0.115f, 0.90f, c_slate[0],  c_slate[1],  c_slate[2]  }
         };
         add_loft(dv, torso, 8, 16, 1, 1);
-        /* Sculpted pectoral plates + chest core indicator */
-        add_ellipsoid(dv, 0.165f, -0.090f, 1.055f, 0.056f, 0.096f, 0.088f, 0.16f, 0.0f, 10, 5, c_armor2, c_trim);
-        add_ellipsoid(dv, 0.165f,  0.090f, 1.055f, 0.056f, 0.096f, 0.088f, 0.16f, 0.0f, 10, 5, c_armor2, c_trim);
-        add_ellipsoid(dv, 0.205f,  0.000f, 1.075f, 0.024f, 0.034f, 0.024f, 0.0f,  0.0f,  8, 4, c_glow, c_glow);
-        /* Belt pouches */
-        {
-            float p1c[3] = { 0.135f,  0.125f, 0.715f }, p1s[3] = { 0.07f, 0.09f, 0.09f };
-            float p2c[3] = { 0.135f, -0.105f, 0.715f }, p2s[3] = { 0.07f, 0.09f, 0.09f };
-            float p3c[3] = { -0.130f, 0.000f, 0.720f }, p3s[3] = { 0.07f, 0.16f, 0.09f };
-            add_oriented_box(dv, p1c, p1s, -0.35f, 0.0f, c_boot, 1.12f, 0.65f);
-            add_oriented_box(dv, p2c, p2s,  0.35f, 0.0f, c_boot, 1.12f, 0.65f);
-            add_oriented_box(dv, p3c, p3s,  0.00f, 0.0f, c_boot, 1.12f, 0.65f);
-        }
     }
+    dv_tag_bone_split_z(dv, vs, 0.755f, MK_BONE_PELVIS, 0.640f, MK_BONE_TORSO, 1.180f, 0u);
 
-    /* Backpack + twin canisters + whip antenna */
+    /* Belt pouches -> Pelvis */
+    vs = dv->vcount;
+    {
+        float p1c[3] = { 0.135f,  0.125f, 0.715f }, p1s[3] = { 0.07f, 0.09f, 0.09f };
+        float p2c[3] = { 0.135f, -0.105f, 0.715f }, p2s[3] = { 0.07f, 0.09f, 0.09f };
+        float p3c[3] = { -0.130f, 0.000f, 0.720f }, p3s[3] = { 0.07f, 0.16f, 0.09f };
+        add_oriented_box(dv, p1c, p1s, -0.35f, 0.0f, c_boot, 1.12f, 0.65f);
+        add_oriented_box(dv, p2c, p2s,  0.35f, 0.0f, c_boot, 1.12f, 0.65f);
+        add_oriented_box(dv, p3c, p3s,  0.00f, 0.0f, c_boot, 1.12f, 0.65f);
+    }
+    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.65f, 0.76f, 0u);
+
+    /* Chest plates + Backpack + canisters + whip antenna -> Upper Torso */
+    vs = dv->vcount;
     {
         float pk_c[3] = { -0.175f, 0.0f, 0.995f }, pk_s[3] = { 0.145f, 0.245f, 0.315f };
         float t0a[3] = { -0.250f, -0.082f, 0.855f }, t0b[3] = { -0.250f, -0.082f, 1.150f };
         float t1a[3] = { -0.250f,  0.082f, 0.855f }, t1b[3] = { -0.250f,  0.082f, 1.150f };
         float ana[3] = { -0.215f,  0.105f, 1.155f }, anb[3] = { -0.265f,  0.115f, 1.545f };
+        add_ellipsoid(dv, 0.165f, -0.090f, 1.055f, 0.056f, 0.096f, 0.088f, 0.16f, 0.0f, 10, 5, c_armor2, c_trim);
+        add_ellipsoid(dv, 0.165f,  0.090f, 1.055f, 0.056f, 0.096f, 0.088f, 0.16f, 0.0f, 10, 5, c_armor2, c_trim);
+        add_ellipsoid(dv, 0.205f,  0.000f, 1.075f, 0.024f, 0.034f, 0.024f, 0.0f,  0.0f,  8, 4, c_glow, c_glow);
         add_oriented_box(dv, pk_c, pk_s, 0.0f, -0.08f, c_slate, 1.12f, 0.65f);
         add_smooth_tube(dv, t0a, t0b, 0.044f, 0.040f, 10, 1, c_armor2, c_armor, 1, 1);
         add_smooth_tube(dv, t1a, t1b, 0.044f, 0.040f, 10, 1, c_armor2, c_armor, 1, 1);
@@ -988,8 +1076,10 @@ static void build_ranger_mesh(DynVec *dv) {
         add_smooth_tube(dv, ana, anb, 0.011f, 0.005f, 6, 1, c_gun2, c_gun2, 1, 1);
         add_ellipsoid(dv, anb[0], anb[1], anb[2], 0.015f, 0.015f, 0.015f, 0.0f, 0.0f, 6, 4, c_glow, c_glow);
     }
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.72f, 1.10f, 0u);
 
-    /* Collar, neck, sleek recon helmet, chin guard, comms pods, curved glowing visor */
+    /* Collar, neck, sleek recon helmet, visor -> Head */
+    vs = dv->vcount;
     {
         float nk0[3] = { 0.018f, 0.0f, 1.185f }, nk1[3] = { 0.028f, 0.0f, 1.295f };
         float el[3] = { 0.005f,  0.145f, 1.355f }, er[3] = { 0.005f, -0.145f, 1.355f };
@@ -1003,43 +1093,55 @@ static void build_ranger_mesh(DynVec *dv) {
         add_smooth_tube(dv, er, er2, 0.048f, 0.042f, 8, 1, c_slate, c_armor, 1, 1);
         add_visor_arc(dv, 0.030f, 0.0f, 1.382f, 0.168f, 0.152f, 0.158f, -0.06f, 1.02f, -0.06f, 0.24f, 14, 4, c_glow);
     }
+    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.18f, 1.34f, 0u);
 
-    /* Sculpted pauldrons & two-handed articulated arms gripping carbine */
+    /* Sculpted pauldrons & two-handed arms gripping forward-aligned carbine (flags=1 weapon-coupled) */
     {
-        float r_sh[3] = { 0.020f, -0.255f, 1.078f }, r_el[3] = { 0.088f, -0.285f, 0.855f }, r_hd[3] = { 0.268f, -0.125f, 0.922f };
-        float l_sh[3] = { 0.028f,  0.255f, 1.078f }, l_el[3] = { 0.210f,  0.215f, 0.848f }, l_hd[3] = { 0.435f, -0.058f, 0.942f };
+        float r_sh[3] = { 0.020f, -0.255f, 1.078f }, r_el[3] = { 0.092f, -0.275f, 0.858f }, r_hd[3] = { 0.268f, -0.145f, 0.935f };
+        float l_sh[3] = { 0.028f,  0.255f, 1.078f }, l_el[3] = { 0.205f,  0.200f, 0.855f }, l_hd[3] = { 0.445f, -0.115f, 0.950f };
+
+        vs = dv->vcount;
         add_ellipsoid(dv, 0.018f, -0.268f, 1.102f, 0.118f, 0.095f, 0.105f, 0.0f,  0.34f, 12, 7, c_armor2, c_trim);
-        add_ellipsoid(dv, 0.024f,  0.268f, 1.102f, 0.118f, 0.095f, 0.105f, 0.0f, -0.34f, 12, 7, c_armor2, c_trim);
         add_capsule_seg(dv, r_sh, r_el, 0.068f, 0.056f, 8, c_armor2, c_suit);
+        dv_tag_bone_range(dv, vs, MK_BONE_R_UPPER_ARM, r_sh, r_el, 1u);
+
+        vs = dv->vcount;
         add_capsule_seg(dv, r_el, r_hd, 0.054f, 0.044f, 8, c_armor2, c_boot);
+        add_ellipsoid(dv, 0.190f, -0.208f, 0.900f, 0.052f, 0.048f, 0.044f, -0.28f, 0.0f, 8, 4, c_slate, c_armor);
+        dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 1u);
+
+        vs = dv->vcount;
+        add_ellipsoid(dv, 0.024f,  0.268f, 1.102f, 0.118f, 0.095f, 0.105f, 0.0f, -0.34f, 12, 7, c_armor2, c_trim);
         add_capsule_seg(dv, l_sh, l_el, 0.068f, 0.056f, 8, c_armor2, c_suit);
+        dv_tag_bone_range(dv, vs, MK_BONE_L_UPPER_ARM, l_sh, l_el, 1u);
+
+        vs = dv->vcount;
         add_capsule_seg(dv, l_el, l_hd, 0.054f, 0.044f, 8, c_armor2, c_boot);
-        /* Forearm bracers */
-        add_ellipsoid(dv, 0.195f, -0.198f, 0.892f, 0.052f, 0.048f, 0.044f, -0.30f, 0.0f, 8, 4, c_slate, c_armor);
-        add_ellipsoid(dv, 0.345f,  0.058f, 0.900f, 0.052f, 0.048f, 0.044f, -0.35f, 0.0f, 8, 4, c_slate, c_armor);
+        add_ellipsoid(dv, 0.340f,  0.035f, 0.908f, 0.052f, 0.048f, 0.044f, -0.32f, 0.0f, 8, 4, c_slate, c_armor);
+        dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 1u);
     }
 
-    /* Detailed tactical carbine (stock -> receiver -> optic -> mag -> shroud -> barrel -> muzzle) */
+    /* Detailed tactical carbine aimed squarely forward (+X) -> Weapon bone */
+    vs = dv->vcount;
     {
-        float w_org[3] = { 0.255f, -0.125f, 0.960f };
-        float wy = 0.21f, wp = -0.05f;
-        add_weapon_box(dv, w_org, wy, wp, -0.155f, 0.0f,  0.005f, 0.200f, 0.042f, 0.082f, c_gun,  1.10f); /* Stock */
-        add_weapon_box(dv, w_org, wy, wp,  0.065f, 0.0f,  0.005f, 0.295f, 0.056f, 0.094f, c_gun,  1.15f); /* Receiver */
-        add_weapon_box(dv, w_org, wy, wp,  0.275f, 0.0f,  0.015f, 0.185f, 0.048f, 0.068f, c_gun2, 1.12f); /* Vented shroud */
-        add_weapon_box(dv, w_org, wy, wp,  0.005f, 0.0f, -0.068f, 0.048f, 0.036f, 0.090f, c_gun,  1.05f); /* Grip */
-        add_weapon_box(dv, w_org, wy, wp,  0.140f, 0.0f, -0.075f, 0.062f, 0.034f, 0.118f, c_gun2, 1.08f); /* Mag */
-        add_weapon_box(dv, w_org, wy, wp,  0.060f, 0.0f,  0.072f, 0.135f, 0.040f, 0.044f, c_gun2, 1.12f); /* Optic rail */
-        add_weapon_box(dv, w_org, wy, wp,  0.130f, 0.0f,  0.076f, 0.020f, 0.030f, 0.028f, c_glow, 1.05f); /* Optic lens */
-        add_weapon_box(dv, w_org, wy, wp,  0.240f, 0.032f, 0.020f, 0.120f, 0.014f, 0.020f, c_glow, 1.05f);/* Cell strip */
-        add_weapon_tube(dv, w_org, wy, wp, 0.355f, 0.560f, 0.0f, 0.018f, 0.020f, 0.017f, 8, c_gun2);       /* Barrel */
-        add_weapon_tube(dv, w_org, wy, wp, 0.535f, 0.595f, 0.0f, 0.018f, 0.027f, 0.024f, 8, c_slate);      /* Muzzle brake */
+        float w_org[3] = { 0.255f, -0.145f, 0.972f };
+        float wy = 0.05f, wp = -0.02f;
+        add_weapon_box(dv, w_org, wy, wp, -0.155f, 0.0f,  0.005f, 0.200f, 0.042f, 0.082f, c_gun,  1.10f);
+        add_weapon_box(dv, w_org, wy, wp,  0.065f, 0.0f,  0.005f, 0.295f, 0.056f, 0.094f, c_gun,  1.15f);
+        add_weapon_box(dv, w_org, wy, wp,  0.275f, 0.0f,  0.015f, 0.185f, 0.048f, 0.068f, c_gun2, 1.12f);
+        add_weapon_box(dv, w_org, wy, wp,  0.005f, 0.0f, -0.068f, 0.048f, 0.036f, 0.090f, c_gun,  1.05f);
+        add_weapon_box(dv, w_org, wy, wp,  0.140f, 0.0f, -0.075f, 0.062f, 0.034f, 0.118f, c_gun2, 1.08f);
+        add_weapon_box(dv, w_org, wy, wp,  0.060f, 0.0f,  0.072f, 0.135f, 0.040f, 0.044f, c_gun2, 1.12f);
+        add_weapon_box(dv, w_org, wy, wp,  0.130f, 0.0f,  0.076f, 0.020f, 0.030f, 0.028f, c_glow, 1.05f);
+        add_weapon_box(dv, w_org, wy, wp,  0.240f, 0.032f, 0.020f, 0.120f, 0.014f, 0.020f, c_glow, 1.05f);
+        add_weapon_tube(dv, w_org, wy, wp, 0.355f, 0.560f, 0.0f, 0.018f, 0.020f, 0.017f, 8, c_gun2);
+        add_weapon_tube(dv, w_org, wy, wp, 0.535f, 0.595f, 0.0f, 0.018f, 0.027f, 0.024f, 8, c_slate);
     }
+    dv_tag_bone_z(dv, vs, MK_BONE_WEAPON, 0.85f, 1.10f, 1u);
 }
 
-/* Sculpted heavy armored enforcer / guard (facing +X, broader silhouette, ~3,660 tris). */
+/* Sculpted heavy armored enforcer / guard (facing +X, grounded neutral skeleton). */
 static void build_enemy_mesh(DynVec *dv) {
-    const float c_base0[3]  = { 0.10f, 0.10f, 0.12f };
-    const float c_base1[3]  = { 0.20f, 0.19f, 0.22f };
     const float c_suit[3]   = { 0.15f, 0.15f, 0.17f };
     const float c_boot[3]   = { 0.19f, 0.18f, 0.20f };
     const float c_dark[3]   = { 0.27f, 0.26f, 0.29f };
@@ -1049,46 +1151,42 @@ static void build_enemy_mesh(DynVec *dv) {
     const float c_gun[3]    = { 0.16f, 0.16f, 0.18f };
     const float c_gun2[3]   = { 0.30f, 0.31f, 0.34f };
     const float c_glow[3]   = { 1.00f, 0.91f, 0.80f };
+    uint32_t vs;
 
-    /* Heavy chamfered base plinth */
-    add_bevel_plinth(dv, 0.0f, 0.0f, 0.00f, 0.032f, 0.40f, 0.35f, 18, c_base0, c_base1);
+    /* Broad symmetrical grounded legs (yHip=0.155, L1=L2=0.32, sole flat on z=0.00) */
+    for (int side = -1; side <= 1; side += 2) {
+        float sy = (float)side;
+        float yh = sy * 0.155f;
+        float ank[3] = { 0.000f, yh, 0.080f };
+        float kne[3] = { 0.014f, yh, 0.400f };
+        float hip[3] = { 0.000f, yh, 0.720f };
+        float f0[3]  = { -0.085f, yh, 0.050f }, f1[3] = { 0.200f, yh, 0.050f };
+        uint8_t b_foot  = (side > 0) ? MK_BONE_L_FOOT  : MK_BONE_R_FOOT;
+        uint8_t b_shin  = (side > 0) ? MK_BONE_L_SHIN  : MK_BONE_R_SHIN;
+        uint8_t b_thigh = (side > 0) ? MK_BONE_L_THIGH : MK_BONE_R_THIGH;
 
-    /* Right leg (broad planted stance) */
-    {
-        float r_ank[3] = { -0.075f, -0.170f, 0.090f };
-        float r_kne[3] = { -0.045f, -0.178f, 0.415f };
-        float r_hip[3] = { -0.015f, -0.150f, 0.720f };
-        add_ellipsoid(dv, 0.025f, -0.170f, 0.072f, 0.145f, 0.084f, 0.056f, 0.0f, 0.0f, 12, 6, c_boot, c_dark);
-        add_ellipsoid(dv, -0.095f, -0.170f, 0.072f, 0.080f, 0.080f, 0.056f, 0.0f, 0.0f, 10, 5, c_boot, c_boot);
-        add_capsule_seg(dv, r_ank, r_kne, 0.076f, 0.088f, 10, c_dark, c_armor2);
-        add_ellipsoid(dv, -0.012f, -0.176f, 0.255f, 0.058f, 0.082f, 0.142f, -0.08f, 0.0f, 10, 6, c_armor2, c_armor);
-        add_ellipsoid(dv,  0.005f, -0.180f, 0.420f, 0.058f, 0.078f, 0.066f, 0.0f, 0.0f, 10, 5, c_dark, c_trim);
-        add_capsule_seg(dv, r_kne, r_hip, 0.090f, 0.112f, 10, c_suit, c_dark);
-        /* Heavy armored hip tasset */
+        vs = dv->vcount;
+        add_ellipsoid(dv,  0.080f, yh, 0.052f, 0.138f, 0.080f, 0.052f, 0.0f, 0.0f, 12, 6, c_boot, c_dark);
+        add_ellipsoid(dv, -0.025f, yh, 0.052f, 0.075f, 0.076f, 0.052f, 0.0f, 0.0f, 10, 5, c_boot, c_boot);
+        dv_tag_bone_range(dv, vs, b_foot, f0, f1, 0u);
+
+        vs = dv->vcount;
+        add_capsule_seg(dv, ank, kne, 0.074f, 0.086f, 10, c_dark, c_armor2);
+        add_ellipsoid(dv, 0.052f, yh, 0.245f, 0.056f, 0.080f, 0.138f, -0.04f, 0.0f, 10, 6, c_armor2, c_armor);
+        add_ellipsoid(dv, 0.068f, yh, 0.405f, 0.056f, 0.076f, 0.064f,  0.00f, 0.0f, 10, 5, c_dark, c_trim);
+        dv_tag_bone_range(dv, vs, b_shin, kne, ank, 0u);
+
+        vs = dv->vcount;
+        add_capsule_seg(dv, kne, hip, 0.088f, 0.110f, 10, c_suit, c_dark);
         {
-            float tc[3] = { 0.010f, -0.236f, 0.635f }, ts[3] = { 0.180f, 0.052f, 0.190f };
-            add_oriented_box(dv, tc, ts, 0.0f, 0.06f, c_armor2, 1.12f, 0.65f);
+            float tc[3] = { 0.010f, sy * 0.232f, 0.630f }, ts[3] = { 0.175f, 0.050f, 0.185f };
+            add_oriented_box(dv, tc, ts, 0.0f, 0.05f, c_armor2, 1.12f, 0.65f);
         }
+        dv_tag_bone_range(dv, vs, b_thigh, hip, kne, 0u);
     }
 
-    /* Left leg */
-    {
-        float l_ank[3] = { 0.055f, 0.168f, 0.090f };
-        float l_kne[3] = { 0.088f, 0.176f, 0.415f };
-        float l_hip[3] = { 0.020f, 0.150f, 0.720f };
-        add_ellipsoid(dv, 0.150f, 0.168f, 0.072f, 0.145f, 0.084f, 0.056f, 0.0f, 0.0f, 12, 6, c_boot, c_dark);
-        add_ellipsoid(dv, 0.032f, 0.168f, 0.072f, 0.080f, 0.080f, 0.056f, 0.0f, 0.0f, 10, 5, c_boot, c_boot);
-        add_capsule_seg(dv, l_ank, l_kne, 0.076f, 0.088f, 10, c_dark, c_armor2);
-        add_ellipsoid(dv, 0.108f, 0.174f, 0.255f, 0.058f, 0.082f, 0.142f, -0.08f, 0.0f, 10, 6, c_armor2, c_armor);
-        add_ellipsoid(dv, 0.136f, 0.178f, 0.420f, 0.058f, 0.078f, 0.066f, 0.0f, 0.0f, 10, 5, c_dark, c_trim);
-        add_capsule_seg(dv, l_kne, l_hip, 0.090f, 0.112f, 10, c_suit, c_dark);
-        {
-            float tc[3] = { 0.020f, 0.236f, 0.635f }, ts[3] = { 0.180f, 0.052f, 0.190f };
-            add_oriented_box(dv, tc, ts, 0.0f, 0.06f, c_armor2, 1.12f, 0.65f);
-        }
-    }
-
-    /* Broad heavy armored torso loft */
+    /* Broad heavy armored torso loft (pelvis < 0.755 -> smooth spine up to collar) */
+    vs = dv->vcount;
     {
         LoftRing torso[8] = {
             { 0.635f, 0.000f, 0.140f, 0.215f, 0.72f, c_suit[0],   c_suit[1],   c_suit[2]   },
@@ -1101,34 +1199,38 @@ static void build_enemy_mesh(DynVec *dv) {
             { 1.265f, 0.010f, 0.125f, 0.155f, 0.78f, c_dark[0],   c_dark[1],   c_dark[2]   }
         };
         add_loft(dv, torso, 8, 16, 1, 1);
-        /* Heavy front chest plate & glowing sternum slit */
-        {
-            float cp_c[3] = { 0.188f, 0.0f, 1.055f }, cp_s[3] = { 0.090f, 0.340f, 0.235f };
-            float gl_c[3] = { 0.236f, 0.0f, 1.080f }, gl_s[3] = { 0.018f, 0.090f, 0.028f };
-            add_oriented_box(dv, cp_c, cp_s, 0.0f, 0.12f, c_trim, 1.12f, 0.68f);
-            add_oriented_box(dv, gl_c, gl_s, 0.0f, 0.12f, c_glow, 1.05f, 0.90f);
-        }
-        /* Heavy waist pouches */
-        {
-            float p1c[3] = { 0.168f,  0.145f, 0.720f }, p1s[3] = { 0.08f, 0.10f, 0.11f };
-            float p2c[3] = { 0.168f, -0.145f, 0.720f }, p2s[3] = { 0.08f, 0.10f, 0.11f };
-            add_oriented_box(dv, p1c, p1s, -0.35f, 0.0f, c_boot, 1.12f, 0.65f);
-            add_oriented_box(dv, p2c, p2s,  0.35f, 0.0f, c_boot, 1.12f, 0.65f);
-        }
     }
+    dv_tag_bone_split_z(dv, vs, 0.755f, MK_BONE_PELVIS, 0.635f, MK_BONE_TORSO, 1.215f, 0u);
 
-    /* Heavy reactor backpack + dual exhaust vents */
+    /* Heavy waist pouches -> Pelvis */
+    vs = dv->vcount;
     {
+        float p1c[3] = { 0.168f,  0.145f, 0.720f }, p1s[3] = { 0.08f, 0.10f, 0.11f };
+        float p2c[3] = { 0.168f, -0.145f, 0.720f }, p2s[3] = { 0.08f, 0.10f, 0.11f };
+        add_oriented_box(dv, p1c, p1s, -0.35f, 0.0f, c_boot, 1.12f, 0.65f);
+        add_oriented_box(dv, p2c, p2s,  0.35f, 0.0f, c_boot, 1.12f, 0.65f);
+    }
+    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.65f, 0.76f, 0u);
+
+    /* Chest plate + heavy reactor backpack -> Upper Torso */
+    vs = dv->vcount;
+    {
+        float cp_c[3] = { 0.188f, 0.0f, 1.055f }, cp_s[3] = { 0.090f, 0.340f, 0.235f };
+        float gl_c[3] = { 0.236f, 0.0f, 1.080f }, gl_s[3] = { 0.018f, 0.090f, 0.028f };
         float pk_c[3] = { -0.215f, 0.0f, 1.015f }, pk_s[3] = { 0.195f, 0.320f, 0.355f };
         float v0a[3] = { -0.240f, -0.105f, 1.175f }, v0b[3] = { -0.255f, -0.105f, 1.295f };
         float v1a[3] = { -0.240f,  0.105f, 1.175f }, v1b[3] = { -0.255f,  0.105f, 1.295f };
+        add_oriented_box(dv, cp_c, cp_s, 0.0f, 0.12f, c_trim, 1.12f, 0.68f);
+        add_oriented_box(dv, gl_c, gl_s, 0.0f, 0.12f, c_glow, 1.05f, 0.90f);
         add_oriented_box(dv, pk_c, pk_s, 0.0f, -0.06f, c_dark, 1.12f, 0.65f);
         add_smooth_tube(dv, v0a, v0b, 0.045f, 0.036f, 8, 1, c_armor2, c_dark, 1, 1);
         add_smooth_tube(dv, v1a, v1b, 0.045f, 0.036f, 8, 1, c_armor2, c_dark, 1, 1);
         add_ellipsoid(dv, -0.315f, 0.0f, 1.030f, 0.024f, 0.075f, 0.038f, 0.0f, 0.0f, 8, 4, c_glow, c_glow);
     }
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.72f, 1.12f, 0u);
 
-    /* High blast collar, broader riot helmet, sculpted ridge, twin respirator canisters, visor slit */
+    /* Blast collar & riot helmet -> Head */
+    vs = dv->vcount;
     {
         float rl0[3] = { 0.120f,  0.105f, 1.295f }, rl1[3] = { 0.178f,  0.135f, 1.275f };
         float rr0[3] = { 0.120f, -0.105f, 1.295f }, rr1[3] = { 0.178f, -0.135f, 1.275f };
@@ -1140,36 +1242,50 @@ static void build_enemy_mesh(DynVec *dv) {
         add_smooth_tube(dv, rr0, rr1, 0.036f, 0.034f, 8, 1, c_dark, c_armor2, 1, 1);
         add_visor_arc(dv, 0.038f, 0.0f, 1.406f, 0.184f, 0.168f, 0.162f, -0.04f, 0.98f, -0.03f, 0.17f, 14, 3, c_glow);
     }
+    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.20f, 1.36f, 0u);
 
-    /* Oversized heavy pauldrons & thick armored arms holding heavy pulse rifle */
+    /* Heavy pauldrons & armored arms gripping forward-aligned pulse rifle */
     {
-        float r_sh[3] = { 0.025f, -0.295f, 1.105f }, r_el[3] = { 0.100f, -0.325f, 0.865f }, r_hd[3] = { 0.285f, -0.140f, 0.925f };
-        float l_sh[3] = { 0.030f,  0.295f, 1.105f }, l_el[3] = { 0.230f,  0.245f, 0.855f }, l_hd[3] = { 0.455f, -0.065f, 0.945f };
+        float r_sh[3] = { 0.025f, -0.295f, 1.105f }, r_el[3] = { 0.105f, -0.315f, 0.870f }, r_hd[3] = { 0.285f, -0.165f, 0.935f };
+        float l_sh[3] = { 0.030f,  0.295f, 1.105f }, l_el[3] = { 0.225f,  0.230f, 0.862f }, l_hd[3] = { 0.465f, -0.135f, 0.955f };
+
+        vs = dv->vcount;
         add_ellipsoid(dv, 0.022f, -0.312f, 1.122f, 0.145f, 0.125f, 0.125f, 0.0f,  0.32f, 12, 7, c_armor2, c_trim);
-        add_ellipsoid(dv, 0.028f,  0.312f, 1.122f, 0.145f, 0.125f, 0.125f, 0.0f, -0.32f, 12, 7, c_armor2, c_trim);
-        /* Shoulder hazard pips */
         add_ellipsoid(dv, 0.120f, -0.338f, 1.145f, 0.024f, 0.028f, 0.024f, 0.0f, 0.0f, 6, 4, c_glow, c_glow);
-        add_ellipsoid(dv, 0.126f,  0.338f, 1.145f, 0.024f, 0.028f, 0.024f, 0.0f, 0.0f, 6, 4, c_glow, c_glow);
         add_capsule_seg(dv, r_sh, r_el, 0.080f, 0.068f, 8, c_armor2, c_dark);
+        dv_tag_bone_range(dv, vs, MK_BONE_R_UPPER_ARM, r_sh, r_el, 1u);
+
+        vs = dv->vcount;
         add_capsule_seg(dv, r_el, r_hd, 0.066f, 0.052f, 8, c_armor2, c_boot);
+        dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 1u);
+
+        vs = dv->vcount;
+        add_ellipsoid(dv, 0.028f,  0.312f, 1.122f, 0.145f, 0.125f, 0.125f, 0.0f, -0.32f, 12, 7, c_armor2, c_trim);
+        add_ellipsoid(dv, 0.126f,  0.338f, 1.145f, 0.024f, 0.028f, 0.024f, 0.0f, 0.0f, 6, 4, c_glow, c_glow);
         add_capsule_seg(dv, l_sh, l_el, 0.080f, 0.068f, 8, c_armor2, c_dark);
+        dv_tag_bone_range(dv, vs, MK_BONE_L_UPPER_ARM, l_sh, l_el, 1u);
+
+        vs = dv->vcount;
         add_capsule_seg(dv, l_el, l_hd, 0.066f, 0.052f, 8, c_armor2, c_boot);
+        dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 1u);
     }
 
-    /* Heavy pulse rifle (bulky receiver, carry rail, drum mag, twin-vent shroud, compensator) */
+    /* Heavy pulse rifle aimed squarely forward (+X) -> Weapon bone */
+    vs = dv->vcount;
     {
-        float w_org[3] = { 0.270f, -0.140f, 0.960f };
-        float wy = 0.20f, wp = -0.04f;
-        add_weapon_box(dv, w_org, wy, wp, -0.145f, 0.0f,  0.006f, 0.195f, 0.056f, 0.098f, c_gun,  1.10f); /* Stock */
-        add_weapon_box(dv, w_org, wy, wp,  0.095f, 0.0f,  0.008f, 0.360f, 0.078f, 0.116f, c_gun,  1.15f); /* Receiver */
-        add_weapon_box(dv, w_org, wy, wp,  0.340f, 0.0f,  0.012f, 0.215f, 0.066f, 0.088f, c_gun2, 1.12f); /* Heavy shroud */
-        add_weapon_box(dv, w_org, wy, wp,  0.010f, 0.0f, -0.078f, 0.055f, 0.042f, 0.096f, c_gun,  1.05f); /* Grip */
-        add_weapon_tube(dv, w_org, wy, wp, 0.145f, 0.205f, 0.0f, -0.095f, 0.056f, 0.056f, 10, c_gun2);     /* Drum mag */
-        add_weapon_box(dv, w_org, wy, wp,  0.100f, 0.0f,  0.088f, 0.220f, 0.048f, 0.036f, c_gun2, 1.12f); /* Carry rail */
-        add_weapon_box(dv, w_org, wy, wp,  0.255f, 0.042f, 0.018f, 0.165f, 0.016f, 0.024f, c_glow, 1.05f);/* Pulse rail */
-        add_weapon_tube(dv, w_org, wy, wp, 0.435f, 0.625f, 0.0f, 0.014f, 0.027f, 0.024f, 8, c_gun2);      /* Heavy barrel */
-        add_weapon_box(dv, w_org, wy, wp,  0.605f, 0.0f,  0.014f, 0.075f, 0.052f, 0.062f, c_dark, 1.12f); /* Compensator */
+        float w_org[3] = { 0.270f, -0.165f, 0.972f };
+        float wy = 0.04f, wp = -0.02f;
+        add_weapon_box(dv, w_org, wy, wp, -0.145f, 0.0f,  0.006f, 0.195f, 0.056f, 0.098f, c_gun,  1.10f);
+        add_weapon_box(dv, w_org, wy, wp,  0.095f, 0.0f,  0.008f, 0.360f, 0.078f, 0.116f, c_gun,  1.15f);
+        add_weapon_box(dv, w_org, wy, wp,  0.340f, 0.0f,  0.012f, 0.215f, 0.066f, 0.088f, c_gun2, 1.12f);
+        add_weapon_box(dv, w_org, wy, wp,  0.010f, 0.0f, -0.078f, 0.055f, 0.042f, 0.096f, c_gun,  1.05f);
+        add_weapon_tube(dv, w_org, wy, wp, 0.145f, 0.205f, 0.0f, -0.095f, 0.056f, 0.056f, 10, c_gun2);
+        add_weapon_box(dv, w_org, wy, wp,  0.100f, 0.0f,  0.088f, 0.220f, 0.048f, 0.036f, c_gun2, 1.12f);
+        add_weapon_box(dv, w_org, wy, wp,  0.255f, 0.042f, 0.018f, 0.165f, 0.016f, 0.024f, c_glow, 1.05f);
+        add_weapon_tube(dv, w_org, wy, wp, 0.435f, 0.625f, 0.0f, 0.014f, 0.027f, 0.024f, 8, c_gun2);
+        add_weapon_box(dv, w_org, wy, wp,  0.605f, 0.0f,  0.014f, 0.075f, 0.052f, 0.062f, c_dark, 1.12f);
     }
+    dv_tag_bone_z(dv, vs, MK_BONE_WEAPON, 0.85f, 1.10f, 1u);
 }
 
 /* Sculpted arachnid xenomorph alien (facing +X, low menacing silhouette).
@@ -1486,10 +1602,8 @@ static void build_turret_mesh(DynVec *dv) {
     add_ellipsoid(dv, 0.17f, 0.0f, 0.675f, 0.048f, 0.055f, 0.042f, 0.0f, 0.0f, 10, 5, c_glow, c_glow);
 }
 
-/* Unarmed civilian / inmate silhouette (facing +X, zero weapon, bare head + short jacket). */
+/* Unarmed civilian / inmate silhouette (facing +X, grounded neutral skeleton). */
 static void build_civilian_mesh(DynVec *dv) {
-    const float c_base0[3] = { 0.11f, 0.12f, 0.14f };
-    const float c_base1[3] = { 0.21f, 0.23f, 0.26f };
     const float c_pant[3]  = { 0.28f, 0.30f, 0.33f };
     const float c_shoe[3]  = { 0.19f, 0.19f, 0.21f };
     const float c_shirt[3] = { 0.56f, 0.58f, 0.60f };
@@ -1497,22 +1611,36 @@ static void build_civilian_mesh(DynVec *dv) {
     const float c_skin[3]  = { 0.72f, 0.66f, 0.62f };
     const float c_hair[3]  = { 0.22f, 0.20f, 0.19f };
     const float c_belt[3]  = { 0.18f, 0.17f, 0.16f };
+    uint32_t vs;
 
-    add_bevel_plinth(dv, 0.0f, 0.0f, 0.00f, 0.030f, 0.34f, 0.30f, 16, c_base0, c_base1);
-
-    /* Relaxed standing legs */
+    /* Symmetrical grounded standing legs (yHip=0.130, L1=L2=0.32, sole flat on z=0.00) */
     for (int side = -1; side <= 1; side += 2) {
         float sy = (float)side;
-        float xo = (side > 0) ? 0.03f : -0.02f;
-        float ank[3] = { xo, sy * 0.125f, 0.075f };
-        float kne[3] = { xo + 0.02f, sy * 0.128f, 0.405f };
-        float hip[3] = { 0.0f, sy * 0.105f, 0.705f };
-        add_ellipsoid(dv, xo + 0.055f, sy * 0.125f, 0.062f, 0.115f, 0.062f, 0.044f, 0.0f, 0.0f, 10, 5, c_shoe, c_trim);
-        add_capsule_seg(dv, ank, kne, 0.058f, 0.068f, 8, c_pant, c_pant);
+        float yh = sy * 0.130f;
+        float ank[3] = { 0.000f, yh, 0.080f };
+        float kne[3] = { 0.010f, yh, 0.400f };
+        float hip[3] = { 0.000f, yh, 0.720f };
+        float f0[3]  = { -0.070f, yh, 0.044f }, f1[3] = { 0.170f, yh, 0.044f };
+        uint8_t b_foot  = (side > 0) ? MK_BONE_L_FOOT  : MK_BONE_R_FOOT;
+        uint8_t b_shin  = (side > 0) ? MK_BONE_L_SHIN  : MK_BONE_R_SHIN;
+        uint8_t b_thigh = (side > 0) ? MK_BONE_L_THIGH : MK_BONE_R_THIGH;
+
+        vs = dv->vcount;
+        add_ellipsoid(dv,  0.062f, yh, 0.044f, 0.112f, 0.060f, 0.044f, 0.0f, 0.0f, 10, 5, c_shoe, c_trim);
+        add_ellipsoid(dv, -0.020f, yh, 0.046f, 0.060f, 0.058f, 0.046f, 0.0f, 0.0f, 8, 4, c_shoe, c_shoe);
+        dv_tag_bone_range(dv, vs, b_foot, f0, f1, 0u);
+
+        vs = dv->vcount;
+        add_capsule_seg(dv, ank, kne, 0.056f, 0.068f, 8, c_pant, c_pant);
+        dv_tag_bone_range(dv, vs, b_shin, kne, ank, 0u);
+
+        vs = dv->vcount;
         add_capsule_seg(dv, kne, hip, 0.070f, 0.084f, 8, c_pant, c_trim);
+        dv_tag_bone_range(dv, vs, b_thigh, hip, kne, 0u);
     }
 
-    /* Simple work jacket torso loft + collar + belt */
+    /* Work jacket torso loft (pelvis < 0.755 -> smooth spine up to collar) */
+    vs = dv->vcount;
     {
         LoftRing torso[7] = {
             { 0.640f, 0.000f, 0.108f, 0.165f, 0.85f, c_pant[0],  c_pant[1],  c_pant[2]  },
@@ -1524,11 +1652,12 @@ static void build_civilian_mesh(DynVec *dv) {
             { 1.200f, 0.005f, 0.078f, 0.092f, 0.92f, c_trim[0],  c_trim[1],  c_trim[2]  }
         };
         add_loft(dv, torso, 7, 14, 1, 1);
-        /* Open lapel ridge */
         add_oriented_box(dv, (float[3]){ 0.130f, 0.0f, 0.985f }, (float[3]){ 0.032f, 0.110f, 0.275f }, 0.0f, 0.05f, c_trim, 1.08f, 0.78f);
     }
+    dv_tag_bone_split_z(dv, vs, 0.755f, MK_BONE_PELVIS, 0.640f, MK_BONE_TORSO, 1.180f, 0u);
 
-    /* Neck, bare head, cropped hair crown (clearly distinct from helmeted troops) */
+    /* Neck, bare head, cropped hair crown -> Head */
+    vs = dv->vcount;
     {
         float nk0[3] = { 0.0f, 0.0f, 1.18f }, nk1[3] = { 0.01f, 0.0f, 1.29f };
         add_smooth_tube(dv, nk0, nk1, 0.062f, 0.058f, 8, 1, c_skin, c_skin, 0, 1);
@@ -1536,24 +1665,31 @@ static void build_civilian_mesh(DynVec *dv) {
         add_ellipsoid(dv, -0.005f, 0.0f, 1.438f, 0.128f, 0.118f, 0.105f, -0.18f, 0.0f, 12, 7, c_hair, c_hair);
         add_ellipsoid(dv, -0.055f, 0.0f, 1.375f, 0.088f, 0.112f, 0.105f, 0.0f, 0.0f, 10, 6, c_hair, c_hair);
     }
+    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.18f, 1.34f, 0u);
 
-    /* Relaxed empty arms at sides */
+    /* Unarmed articulated arms at sides (flags=0 -> full anatomical counter-swing + elbow bend) */
     for (int side = -1; side <= 1; side += 2) {
         float sy = (float)side;
-        float sh[3] = { 0.012f, sy * 0.215f, 1.085f };
-        float el[3] = { 0.005f, sy * 0.242f, 0.840f };
-        float hd[3] = { 0.072f, sy * 0.218f, 0.655f };
+        float sh[3] = { 0.012f, sy * 0.215f, 1.080f };
+        float el[3] = { 0.005f, sy * 0.235f, 0.840f };
+        float hd[3] = { 0.048f, sy * 0.218f, 0.620f };
+        uint8_t b_ua = (side > 0) ? MK_BONE_L_UPPER_ARM : MK_BONE_R_UPPER_ARM;
+        uint8_t b_fa = (side > 0) ? MK_BONE_L_FOREARM   : MK_BONE_R_FOREARM;
+
+        vs = dv->vcount;
         add_ellipsoid(dv, sh[0], sh[1], sh[2], 0.072f, 0.064f, 0.072f, 0.0f, 0.0f, 10, 6, c_shirt, c_trim);
         add_capsule_seg(dv, sh, el, 0.058f, 0.048f, 8, c_shirt, c_trim);
+        dv_tag_bone_range(dv, vs, b_ua, sh, el, 0u);
+
+        vs = dv->vcount;
         add_capsule_seg(dv, el, hd, 0.046f, 0.036f, 8, c_shirt, c_trim);
         add_ellipsoid(dv, hd[0], hd[1], hd[2] - 0.02f, 0.040f, 0.034f, 0.048f, 0.0f, 0.0f, 8, 4, c_skin, c_skin);
+        dv_tag_bone_range(dv, vs, b_fa, el, hd, 0u);
     }
 }
 
-/* Long-coat clinic medic / archivist silhouette (facing +X, satchel + datapad, zero rifle). */
+/* Long-coat clinic medic / archivist silhouette (facing +X, full striding boots + swaying coat hem). */
 static void build_medic_mesh(DynVec *dv) {
-    const float c_base0[3] = { 0.11f, 0.12f, 0.14f };
-    const float c_base1[3] = { 0.21f, 0.23f, 0.26f };
     const float c_boot[3]  = { 0.20f, 0.22f, 0.25f };
     const float c_coat[3]  = { 0.64f, 0.66f, 0.68f };
     const float c_coat2[3] = { 0.48f, 0.51f, 0.54f };
@@ -1561,19 +1697,36 @@ static void build_medic_mesh(DynVec *dv) {
     const float c_skin[3]  = { 0.72f, 0.66f, 0.62f };
     const float c_hair[3]  = { 0.22f, 0.20f, 0.20f };
     const float c_glow[3]  = { 0.96f, 1.00f, 1.00f };
+    uint32_t vs;
 
-    add_bevel_plinth(dv, 0.0f, 0.0f, 0.00f, 0.030f, 0.35f, 0.31f, 16, c_base0, c_base1);
-
-    /* Boots under long flared clinic coat */
+    /* Full symmetrical legs beneath flared clinic coat (yHip=0.130, L1=L2=0.32, flat on z=0.00) */
     for (int side = -1; side <= 1; side += 2) {
         float sy = (float)side;
-        float ank[3] = { (side > 0) ? 0.04f : -0.02f, sy * 0.115f, 0.070f };
-        float kne[3] = { ank[0] + 0.01f, sy * 0.115f, 0.390f };
-        add_ellipsoid(dv, ank[0] + 0.055f, sy * 0.115f, 0.060f, 0.112f, 0.058f, 0.044f, 0.0f, 0.0f, 10, 5, c_boot, c_coat2);
+        float yh = sy * 0.130f;
+        float ank[3] = { 0.000f, yh, 0.080f };
+        float kne[3] = { 0.010f, yh, 0.400f };
+        float hip[3] = { 0.000f, yh, 0.720f };
+        float f0[3]  = { -0.068f, yh, 0.044f }, f1[3] = { 0.165f, yh, 0.044f };
+        uint8_t b_foot  = (side > 0) ? MK_BONE_L_FOOT  : MK_BONE_R_FOOT;
+        uint8_t b_shin  = (side > 0) ? MK_BONE_L_SHIN  : MK_BONE_R_SHIN;
+        uint8_t b_thigh = (side > 0) ? MK_BONE_L_THIGH : MK_BONE_R_THIGH;
+
+        vs = dv->vcount;
+        add_ellipsoid(dv,  0.060f, yh, 0.044f, 0.110f, 0.058f, 0.044f, 0.0f, 0.0f, 10, 5, c_boot, c_coat2);
+        add_ellipsoid(dv, -0.020f, yh, 0.045f, 0.056f, 0.054f, 0.045f, 0.0f, 0.0f, 8, 4, c_boot, c_boot);
+        dv_tag_bone_range(dv, vs, b_foot, f0, f1, 0u);
+
+        vs = dv->vcount;
         add_capsule_seg(dv, ank, kne, 0.052f, 0.062f, 8, c_boot, c_coat2);
+        dv_tag_bone_range(dv, vs, b_shin, kne, ank, 0u);
+
+        vs = dv->vcount;
+        add_capsule_seg(dv, kne, hip, 0.060f, 0.072f, 8, c_coat2, c_coat2);
+        dv_tag_bone_range(dv, vs, b_thigh, hip, kne, 0u);
     }
 
-    /* Flared long clinic coat from knees up to high scarf collar */
+    /* Flared long clinic coat: lower skirt (<0.745) -> Coat Hem cloth bone, upper -> Torso */
+    vs = dv->vcount;
     {
         LoftRing coat[8] = {
             { 0.340f, -0.005f, 0.215f, 0.260f, 0.68f, c_coat2[0], c_coat2[1], c_coat2[2] },
@@ -1587,16 +1740,20 @@ static void build_medic_mesh(DynVec *dv) {
         };
         add_loft(dv, coat, 8, 16, 1, 1);
     }
+    dv_tag_bone_split_z(dv, vs, 0.745f, MK_BONE_COAT_HEM, 0.340f, MK_BONE_TORSO, 1.185f, 2u);
 
-    /* Cross-body medical satchel on right hip + glowing cross emblem */
+    /* Cross-body medical satchel on right hip -> Pelvis */
+    vs = dv->vcount;
     {
         float sc[3] = { -0.03f, -0.235f, 0.665f }, ss[3] = { 0.20f, 0.12f, 0.22f };
         add_oriented_box(dv, sc, ss, 0.12f, -0.06f, c_bag, 1.08f, 0.70f);
         add_oriented_box(dv, (float[3]){ -0.03f, -0.300f, 0.675f }, (float[3]){ 0.095f, 0.018f, 0.028f }, 0.12f, 0.0f, c_glow, 1.05f, 0.95f);
         add_oriented_box(dv, (float[3]){ -0.03f, -0.300f, 0.675f }, (float[3]){ 0.028f, 0.018f, 0.095f }, 0.12f, 0.0f, c_glow, 1.05f, 0.95f);
     }
+    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.56f, 0.78f, 0u);
 
-    /* Head + tied-back bun + subtle clinic visor/glasses strip */
+    /* Head + tied-back bun + clinic visor -> Head */
+    vs = dv->vcount;
     {
         float nk0[3] = { 0.0f, 0.0f, 1.19f }, nk1[3] = { 0.01f, 0.0f, 1.29f };
         add_smooth_tube(dv, nk0, nk1, 0.060f, 0.056f, 8, 1, c_skin, c_skin, 0, 1);
@@ -1605,24 +1762,38 @@ static void build_medic_mesh(DynVec *dv) {
         add_ellipsoid(dv, -0.145f, 0.0f, 1.390f, 0.068f, 0.068f, 0.068f, 0.0f, 0.0f, 10, 6, c_hair, c_hair);
         add_oriented_box(dv, (float[3]){ 0.126f, 0.0f, 1.402f }, (float[3]){ 0.020f, 0.112f, 0.026f }, 0.0f, 0.0f, c_glow, 1.05f, 0.95f);
     }
+    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.19f, 1.35f, 0u);
 
-    /* Left arm raised holding glowing field datapad; right arm resting on satchel */
+    /* Left arm holding field datapad (flags=1 item-coupled); right arm free-swinging (flags=0) */
     {
         float l_sh[3] = { 0.015f,  0.220f, 1.080f }, l_el[3] = { 0.110f,  0.240f, 0.875f }, l_hd[3] = { 0.255f,  0.125f, 0.955f };
-        float r_sh[3] = { 0.010f, -0.220f, 1.080f }, r_el[3] = { -0.010f, -0.255f, 0.865f }, r_hd[3] = { 0.060f, -0.235f, 0.720f };
+        float r_sh[3] = { 0.010f, -0.220f, 1.080f }, r_el[3] = { 0.002f, -0.245f, 0.840f }, r_hd[3] = { 0.055f, -0.228f, 0.650f };
+
+        vs = dv->vcount;
         add_capsule_seg(dv, l_sh, l_el, 0.056f, 0.048f, 8, c_coat, c_coat2);
+        dv_tag_bone_range(dv, vs, MK_BONE_L_UPPER_ARM, l_sh, l_el, 1u);
+
+        vs = dv->vcount;
         add_capsule_seg(dv, l_el, l_hd, 0.046f, 0.036f, 8, c_coat, c_coat2);
-        add_capsule_seg(dv, r_sh, r_el, 0.056f, 0.048f, 8, c_coat, c_coat2);
-        add_capsule_seg(dv, r_el, r_hd, 0.046f, 0.036f, 8, c_coat, c_coat2);
+        dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 1u);
+
+        vs = dv->vcount;
         add_oriented_box(dv, (float[3]){ 0.305f, 0.110f, 0.995f }, (float[3]){ 0.115f, 0.145f, 0.024f }, -0.25f, -0.55f, c_bag, 1.08f, 0.75f);
         add_oriented_box(dv, (float[3]){ 0.312f, 0.112f, 1.010f }, (float[3]){ 0.088f, 0.112f, 0.014f }, -0.25f, -0.55f, c_glow, 1.05f, 0.95f);
+        dv_tag_bone_z(dv, vs, MK_BONE_WEAPON, 0.92f, 1.08f, 1u);
+
+        vs = dv->vcount;
+        add_capsule_seg(dv, r_sh, r_el, 0.056f, 0.048f, 8, c_coat, c_coat2);
+        dv_tag_bone_range(dv, vs, MK_BONE_R_UPPER_ARM, r_sh, r_el, 0u);
+
+        vs = dv->vcount;
+        add_capsule_seg(dv, r_el, r_hd, 0.046f, 0.036f, 8, c_coat, c_coat2);
+        dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 0u);
     }
 }
 
-/* Heavy-trenchcoat harbor trader / smuggler silhouette (facing +X, wide hat + pack, zero rifle). */
+/* Heavy-trenchcoat harbor trader / smuggler silhouette (facing +X, grounded neutral skeleton). */
 static void build_trader_mesh(DynVec *dv) {
-    const float c_base0[3] = { 0.11f, 0.12f, 0.14f };
-    const float c_base1[3] = { 0.21f, 0.23f, 0.26f };
     const float c_boot[3]  = { 0.18f, 0.18f, 0.20f };
     const float c_coat[3]  = { 0.44f, 0.42f, 0.46f };
     const float c_coat2[3] = { 0.30f, 0.29f, 0.32f };
@@ -1630,17 +1801,36 @@ static void build_trader_mesh(DynVec *dv) {
     const float c_skin[3]  = { 0.68f, 0.62f, 0.58f };
     const float c_hat[3]   = { 0.24f, 0.23f, 0.25f };
     const float c_glow[3]  = { 1.00f, 0.92f, 0.62f };
+    uint32_t vs;
 
-    add_bevel_plinth(dv, 0.0f, 0.0f, 0.00f, 0.030f, 0.38f, 0.34f, 16, c_base0, c_base1);
-
+    /* Symmetrical grounded boots & legs beneath heavy trenchcoat */
     for (int side = -1; side <= 1; side += 2) {
         float sy = (float)side;
-        float ank[3] = { (side > 0) ? 0.04f : -0.04f, sy * 0.135f, 0.072f };
-        add_ellipsoid(dv, ank[0] + 0.06f, sy * 0.135f, 0.064f, 0.125f, 0.068f, 0.048f, 0.0f, 0.0f, 10, 5, c_boot, c_coat2);
-        add_capsule_seg(dv, ank, (float[3]){ ank[0], sy * 0.135f, 0.36f }, 0.064f, 0.074f, 8, c_boot, c_coat2);
+        float yh = sy * 0.130f;
+        float ank[3] = { 0.000f, yh, 0.080f };
+        float kne[3] = { 0.010f, yh, 0.400f };
+        float hip[3] = { 0.000f, yh, 0.720f };
+        float f0[3]  = { -0.072f, yh, 0.048f }, f1[3] = { 0.180f, yh, 0.048f };
+        uint8_t b_foot  = (side > 0) ? MK_BONE_L_FOOT  : MK_BONE_R_FOOT;
+        uint8_t b_shin  = (side > 0) ? MK_BONE_L_SHIN  : MK_BONE_R_SHIN;
+        uint8_t b_thigh = (side > 0) ? MK_BONE_L_THIGH : MK_BONE_R_THIGH;
+
+        vs = dv->vcount;
+        add_ellipsoid(dv,  0.068f, yh, 0.048f, 0.122f, 0.066f, 0.048f, 0.0f, 0.0f, 10, 5, c_boot, c_coat2);
+        add_ellipsoid(dv, -0.022f, yh, 0.048f, 0.064f, 0.062f, 0.048f, 0.0f, 0.0f, 8, 4, c_boot, c_boot);
+        dv_tag_bone_range(dv, vs, b_foot, f0, f1, 0u);
+
+        vs = dv->vcount;
+        add_capsule_seg(dv, ank, kne, 0.062f, 0.072f, 8, c_boot, c_coat2);
+        dv_tag_bone_range(dv, vs, b_shin, kne, ank, 0u);
+
+        vs = dv->vcount;
+        add_capsule_seg(dv, kne, hip, 0.070f, 0.082f, 8, c_coat2, c_coat2);
+        dv_tag_bone_range(dv, vs, b_thigh, hip, kne, 0u);
     }
 
-    /* Broad heavy trenchcoat loft */
+    /* Broad heavy trenchcoat loft: lower (<0.745) -> Coat Hem, upper -> Torso */
+    vs = dv->vcount;
     {
         LoftRing coat[7] = {
             { 0.300f, -0.005f, 0.245f, 0.285f, 0.64f, c_coat2[0], c_coat2[1], c_coat2[2] },
@@ -1653,31 +1843,47 @@ static void build_trader_mesh(DynVec *dv) {
         };
         add_loft(dv, coat, 7, 16, 1, 1);
     }
+    dv_tag_bone_split_z(dv, vs, 0.745f, MK_BONE_COAT_HEM, 0.300f, MK_BONE_TORSO, 1.210f, 2u);
 
-    /* Bulging smuggler backpack + rolled tarp + glowing hip lantern */
+    /* Smuggler backpack + rolled tarp -> Upper Torso; hip lantern -> Pelvis */
+    vs = dv->vcount;
     {
         float pk[3] = { -0.255f, 0.0f, 0.960f }, ps[3] = { 0.240f, 0.340f, 0.440f };
         add_oriented_box(dv, pk, ps, 0.0f, -0.06f, c_pack, 1.08f, 0.68f);
         add_smooth_tube(dv, (float[3]){ -0.265f, -0.20f, 1.235f }, (float[3]){ -0.265f, 0.20f, 1.235f },
                         0.088f, 0.088f, 10, 2, c_coat2, c_pack, 1, 1);
-        add_ellipsoid(dv, 0.135f, 0.245f, 0.735f, 0.055f, 0.055f, 0.085f, 0.0f, 0.0f, 10, 6, c_glow, c_glow);
     }
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.72f, 1.14f, 0u);
 
-    /* Head + wide-brimmed harbor smuggler hat */
+    vs = dv->vcount;
+    add_ellipsoid(dv, 0.135f, 0.245f, 0.735f, 0.055f, 0.055f, 0.085f, 0.0f, 0.0f, 10, 6, c_glow, c_glow);
+    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.65f, 0.82f, 0u);
+
+    /* Head + wide-brimmed harbor smuggler hat -> Head */
+    vs = dv->vcount;
     {
         add_ellipsoid(dv, 0.025f, 0.0f, 1.370f, 0.132f, 0.122f, 0.138f, -0.05f, 0.0f, 12, 8, c_skin, c_skin);
         add_bevel_plinth(dv, 0.025f, 0.0f, 1.430f, 1.462f, 0.285f, 0.260f, 18, c_hat, c_coat2);
         add_ellipsoid(dv, 0.018f, 0.0f, 1.505f, 0.158f, 0.148f, 0.095f, -0.06f, 0.0f, 14, 7, c_hat, c_coat);
     }
+    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.22f, 1.42f, 0u);
 
-    /* Heavy coat sleeves tucked near belt */
+    /* Heavy coat sleeves (flags=0 -> natural arm swing) */
     for (int side = -1; side <= 1; side += 2) {
         float sy = (float)side;
         float sh[3] = { 0.020f, sy * 0.265f, 1.080f };
-        float el[3] = { 0.030f, sy * 0.295f, 0.855f };
-        float hd[3] = { 0.115f, sy * 0.235f, 0.715f };
+        float el[3] = { 0.025f, sy * 0.285f, 0.850f };
+        float hd[3] = { 0.085f, sy * 0.245f, 0.680f };
+        uint8_t b_ua = (side > 0) ? MK_BONE_L_UPPER_ARM : MK_BONE_R_UPPER_ARM;
+        uint8_t b_fa = (side > 0) ? MK_BONE_L_FOREARM   : MK_BONE_R_FOREARM;
+
+        vs = dv->vcount;
         add_capsule_seg(dv, sh, el, 0.072f, 0.064f, 8, c_coat, c_coat2);
+        dv_tag_bone_range(dv, vs, b_ua, sh, el, 0u);
+
+        vs = dv->vcount;
         add_capsule_seg(dv, el, hd, 0.060f, 0.048f, 8, c_coat, c_coat2);
+        dv_tag_bone_range(dv, vs, b_fa, el, hd, 0u);
     }
 }
 
@@ -1938,6 +2144,7 @@ static void build_mega_meshes(MK_Renderer *r) {
     glGenVertexArrays(1, &r->empty_vao);
     glGenVertexArrays(1, &r->mega_vao);
     glGenBuffers(1, &r->mega_vbo);
+    glGenBuffers(1, &r->mega_joint_vbo);
     glGenBuffers(1, &r->mega_ibo);
     glGenBuffers(1, &r->inst_vbo);
     if (r->use_mdi) {
@@ -1961,6 +2168,11 @@ static void build_mega_meshes(MK_Renderer *r) {
     glEnableVertexAttribArray(2);
     glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(MeshVert), (const void *)offsetof(MeshVert, r));
 
+    glBindBuffer(GL_ARRAY_BUFFER, r->mega_joint_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)dv.vcount * 4u), dv.joints, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(7);
+    glVertexAttribPointer(7, 4, GL_UNSIGNED_BYTE, GL_TRUE, 4, (const void *)0);
+
     glBindBuffer(GL_ARRAY_BUFFER, r->inst_vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)r->max_instances * sizeof(MK_Instance)), NULL, GL_DYNAMIC_DRAW);
 
@@ -1976,6 +2188,9 @@ static void build_mega_meshes(MK_Renderer *r) {
     glEnableVertexAttribArray(6);
     glVertexAttribPointer(6, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance), (const void *)offsetof(MK_Instance, height_q8));
     glVertexAttribDivisor(6, 1);
+    glEnableVertexAttribArray(8);
+    glVertexAttribPointer(8, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance), (const void *)offsetof(MK_Instance, entity_id));
+    glVertexAttribDivisor(8, 1);
 
     glBindVertexArray(0);
     dv_free(&dv);
@@ -2254,104 +2469,244 @@ static const char *TERRAIN_VS =
     "    gl_Position = uViewProj * vec4(aPos, 1.0);\n"
     "}\n";
 
-/* Shared GPU articulated vertex animation (uses packed MK_Instance.height_q8).
- * Legacy idle values (0 or 256) return immediately with zero deformation. */
-static const char *MK_INST_ANIM_GLSL =
+/* Shared GPU biomechanical vertex animation (split into C99-safe chunks < 3500 B).
+ * Uses location=7 (per-vertex bone/seg_t/weight/flags) and location=8 (per-instance
+ * packed twist/move_angle/clip/stride_q/action_t in sorted_inst.entity_id). */
+static const char *MK_INST_ANIM_GLSL_A =
+"layout(location=7) in vec4 aJoint;\n"
+"layout(location=8) in vec4 aInstAnim2;\n"
+"void mkRotX(inout vec3 p, inout vec3 n, vec3 piv, float a){\n"
+" float c=cos(a),s=sin(a);vec3 q=p-piv;\n"
+" p=vec3(q.x,c*q.y-s*q.z,s*q.y+c*q.z)+piv;\n"
+" n=vec3(n.x,c*n.y-s*n.z,s*n.y+c*n.z);}\n"
 "void mkRotY(inout vec3 p, inout vec3 n, vec3 piv, float a){\n"
-"float c=cos(a),s=sin(a);vec3 q=p-piv;\n"
-"p=vec3(c*q.x+s*q.z,q.y,-s*q.x+c*q.z)+piv;\n"
-"n=vec3(c*n.x+s*n.z,n.y,-s*n.x+c*n.z);}\n"
+" float c=cos(a),s=sin(a);vec3 q=p-piv;\n"
+" p=vec3(c*q.x+s*q.z,q.y,-s*q.x+c*q.z)+piv;\n"
+" n=vec3(c*n.x+s*n.z,n.y,-s*n.x+c*n.z);}\n"
 "void mkRotZ(inout vec3 p, inout vec3 n, vec3 piv, float a){\n"
-"float c=cos(a),s=sin(a);vec3 q=p-piv;\n"
-"p=vec3(c*q.x-s*q.y,s*q.x+c*q.y,q.z)+piv;\n"
-"n=vec3(c*n.x-s*n.y,s*n.x+c*n.y,n.z);}\n"
+" float c=cos(a),s=sin(a);vec3 q=p-piv;\n"
+" p=vec3(c*q.x-s*q.y,s*q.x+c*q.y,q.z)+piv;\n"
+" n=vec3(c*n.x-s*n.y,s*n.x+c*n.y,n.z);}\n"
+"vec3 mkRVZ(vec3 q, float a){float c=cos(a),s=sin(a);return vec3(c*q.x-s*q.y,s*q.x+c*q.y,q.z);}\n"
+"vec3 mkRVX(vec3 q, float a){float c=cos(a),s=sin(a);return vec3(q.x,c*q.y-s*q.z,s*q.y+c*q.z);}\n"
+"vec4 mkFootTgt(float u, float side, float yH, float Lc, float duty, vec2 uDir,\n"
+"               float walkW, float runW, float strfW, float crW, float cbtW, float dshW){\n"
+" vec3 idleA=vec3(side*(0.095*cbtW+0.025*(1.0-cbtW)), side*(yH+0.018*cbtW), 0.080);\n"
+" float halfS=0.5*duty*Lc, d, lift=0.0, fp=0.0;\n"
+" if(u<duty){\n"
+"  float s=u/duty;\n"
+"  d=(0.5-s)*duty*Lc;\n"
+"  if(s<0.14){fp=-0.22*(1.0-s/0.14);}\n"
+"  else if(s>0.78){float r=(s-0.78)/0.22; fp=0.34*r; lift=0.042*r;}\n"
+" }else{\n"
+"  float sw=(u-duty)/(1.0-duty);\n"
+"  float es=sw*sw*(3.0-2.0*sw);\n"
+"  d=mix(-halfS,halfS,es);\n"
+"  lift=sin(sw*3.14159265)*(0.092+0.088*runW);\n"
+"  fp=mix(0.34,-0.22,es);\n"
+" }\n"
+" float latPad=side*(0.048*strfW);\n"
+" float swClr=(u>=duty)?(sin(((u-duty)/(1.0-duty))*3.14159265)*0.036*strfW):0.0;\n"
+" vec3 walkA=vec3(uDir.x*d+swClr, side*yH+latPad+uDir.y*d, 0.080+lift);\n"
+" vec3 A=mix(idleA, walkA, walkW);\n"
+" float P=mix(0.0, fp*uDir.x, walkW);\n"
+" if(crW>0.01){\n"
+"  vec3 crA=(side>0.0)?vec3(0.165,yH+0.025,0.080):vec3(-0.245,-yH-0.015,0.105);\n"
+"  A=mix(A,crA,crW); P=mix(P,(side>0.0)?0.0:0.72,crW);\n"
+" }\n"
+" if(dshW>0.01){\n"
+"  vec3 daA=(side>0.0)?vec3(0.24,yH,0.11):vec3(-0.28,-yH,0.13);\n"
+"  A=mix(A,daA,dshW); P=mix(P,(side>0.0)?-0.18:0.42,dshW);\n"
+" }\n"
+" return vec4(A,P);\n"
+"}\n"
+"void mkLegIK(int sub, float side, float yH, vec3 H, vec4 At, float strfW, float crW, inout vec3 p, inout vec3 n){\n"
+" vec3 A=At.xyz; float fP=At.w;\n"
+" vec3 v=A-H; float vl=max(length(v),1e-4); vec3 dir=v/vl;\n"
+" float d=clamp(vl,0.10,0.634); vec3 Ae=H+dir*d;\n"
+" float h=sqrt(max(0.1024-0.25*d*d,0.0));\n"
+" vec3 pole=normalize(vec3(1.0, side*(0.13+0.12*strfW+0.10*crW), 0.05));\n"
+" vec3 pp=pole-dir*dot(pole,dir); float pl=length(pp);\n"
+" pp=(pl>1e-4)?(pp/pl):vec3(1.0,0.0,0.0);\n"
+" vec3 K=H+dir*(0.5*d)+pp*h;\n"
+" if(sub==2){\n"
+"  p=p-vec3(0.0,side*yH,0.080)+Ae;\n"
+"  mkRotY(p,n,Ae,fP);\n"
+"  p.z=max(p.z,0.002);\n"
+" }else{\n"
+"  vec3 P0=(sub==0)?H:K; vec3 P1=(sub==0)?K:Ae;\n"
+"  vec3 Pb=(sub==0)?vec3(0.0,side*yH,0.720):vec3(0.0,side*yH,0.400);\n"
+"  vec3 ez=normalize(P0-P1); vec3 ey=normalize(cross(ez,pp)); vec3 ex=cross(ey,ez);\n"
+"  vec3 rel=p-Pb;\n"
+"  p=P0+ex*rel.x+ey*rel.y+ez*rel.z;\n"
+"  n=ex*n.x+ey*n.y+ez*n.z;\n"
+" }\n"
+"}\n";
+
+static const char *MK_INST_ANIM_GLSL_B =
+"void mkApplyHumanoid(int mid, highp float raw, inout vec3 p, inout vec3 n){\n"
+" int bone=int(aJoint.x*255.0+0.5);\n"
+" if(bone==0)return;\n"
+" float segT=aJoint.y; int jFlg=int(aJoint.w*255.0+0.5);\n"
+" float twist=(aInstAnim2.x*255.0-128.0)*0.012368475;\n"
+" float mAng=(aInstAnim2.y*255.0-128.0)*0.024736950;\n"
+" highp float b2=floor(aInstAnim2.z*255.0+0.5);\n"
+" int clip=int(mod(b2,16.0)+0.1);\n"
+" float strideQ=floor(b2*0.0625);\n"
+" float actT=aInstAnim2.w;\n"
+" if((raw<0.5||abs(raw-256.0)<0.5)&&clip==0&&abs(twist)<0.01&&actT<0.01)return;\n"
+" highp float g01=mod(raw,256.0)*0.00390625;\n"
+" float ph=g01*6.2831853;\n"
+" highp float hi=floor(raw*0.00390625);\n"
+" float amp=mod(hi,64.0)*0.015873016;\n"
+" float act=floor(hi*0.015625);\n"
+" if(clip==0&&amp>0.14){clip=(act>0.5&&act<1.5)?7:((act>1.5&&act<2.5)?9:((act>2.5)?15:(amp>0.75?3:2)));}\n"
+" float crW=(clip==7)?max(actT,max(amp,0.45)):((act>0.5&&act<1.5)?amp:0.0);\n"
+" float dshW=(clip==15)?sin(clamp(actT,0.0,1.0)*3.14159265):((act>2.5)?amp:0.0);\n"
+" float walkW=smoothstep(0.11,0.25,amp)*(1.0-crW)*(1.0-dshW);\n"
+" float runW=clamp((strideQ-4.0)*0.10,0.0,1.0)*walkW;\n"
+" if(clip==3)runW=max(runW,0.55*walkW); else if(clip==4)runW=walkW;\n"
+" float strfW=smoothstep(0.50,0.85,abs(sin(mAng)))*step(abs(mAng),2.25)*walkW;\n"
+" if(clip==5)strfW=walkW;\n"
+" float cbtW=(clip==1||clip==5||clip==6||clip==8||clip==9||clip==10)?1.0:0.0;\n"
+" float aimLock=(clip==5||clip==6||clip==8||clip==9||clip==10)?1.0:0.0;\n"
+" float Lc=0.76+strideQ*0.04; float duty=0.56-strideQ*0.0106667;\n"
+" vec2 uDir=vec2(cos(mAng),sin(mAng));\n"
+" float sPh=sin(ph), cPh=cos(ph), c2Ph=cos(ph*2.0);\n"
+" float yH=(mid==2)?0.155:0.130;\n"
+" float pelZ=-0.024-0.032*walkW-0.022*runW+mix(-0.025,0.038,runW)*c2Ph*walkW-0.26*crW-0.16*dshW;\n"
+" float pelY=sPh*(0.026*walkW*(1.0-0.55*runW)*(1.0-0.6*strfW))+sPh*0.010*(1.0-walkW)*(1.0-crW);\n"
+" float pelX=0.02*walkW+0.04*runW+0.05*crW+0.12*dshW;\n"
+" float fwdF=clamp(abs(uDir.x),0.2,1.0);\n"
+" float pelYaw=-0.135*cPh*walkW*fwdF*(1.0-0.5*strfW)-0.14*cbtW*(1.0-walkW)-0.18*crW;\n"
+" float pelRoll=0.052*sPh*walkW*(1.0-0.4*strfW);\n"
+" float uPitch=0.02+0.08*cbtW*(1.0-walkW)+(0.08+0.16*runW+0.12*float(clip==4))*walkW+0.26*crW+0.44*dshW;\n"
+" float uRoll=-0.060*sPh*walkW-uDir.y*0.14*strfW;\n"
+" float clipYaw=0.0, hYaw=0.0, hPitch=-0.16*crW, hRoll=0.0;\n"
+" float wPitch=0.30*(1.0-cbtW)*(1.0-walkW)+0.05*cbtW*(1.0-walkW)+(0.22-0.11*runW)*walkW*(1.0-aimLock);\n"
+" float wYaw=0.26*(1.0-cbtW)*(1.0-walkW)+0.11*cbtW*(1.0-walkW)+(0.22+0.24*runW+0.10*cPh*runW)*walkW*(1.0-aimLock);\n"
+" vec3 wOff=vec3(-0.02*(1.0-cbtW)+0.02*aimLock, 0.04*(1.0-cbtW)*(1.0-aimLock)+0.04*runW*(1.0-aimLock), -0.06*(1.0-cbtW)*(1.0-aimLock)+0.02*crW);\n"
+" float thrArm=0.0, thrRel=0.0, healK=0.0, melK=0.0;\n";
+
+static const char *MK_INST_ANIM_GLSL_B2 =
+" if(clip==0&&walkW<0.1){hYaw=sin(ph*0.5)*0.15; clipYaw=cPh*0.03;}\n"
+" else if(clip==6){uPitch=-0.07; hPitch=0.12; wPitch=0.0; wYaw=0.0; wOff=vec3(0.02,0.0,0.03);}\n"
+" else if(clip==8){uPitch=0.14; hRoll=-0.09; hPitch=0.07; wPitch=0.0; wYaw=0.0; wOff=vec3(0.03,0.01,0.05);}\n"
+" else if(clip==9){float k=sin(min(actT*4.5,1.0)*1.5708)*exp(-actT*3.8);\n"
+"  uPitch=0.13-0.12*k; clipYaw=-0.08*k; wPitch=-0.18*k; wYaw=0.0; wOff=vec3(0.03-0.085*k,0.01,0.05+0.028*k);}\n"
+" else if(clip==10){float k=(0.55+0.45*sin(actT*28.0))*(1.0-0.25*actT);\n"
+"  uPitch=0.15-0.09*k; clipYaw=-0.06*k; wPitch=-0.13*k; wYaw=0.0; wOff=vec3(0.03-0.07*k,0.01,0.05+0.02*k);}\n"
+" else if(clip==11){float t=actT;\n"
+"  float w=(t<0.30)?(-t/0.30):((t<0.58)?mix(-1.0,1.0,(t-0.30)/0.28):mix(1.0,0.0,(t-0.58)/0.42));\n"
+"  melK=w; clipYaw=0.78*w; uPitch+=0.22*w; wOff.x+=max(0.0,w)*0.18;}\n"
+" else if(clip==12){float t=actT;\n"
+"  if(t<0.38){float u=t/0.38; thrArm=2.25*u; thrRel=-1.10*u; clipYaw=-0.52*u; uPitch-=0.14*u;}\n"
+"  else if(t<0.62){float u=(t-0.38)/0.24; thrArm=mix(2.25,4.95,u); thrRel=mix(-1.10,-0.25,u); clipYaw=mix(-0.52,0.58,u); uPitch+=mix(-0.14,0.24,u);}\n"
+"  else{float u=(t-0.62)/0.38; thrArm=mix(-1.33,0.0,u); thrRel=-0.25*(1.0-u); clipYaw=0.58*(1.0-u); uPitch+=0.24*(1.0-u);}\n"
+"  wPitch=0.34; wYaw=0.24; wOff=vec3(-0.02,0.05,-0.07);}\n"
+" else if(clip==13){float k=sin(min(actT*3.8,1.0)*1.5708)*(1.0-actT);\n"
+"  pelZ-=0.07*k; uPitch-=0.28*k; clipYaw+=0.26*k; uRoll+=0.12*k; hPitch-=0.22*k; wPitch-=0.20*k;}\n"
+" else if(clip==14){healK=sin(actT*3.14159265);\n"
+"  pelZ-=0.08*healK; uPitch+=0.34*healK; hPitch+=0.18*healK; wPitch=0.46*healK; wOff=vec3(0.10*healK,0.03*healK,-0.12*healK);}\n"
+" vec3 pelOff=vec3(pelX,pelY,pelZ);\n"
+" float uYaw=(twist-pelYaw)+cPh*(0.17*walkW+0.14*runW)*fwdF*(1.0-0.75*aimLock)+clipYaw;\n"
+" if(bone>=4&&bone<=9){\n"
+"  float side=(bone<=6)?1.0:-1.0; int sub=(bone<=6)?(bone-4):(bone-7);\n"
+"  float uLeg=fract(g01+((side>0.0)?0.0:0.5));\n"
+"  vec3 H=vec3(0.0,0.0,0.72)+pelOff+mkRVZ(mkRVX(vec3(0.0,side*yH,0.0),pelRoll),pelYaw);\n"
+"  vec4 At=mkFootTgt(uLeg,side,yH,Lc,duty,uDir,walkW,runW,strfW,crW,cbtW,dshW);\n"
+"  mkLegIK(sub,side,yH,H,At,strfW,crW,p,n);\n"
+"  return;\n"
+" }\n"
+" if(bone==1){\n"
+"  mkRotX(p,n,vec3(0.0,0.0,0.72),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.72),pelYaw); p+=pelOff; return;\n"
+" }\n"
+" if(bone==15){\n"
+"  float hem=segT*segT; float sd=(p.y>=0.0)?1.0:-1.0;\n"
+"  mkRotX(p,n,vec3(0.0,0.0,0.72),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.72),pelYaw); p+=pelOff;\n"
+"  p.x+=(cPh*0.11*sd*uDir.x-0.05*uDir.x)*walkW*hem-0.14*crW*hem;\n"
+"  p.y+=(cPh*0.08*sd*uDir.y-0.03*uDir.y)*walkW*hem;\n"
+"  p.z=max(p.z,0.05+0.04*walkW*hem);\n"
+"  return;\n"
+" }\n"
+" float spT=(bone==2)?smoothstep(0.0,0.88,segT):1.0;\n"
+" if(bone==2||bone==3){\n"
+"  float br=sPh*(0.011+0.008*cbtW)*(1.0-walkW);\n"
+"  p.z+=br*spT; p.x+=br*0.35*spT;\n"
+" }\n"
+" if(bone==3){\n"
+"  float hw=smoothstep(0.05,0.65,segT);\n"
+"  mkRotX(p,n,vec3(0.015,0.0,1.22),hRoll*hw);\n"
+"  mkRotY(p,n,vec3(0.015,0.0,1.22),(hPitch-uPitch*0.42)*hw);\n"
+"  mkRotZ(p,n,vec3(0.015,0.0,1.22),hYaw*hw);\n"
+" }else if(bone>=10&&bone<=14){\n"
+"  float side=(bone==10||bone==11)?1.0:-1.0;\n"
+"  if(jFlg==1&&!(clip==12&&side<0.0)){\n"
+"   float mS=(mid==14)?0.25:1.0;\n"
+"   float aw=(bone==10||bone==12)?smoothstep(0.05,0.95,segT):1.0;\n"
+"   vec3 wPiv=(mid==14)?vec3(0.05,0.08,1.04):vec3(0.05,-0.07,1.04);\n"
+"   mkRotY(p,n,wPiv,wPitch*mS*aw); mkRotZ(p,n,wPiv,wYaw*mS*aw); p+=wOff*(mS*aw);\n"
+"  }else if(bone!=14){\n"
+"   float ySh=(mid==15)?0.265:((mid==2)?0.295:((mid==1)?0.255:0.215));\n"
+"   vec3 shP=vec3(0.015,side*ySh,1.080); vec3 elP=vec3(0.010,side*(ySh+0.020),0.845);\n"
+"   float shA=side*cPh*(0.42+0.56*runW)*walkW*(1.0-0.6*strfW)+0.06*sPh*(1.0-walkW);\n"
+"   float elA=-(0.16+max(0.0,-shA)*0.68+0.78*runW)*walkW-0.12*(1.0-walkW);\n"
+"   if(clip==12&&side<0.0){shA=thrArm; elA=thrRel*((jFlg==1)?0.35:1.0);}\n"
+"   else if(clip==11&&side<0.0){shA=-1.15*max(0.0,melK)+0.65*max(0.0,-melK); elA=-0.65;}\n"
+"   else if(clip==14){shA=-0.82*healK; elA=-0.58*healK;}\n"
+"   if(bone==11||bone==13){mkRotY(p,n,elP,elA);}\n"
+"   mkRotY(p,n,shP,shA);\n"
+"  }\n"
+" }\n"
+" vec3 wP=vec3(0.0,0.0,0.755);\n"
+" mkRotX(p,n,wP,uRoll*spT); mkRotY(p,n,wP,uPitch*spT); mkRotZ(p,n,wP,uYaw*spT);\n"
+" mkRotX(p,n,vec3(0.0,0.0,0.72),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.72),pelYaw); p+=pelOff;\n"
+"}\n";
+
+static const char *MK_INST_ANIM_GLSL_C =
 "void mkApplyAnim(int mid, highp float an, inout vec3 p, inout vec3 n){\n"
-"highp float raw=floor(an*65535.0+0.5);\n"
-"if(raw<0.5||abs(raw-256.0)<0.5)return;\n"
-"highp float ph=mod(raw,256.0)*0.0245436926;\n"
-"highp float hi=floor(raw*0.00390625);\n"
-"float amp=mod(hi,64.0)*0.015873016;\n"
-"float act=floor(hi*0.015625);\n"
-"if(mid==1||mid==2||mid==13||mid==14||mid==15){\n"
-"float isCrouch=(act>0.5&&act<1.5)?1.0:0.0;\n"
-"float wa=(act<0.5||act>1.5)?((act>2.5)?0.25:amp):0.0;\n"
-"float stride=smoothstep(0.11,0.28,wa);\n"
-"float sPh=sin(ph), cPh=cos(ph);\n"
-"if(isCrouch>0.5){\n"
-"if(p.z>0.04){\n"
-"float kW=smoothstep(0.05,0.45,p.z);\n"
-"p.z-=0.16*amp*kW;\n"
-"if(p.z>0.52)mkRotY(p,n,vec3(0.0,0.0,0.56),0.26*amp);\n"
-"else p.x+=0.08*amp*smoothstep(0.05,0.38,p.z);\n"
-"}\n"
-"}else if(stride<0.02){\n"
-"/* Natural idle breathing, weight shift & slow head lookout */\n"
-"float br=sPh*0.018;\n"
-"if(p.z>0.72){p.z+=br*smoothstep(0.72,1.10,p.z);p.x+=br*0.45*smoothstep(0.75,1.08,p.z);}\n"
-"if(p.z>1.22){mkRotZ(p,n,vec3(0.01,0.0,1.28),sin(ph*0.5)*0.16);}\n"
-"if(p.z>0.68){mkRotZ(p,n,vec3(0.0,0.0,0.72),cPh*0.032);}\n"
-"}else{\n"
-"float sw=wa*stride;\n"
-"if(p.z>0.04&&p.z<0.74){\n"
-"float sd=(p.y>=0.0)?1.0:-1.0;\n"
-"if(mid==14||mid==15){\n"
-"/* Flared coat hem sway + subtle boot step */\n"
-"float hem=smoothstep(0.74,0.32,p.z);\n"
-"p.x+=sPh*0.095*sw*sd*hem;p.y+=cPh*0.025*sw*hem;\n"
-"p.z=max(p.z,0.032+max(0.0,sPh*sd)*0.06*sw*hem);\n"
-"}else{\n"
-"float lw=smoothstep(0.74,0.54,p.z)*smoothstep(0.02,0.07,abs(p.y));\n"
-"mkRotY(p,n,vec3(0.0,sd*0.13,0.72),sPh*0.54*sw*sd*lw);\n"
-"p.z=max(p.z,0.032+max(0.0,sPh*sd)*0.095*sw*lw);\n"
-"}\n"
-"}else if(p.z>=0.70){\n"
-"p.z+=abs(sPh)*0.052*sw;\n"
-"mkRotY(p,n,vec3(0.0,0.0,0.74),0.14*sw+((act>2.5)?0.28*amp:0.0));\n"
-"mkRotZ(p,n,vec3(0.0,0.0,0.74),-sPh*0.12*sw);\n"
-"if(mid==13&&abs(p.y)>0.16&&p.z<1.12){\n"
-"float asd=(p.y>=0.0)?1.0:-1.0;\n"
-"float aw=smoothstep(0.16,0.22,abs(p.y))*smoothstep(1.12,0.92,p.z);\n"
-"mkRotY(p,n,vec3(0.01,asd*0.22,1.08),-sPh*0.44*sw*asd*aw);\n"
-"}\n"
-"}\n"
-"}\n"
-"if(act>1.5&&act<2.5&&p.z>0.74){\n"
-"float k=0.5+0.5*sin(ph*2.0);\n"
-"mkRotY(p,n,vec3(0.0,0.0,0.74),-0.10*k*amp);\n"
-"if(p.x>0.12){p.x-=0.11*k*amp;p.z+=0.032*k*amp;}\n"
-"}\n"
-"}else if(mid==7){\n"
-"if(act>0.5&&act<1.5){\n"
-"float u=mod(raw,256.0)*0.003921569;\n"
-"float r=(u<0.62)?(u/0.62):((u<0.80)?mix(1.0,-0.75,(u-0.62)/0.18):mix(-0.75,0.0,(u-0.80)/0.20));\n"
-"float lg=(u<0.62)?(-0.12*r):((u<0.80)?mix(-0.12,0.42,(u-0.62)/0.18):mix(0.42,0.0,(u-0.80)/0.20));\n"
-"mkRotY(p,n,vec3(-0.12,0.0,0.28),-0.45*r*amp);\n"
-"p.x+=lg*amp;p.z+=max(0.0,r)*0.16*amp;\n"
-"}else{\n"
-"float lw=smoothstep(0.16,0.29,abs(p.y));\n"
-"float g=(p.x>0.10?0.0:(p.x<-0.10?0.0:1.0));\n"
-"if(p.y<0.0)g=1.0-g;\n"
-"float lp=ph+g*3.14159265;\n"
-"p.x+=sin(lp)*0.15*amp*lw;p.z+=max(0.0,cos(lp))*0.12*amp*lw;\n"
-"p.z+=abs(sin(ph))*0.045*amp*(1.0-lw);\n"
-"if(p.x<-0.18)p.y+=sin(ph)*0.04*amp*(1.0-lw);\n"
-"}}else if(mid==8){\n"
-"if(act>0.5&&act<1.5){\n"
-"float u=mod(raw,256.0)*0.003921569;\n"
-"float lf=(u<0.65)?(u/0.65):((u<0.82)?mix(1.0,-0.85,(u-0.65)/0.17):mix(-0.85,0.0,(u-0.82)/0.18));\n"
-"float aw=smoothstep(0.24,0.42,abs(p.y))*smoothstep(0.55,0.90,p.z);\n"
-"mkRotY(p,n,vec3(0.0,0.0,0.72),-0.34*lf*amp);\n"
-"p.z+=lf*0.34*amp*aw;p.x+=max(0.0,-lf)*0.42*amp*aw;\n"
-"}else if(p.z>0.04){\n"
-"if(p.z<0.78){\n"
-"float sd=(p.y>=0.0)?1.0:-1.0;float lw=smoothstep(0.80,0.58,p.z);\n"
-"mkRotY(p,n,vec3(0.0,sd*0.24,0.78),sin(ph)*0.40*amp*sd*lw);\n"
-"p.z=max(p.z,0.032+max(0.0,sin(ph)*sd)*0.08*amp*lw);\n"
-"}else{p.z+=abs(sin(ph))*0.075*amp;mkRotY(p,n,vec3(0.0,0.0,0.80),0.10*amp);}\n"
-"}}else if(mid==10){\n"
-"float pl=sin(ph)*0.07*amp+((act>0.5&&act<1.5)?0.16*amp:0.0);\n"
-"p.xy*=(1.0+pl*smoothstep(0.05,0.45,p.z));p.z*=(1.0+pl*0.75);\n"
-"}}\n";
+" highp float raw=floor(an*65535.0+0.5);\n"
+" if(mid==1||mid==2||mid==13||mid==14||mid==15){mkApplyHumanoid(mid,raw,p,n);return;}\n"
+" if(raw<0.5||abs(raw-256.0)<0.5)return;\n"
+" highp float ph=mod(raw,256.0)*0.0245436926;\n"
+" highp float hi=floor(raw*0.00390625);\n"
+" float amp=mod(hi,64.0)*0.015873016;\n"
+" float act=floor(hi*0.015625);\n"
+" if(mid==7){\n"
+"  if(act>0.5&&act<1.5){\n"
+"   float u=mod(raw,256.0)*0.003921569;\n"
+"   float r=(u<0.62)?(u/0.62):((u<0.80)?mix(1.0,-0.75,(u-0.62)/0.18):mix(-0.75,0.0,(u-0.80)/0.20));\n"
+"   float lg=(u<0.62)?(-0.12*r):((u<0.80)?mix(-0.12,0.42,(u-0.62)/0.18):mix(0.42,0.0,(u-0.80)/0.20));\n"
+"   mkRotY(p,n,vec3(-0.12,0.0,0.28),-0.45*r*amp);\n"
+"   p.x+=lg*amp; p.z+=max(0.0,r)*0.16*amp;\n"
+"  }else{\n"
+"   float lw=smoothstep(0.16,0.29,abs(p.y));\n"
+"   float g=(p.x>0.10?0.0:(p.x<-0.10?0.0:1.0));\n"
+"   if(p.y<0.0)g=1.0-g;\n"
+"   float lp=ph+g*3.14159265;\n"
+"   p.x+=sin(lp)*0.15*amp*lw; p.z+=max(0.0,cos(lp))*0.12*amp*lw;\n"
+"   p.z+=abs(sin(ph))*0.045*amp*(1.0-lw);\n"
+"   if(p.x<-0.18)p.y+=sin(ph)*0.04*amp*(1.0-lw);\n"
+"  }\n"
+" }else if(mid==8){\n"
+"  if(act>0.5&&act<1.5){\n"
+"   float u=mod(raw,256.0)*0.003921569;\n"
+"   float lf=(u<0.65)?(u/0.65):((u<0.82)?mix(1.0,-0.85,(u-0.65)/0.17):mix(-0.85,0.0,(u-0.82)/0.18));\n"
+"   float aw=smoothstep(0.24,0.42,abs(p.y))*smoothstep(0.55,0.90,p.z);\n"
+"   mkRotY(p,n,vec3(0.0,0.0,0.72),-0.34*lf*amp);\n"
+"   p.z+=lf*0.34*amp*aw; p.x+=max(0.0,-lf)*0.42*amp*aw;\n"
+"  }else if(p.z>0.04){\n"
+"   if(p.z<0.78){\n"
+"    float sd=(p.y>=0.0)?1.0:-1.0; float lw=smoothstep(0.80,0.58,p.z);\n"
+"    mkRotY(p,n,vec3(0.0,sd*0.24,0.78),sin(ph)*0.40*amp*sd*lw);\n"
+"    p.z=max(p.z,0.032+max(0.0,sin(ph)*sd)*0.08*amp*lw);\n"
+"   }else{p.z+=abs(sin(ph))*0.075*amp; mkRotY(p,n,vec3(0.0,0.0,0.80),0.10*amp);}\n"
+"  }\n"
+" }else if(mid==10){\n"
+"  float pl=sin(ph)*0.07*amp+((act>0.5&&act<1.5)?0.16*amp:0.0);\n"
+"  p.xy*=(1.0+pl*smoothstep(0.05,0.45,p.z)); p.z*=(1.0+pl*0.75);\n"
+" }\n"
+"}\n";
 
 static const char *INST_VS =
     "layout(location=0) in vec3 aPos;\n"
@@ -2561,15 +2916,15 @@ static const char *ZONLY_FS =
     "#version 300 es\n"
     "void main() {}\n";
 
-static GLuint compile_shader_parts(GLenum type, const char *hdr, const char *src, const char *src2, int quiet) {
+static GLuint compile_shader_vec(GLenum type, const char *const *parts, GLsizei count, int quiet) {
     GLuint s = glCreateShader(type);
-    const char *parts[3];
+    const char *non_null[8];
     GLsizei n = 0;
     GLint ok = 0;
-    if (hdr)  parts[n++] = hdr;
-    if (src)  parts[n++] = src;
-    if (src2) parts[n++] = src2;
-    glShaderSource(s, n, parts, NULL);
+    for (GLsizei i = 0; i < count && n < 8; ++i) {
+        if (parts[i]) non_null[n++] = parts[i];
+    }
+    glShaderSource(s, n, non_null, NULL);
     glCompileShader(s);
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok) {
@@ -2582,10 +2937,12 @@ static GLuint compile_shader_parts(GLenum type, const char *hdr, const char *src
     return s;
 }
 
-static GLuint link_program_vs2_fs2(const char *vs_hdr, const char *vs_src, const char *vs_src2,
-                                  const char *fs_hdr, const char *fs_src, const char *fs_src2, int quiet) {
-    GLuint vs = compile_shader_parts(GL_VERTEX_SHADER, vs_hdr, vs_src, vs_src2, quiet);
-    GLuint fs = compile_shader_parts(GL_FRAGMENT_SHADER, fs_hdr, fs_src, fs_src2, quiet);
+static GLuint compile_shader_parts(GLenum type, const char *hdr, const char *src, const char *src2, int quiet) {
+    const char *parts[3] = { hdr, src, src2 };
+    return compile_shader_vec(type, parts, 3, quiet);
+}
+
+static GLuint link_program_shaders(GLuint vs, GLuint fs, int quiet) {
     GLuint p;
     GLint ok = 0;
     if (!vs || !fs) {
@@ -2608,6 +2965,23 @@ static GLuint link_program_vs2_fs2(const char *vs_hdr, const char *vs_src, const
         return 0;
     }
     return p;
+}
+
+static GLuint link_inst_program(const char *vs_hdr, const char *vs_body,
+                                const char *fs_hdr, const char *fs_src, int quiet) {
+    const char *vp[6] = { vs_hdr, MK_INST_ANIM_GLSL_A, MK_INST_ANIM_GLSL_B,
+                          MK_INST_ANIM_GLSL_B2, MK_INST_ANIM_GLSL_C, vs_body };
+    const char *fp[2] = { fs_hdr, fs_src };
+    GLuint vs = compile_shader_vec(GL_VERTEX_SHADER, vp, 6, quiet);
+    GLuint fs = compile_shader_vec(GL_FRAGMENT_SHADER, fp, 2, quiet);
+    return link_program_shaders(vs, fs, quiet);
+}
+
+static GLuint link_program_vs2_fs2(const char *vs_hdr, const char *vs_src, const char *vs_src2,
+                                  const char *fs_hdr, const char *fs_src, const char *fs_src2, int quiet) {
+    GLuint vs = compile_shader_parts(GL_VERTEX_SHADER, vs_hdr, vs_src, vs_src2, quiet);
+    GLuint fs = compile_shader_parts(GL_FRAGMENT_SHADER, fs_hdr, fs_src, fs_src2, quiet);
+    return link_program_shaders(vs, fs, quiet);
 }
 
 static GLuint link_program_hdr2_fs2(const char *vs_hdr, const char *vs_src, const char *fs_hdr, const char *fs_src, const char *fs_src2, int quiet) {
@@ -2776,7 +3150,7 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
     }
 
     r->fwd_terrain_prog = link_program_hdr2_fs2(NULL, TERRAIN_VS, NULL, FWD_TERRAIN_FS, FWD_TERRAIN_FS_B, 0);
-    r->fwd_inst_prog    = link_program_vs2_fs2("#version 300 es\n", MK_INST_ANIM_GLSL, INST_VS, NULL, FWD_INST_FS, NULL, 0);
+    r->fwd_inst_prog    = link_inst_program("#version 300 es\n", INST_VS, NULL, FWD_INST_FS, 0);
     if (!r->fwd_terrain_prog || !r->fwd_inst_prog) {
         mk_renderer_destroy(r);
         return NULL;
@@ -2785,7 +3159,7 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
     fetch_uniforms(r->fwd_inst_prog, &r->fi_u);
 
     r->zonly_terrain_prog = link_program(ZONLY_TERRAIN_VS, ZONLY_FS, 0);
-    r->zonly_inst_prog    = link_program_vs2_fs2("#version 300 es\n", MK_INST_ANIM_GLSL, ZONLY_INST_VS, NULL, ZONLY_FS, NULL, 0);
+    r->zonly_inst_prog    = link_inst_program("#version 300 es\n", ZONLY_INST_VS, NULL, ZONLY_FS, 0);
     if (r->zonly_terrain_prog && r->zonly_inst_prog) {
         r->zt_uViewProj = glGetUniformLocation(r->zonly_terrain_prog, "uViewProj");
         r->zi_uViewProj = glGetUniformLocation(r->zonly_inst_prog, "uViewProj");
@@ -2799,11 +3173,11 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         const char *hdr_g4_sh = "#version 300 es\n#define MK_TOP4 1\n#define MK_SHADOWS 1\n";
 
         r->amd_terrain_prog    = link_program_hdr2_fs2(hdr_g8, AMD_IGPU_TERRAIN_VS, hdr_g8, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, 0);
-        r->amd_inst_prog       = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, AMD_IGPU_INST_VS, hdr_g8, AMD_IGPU_INST_FS, NULL, 0);
+        r->amd_inst_prog       = link_inst_program(hdr_g8, AMD_IGPU_INST_VS, hdr_g8, AMD_IGPU_INST_FS, 0);
         r->amd_terrain_g4_prog = link_program_hdr2_fs2(hdr_g8, AMD_IGPU_TERRAIN_VS, hdr_g4, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, 0);
-        r->amd_inst_g4_prog    = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, AMD_IGPU_INST_VS, hdr_g4, AMD_IGPU_INST_FS, NULL, 0);
+        r->amd_inst_g4_prog    = link_inst_program(hdr_g8, AMD_IGPU_INST_VS, hdr_g4, AMD_IGPU_INST_FS, 0);
         r->amd_terrain_sh_prog = link_program_hdr2_fs2(hdr_sh, AMD_IGPU_TERRAIN_VS, hdr_sh, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, 0);
-        r->amd_inst_sh_prog    = link_program_vs2_fs2(hdr_sh, MK_INST_ANIM_GLSL, AMD_IGPU_INST_VS, hdr_sh, AMD_IGPU_INST_FS, NULL, 0);
+        r->amd_inst_sh_prog    = link_inst_program(hdr_sh, AMD_IGPU_INST_VS, hdr_sh, AMD_IGPU_INST_FS, 0);
         if (r->amd_terrain_prog && r->amd_inst_prog) {
             fetch_uniforms(r->amd_terrain_prog, &r->at_u);
             fetch_uniforms(r->amd_inst_prog, &r->ai_u);
@@ -2816,13 +3190,13 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         if (r->amd_inst_sh_prog)    fetch_uniforms(r->amd_inst_sh_prog,    &r->ai_sh_u);
 
         r->mali_terrain_prog       = link_program_hdr2_fs2(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g8, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
-        r->mali_inst_prog          = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, MALI_FWD_INST_VS, hdr_g8, MALI_FWD_INST_FS, NULL, 0);
+        r->mali_inst_prog          = link_inst_program(hdr_g8, MALI_FWD_INST_VS, hdr_g8, MALI_FWD_INST_FS, 0);
         r->mali_terrain_g4_prog    = link_program_hdr2_fs2(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g4, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
-        r->mali_inst_g4_prog       = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, MALI_FWD_INST_VS, hdr_g4, MALI_FWD_INST_FS, NULL, 0);
+        r->mali_inst_g4_prog       = link_inst_program(hdr_g8, MALI_FWD_INST_VS, hdr_g4, MALI_FWD_INST_FS, 0);
         r->mali_terrain_sh_prog    = link_program_hdr2_fs2(hdr_sh, MALI_FWD_TERRAIN_VS, hdr_sh, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
-        r->mali_inst_sh_prog       = link_program_vs2_fs2(hdr_sh, MK_INST_ANIM_GLSL, MALI_FWD_INST_VS, hdr_sh, MALI_FWD_INST_FS, NULL, 0);
+        r->mali_inst_sh_prog       = link_inst_program(hdr_sh, MALI_FWD_INST_VS, hdr_sh, MALI_FWD_INST_FS, 0);
         r->mali_terrain_g4_sh_prog = link_program_hdr2_fs2(hdr_g4_sh, MALI_FWD_TERRAIN_VS, hdr_g4_sh, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
-        r->mali_inst_g4_sh_prog    = link_program_vs2_fs2(hdr_g4_sh, MK_INST_ANIM_GLSL, MALI_FWD_INST_VS, hdr_g4_sh, MALI_FWD_INST_FS, NULL, 0);
+        r->mali_inst_g4_sh_prog    = link_inst_program(hdr_g4_sh, MALI_FWD_INST_VS, hdr_g4_sh, MALI_FWD_INST_FS, 0);
         if (r->mali_terrain_prog && r->mali_inst_prog) {
             fetch_uniforms(r->mali_terrain_prog, &r->mt_u);
             fetch_uniforms(r->mali_inst_prog, &r->mi_u);
@@ -2837,13 +3211,13 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         if (r->mali_inst_g4_sh_prog)    fetch_uniforms(r->mali_inst_g4_sh_prog,    &r->mi4_sh_u);
 
         r->intel_terrain_prog    = link_program_hdr2_fs2(hdr_g8, INTEL_UHD_TERRAIN_VS, hdr_g8, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
-        r->intel_inst_prog       = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, INTEL_UHD_INST_VS, hdr_g8, INTEL_UHD_INST_FS, NULL, 0);
+        r->intel_inst_prog       = link_inst_program(hdr_g8, INTEL_UHD_INST_VS, hdr_g8, INTEL_UHD_INST_FS, 0);
         r->intel_terrain_g4_prog = link_program_hdr2_fs2(hdr_g8, INTEL_UHD_TERRAIN_VS, hdr_g4, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
-        r->intel_inst_g4_prog    = link_program_vs2_fs2(hdr_g8, MK_INST_ANIM_GLSL, INTEL_UHD_INST_VS, hdr_g4, INTEL_UHD_INST_FS, NULL, 0);
+        r->intel_inst_g4_prog    = link_inst_program(hdr_g8, INTEL_UHD_INST_VS, hdr_g4, INTEL_UHD_INST_FS, 0);
         r->intel_terrain_sh_prog = link_program_hdr2_fs2(hdr_sh, INTEL_UHD_TERRAIN_VS, hdr_sh, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
-        r->intel_inst_sh_prog    = link_program_vs2_fs2(hdr_sh, MK_INST_ANIM_GLSL, INTEL_UHD_INST_VS, hdr_sh, INTEL_UHD_INST_FS, NULL, 0);
+        r->intel_inst_sh_prog    = link_inst_program(hdr_sh, INTEL_UHD_INST_VS, hdr_sh, INTEL_UHD_INST_FS, 0);
         r->intel_terrain_g4_sh_prog = link_program_hdr2_fs2(hdr_g4_sh, INTEL_UHD_TERRAIN_VS, hdr_g4_sh, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
-        r->intel_inst_g4_sh_prog = link_program_vs2_fs2(hdr_g4_sh, MK_INST_ANIM_GLSL, INTEL_UHD_INST_VS, hdr_g4_sh, INTEL_UHD_INST_FS, NULL, 0);
+        r->intel_inst_g4_sh_prog = link_inst_program(hdr_g4_sh, INTEL_UHD_INST_VS, hdr_g4_sh, INTEL_UHD_INST_FS, 0);
         if (r->intel_terrain_g4_sh_prog) fetch_uniforms(r->intel_terrain_g4_sh_prog, &r->it4_sh_u);
         if (r->intel_inst_g4_sh_prog) fetch_uniforms(r->intel_inst_g4_sh_prog, &r->ii4_sh_u);
         if (r->intel_terrain_prog && r->intel_inst_prog) {
@@ -2906,7 +3280,7 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
     if (has_pls) {
         r->pls_clear_prog   = link_program(FS_TRI_VS,  PLS_CLEAR_FS,           0);
         r->pls_terrain_prog = link_program(TERRAIN_VS, PLS_TERRAIN_FS,         0);
-        r->pls_inst_prog    = link_program_vs2_fs2("#version 300 es\n", MK_INST_ANIM_GLSL, INST_VS, NULL, PLS_INST_FS, NULL, 0);
+        r->pls_inst_prog    = link_inst_program("#version 300 es\n", INST_VS, NULL, PLS_INST_FS, 0);
         r->pls_resolve_prog = link_program(FS_TRI_VS,  PLS_RESOLVE_FS,         0);
         r->pls_cluster_prog = link_program(FS_TRI_VS,  PLS_CLUSTER_RESOLVE_FS, 0);
         if (r->pls_clear_prog && r->pls_terrain_prog && r->pls_inst_prog && r->pls_resolve_prog) {
@@ -3151,6 +3525,7 @@ void mk_renderer_destroy(MK_Renderer *r) {
     if (r->empty_vao)        glDeleteVertexArrays(1, &r->empty_vao);
     if (r->mega_vao)         glDeleteVertexArrays(1, &r->mega_vao);
     if (r->mega_vbo)         glDeleteBuffers(1, &r->mega_vbo);
+    if (r->mega_joint_vbo)   glDeleteBuffers(1, &r->mega_joint_vbo);
     if (r->mega_ibo)         glDeleteBuffers(1, &r->mega_ibo);
     if (r->inst_vbo)         glDeleteBuffers(1, &r->inst_vbo);
     if (r->mdi_buf)          glDeleteBuffers(1, &r->mdi_buf);
@@ -3599,19 +3974,29 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
     }
     for (uint32_t i = 0u; i < inst_n; ++i) {
         MK_Instance dst = w->instances[i];
+        uint32_t eid = dst.entity_id;
         uint16_t mid = dst.mesh_id < MK_MESH_COUNT ? dst.mesh_id : MK_MESH_BOX;
-        if (r->entity_tints && dst.entity_id < r->entity_tint_count) {
-            uint32_t tint = r->entity_tints[dst.entity_id];
+        if (r->entity_tints && eid < r->entity_tint_count) {
+            uint32_t tint = r->entity_tints[eid];
             if ((tint >> 24) != 0u) dst.rgba_tint = tint;
         }
         /* alpha byte carries the per-instance mesh_id for vertex-shader animation selection */
         dst.rgba_tint = (dst.rgba_tint & 0x00FFFFFFu) | ((uint32_t)mid << 24);
+        /* entity_id slot in GPU upload scratch carries 32-bit packed biomechanical pose */
+        if (w->anim && eid < w->entity_count && w->anim[eid].initialized >= 2u) {
+            dst.entity_id = w->anim[eid].packed_ext;
+        } else {
+            dst.entity_id = MK_ANIM2_DEFAULT;
+        }
         r->sorted_inst[r->mesh_cursors[mid]++] = dst;
     }
     for (uint32_t i = 0u; i < marker_cnt; ++i) {
         MK_Instance dst = r->marker_inst[i];
         uint16_t mid = dst.mesh_id < MK_MESH_COUNT ? dst.mesh_id : MK_MESH_MARKER;
         dst.rgba_tint = (dst.rgba_tint & 0x00FFFFFFu) | ((uint32_t)mid << 24);
+        if (dst.entity_id == 0u || dst.entity_id == UINT32_MAX) {
+            dst.entity_id = MK_ANIM2_DEFAULT;
+        }
         r->sorted_inst[r->mesh_cursors[mid]++] = dst;
     }
 
@@ -3789,6 +4174,12 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                     /* Subtle idle breathing (amp6 <= 8, act == 0) should not invalidate the cached shadow map every frame */
                     if ((((in->height_q8 >> 8) & 63u) > 8u) || ((in->height_q8 >> 14) != 0u)) {
                         sh ^= (uint64_t)(in->height_q8 >> 2); sh *= UINT64_C(1099511628211);
+                    }
+                    if (in->entity_id != MK_ANIM2_DEFAULT) {
+                        uint32_t ext_q = (in->entity_id & 0xF8u) |
+                                         (((in->entity_id >> 16) & 0x0Fu) << 8) |
+                                         ((in->entity_id >> 27) << 12);
+                        sh ^= (uint64_t)ext_q; sh *= UINT64_C(1099511628211);
                     }
                 }
             }
