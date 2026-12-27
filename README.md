@@ -32,6 +32,7 @@ Rendered headlessly by `./build/iso_app --headless --shots build` (`153 KB` bina
 - **Hot/cold SoA split + counting-sort CSR spatial grid:** Movement, collision, neighbor separation, LoS/FoW, and 3D frustum culling run linearly in cache without touching cold RPG fields or chasing linked-list pointers.
 - **32-byte 3D GPU instances (zero `mat4` upload bloat):** Each visible entity emits two `vec4`s (`wx, wy, wz, scale`, quantized `yaw_u16` at `0.0055°` precision, `mesh_id`, `flags_team`, `height_q8`, `rgba_tint`, `entity_id`). The vertex shader reconstructs rotation directly.
 - **Shared biomechanical animation rig:** Two-bone leg IK, scale-aware distance-locked strides, 360° walk/jog/sprint/strafe/backpedal movement, independent torso aim, crouch, and 16 action/idle clips. The same `MK_AnimState` controller drives world entities and overlay-only game characters; see [docs/ANIMATION.md](docs/ANIMATION.md).
+- **Directional cover + detail-preserving color:** Cardinal cover masks, side-specific low-cover penalties, full-cover flanking, and validated lean-out shot origins prevent both omnidirectional protection and shooting through walls. A shared material-aware palette keeps armor, secondary panels, skin, visors, and weapons visually distinct; see [docs/COVER_AND_COLOR.md](docs/COVER_AND_COLOR.md).
 - **Dirty-bit cached static 3D terrain mesh + baked AO:** Map tiles, walls, low-cover barricades, and elevation skirts bake corner/contact ambient occlusion directly into sRGB vertex colors (anisotropy-free diagonal flips, `0.00 ms` runtime cost) and only rebuild when `atlas_dirty_bits` flags a change.
 - **Fused instanced dispatch (opt-in, monokernel launch collapse):** `MK_RF_MULTI_DRAW` / `iso_app --mdi` uses `GL_EXT_multi_draw_indirect` + `GL_EXT_base_instance` to draw every non-empty mesh bucket with a **single** `glMultiDrawElementsIndirectEXT` call per pass (`baseInstance` selects each bucket's contiguous `MK_Instance` range; per-instance mesh id rides in the existing tint alpha byte — zero ABI change), collapsing the instanced pass from `N` bucket draws to 1 (ASTRAL BREACH `32 → 6` total draws/frame; `BENCH-48L` `10 → 4`, pixel-identical). Measured on the N100 Mesa driver it is **frame-time neutral (submit +0.02–0.03 ms)** because the GPU is fragment-bound and Mesa's indirect submission is not cheaper than 3–6 direct draws, so it is **off by default** and kept for high-draw-overhead mobile drivers / A-B tests; the per-bucket `glDrawElementsInstanced` path is the default.
 - **Cached static light-grid base + incremental dynamic merge:** The top-8/top-4 world-space light cluster grid is split into a cached static base (rebuilt only when static lights or terrain change) plus a per-frame merge of moving dynamic lights over only the tiles they touch, restored to the base afterwards. Live dynamic-light churn (`--bench48-live`, 48 fixed + 12 orbiting lights, 128×128 map, N100): **`10.44 ms → 9.83 ms` (`95.8 → 101.7 fps`, `-0.6 ms/frame`)** with `up=1` (one grid upload/frame).
@@ -51,7 +52,7 @@ Requires a C99 compiler (`gcc`/`clang`), `make`, and OpenGL ES 3.0+ / EGL / X11 
 # Build core tests, benchmark, and 3D app
 make all
 
-# Run 10 core suites (packing, camera, LoS/FoW, parity, A*, tactical AI, replay, projectiles, world + overlay animation)
+# Run 11 core suites (packing, camera, LoS/FoW, directional cover/lean, parity, A*, tactical AI, replay, projectiles, world + overlay animation)
 make test
 
 # Run AoS vs 3D SoA benchmark + A* / 3D LoS / 4v4 tactical AI micro-benchmarks
@@ -219,7 +220,7 @@ shaders/
   tbdr_deferred.frag  # Reference Vulkan 1.4 local-read single-pass deferred template
   sim_cull_emit.comp  # Reference 3D subgroup compute cull + indirect emit template
 tests/
-  test_core.c         # 10 suites: core physics/camera/AI/replay/projectiles + world & overlay animation
+  test_core.c         # 11 suites: physics/camera/AI/replay/projectiles + directional cover & world/overlay animation
 bench/
   bench_core.c        # SoA vs AoS + A* (40x40/128x128) + 3D LoS + 4v4 tactical AI benchmarks
 docs/

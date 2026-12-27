@@ -2543,6 +2543,25 @@ static const char *MK_INST_ANIM_GLSL_A =
 " }\n"
 "}\n";
 
+/* Detail-preserving character palette: armor takes the team hue while dark
+ * suits, natural heads, weapons, visors and bright trim keep their own color. */
+static const char *MK_INST_PALETTE_GLSL =
+"vec3 mkDetailTint(vec3 base, vec3 tint, int mid, vec3 localPos, vec4 joint){\n"
+" float peak=max(tint.r,max(tint.g,tint.b));\n"
+" vec3 hue=tint/max(peak,0.001);\n"
+" vec3 accent=mix(vec3(1.0)-hue,vec3(0.62,0.64,0.68),0.28);\n"
+" float lum=dot(base,vec3(0.299,0.587,0.114));\n"
+" float secondary=smoothstep(0.24,0.34,lum)*(1.0-smoothstep(0.42,0.58,lum));\n"
+" if(mid==7||mid==8)secondary=0.0;\n"
+" vec3 paint=mix(hue,accent,secondary*0.72);\n"
+" float w=mix(0.16,0.78,smoothstep(0.20,0.60,lum));\n"
+" w*=1.0-0.94*smoothstep(0.66,0.80,lum);\n"
+" if(mid==13||mid==14||mid==15){if(localPos.z>1.18)w=0.035;}\n"
+" int bone=int(joint.x*255.0+0.5);\n"
+" if(bone==14)w=0.045;\n"
+" return base*mix(vec3(1.0),paint,clamp(w,0.0,1.0));\n"
+"}\n";
+
 static const char *MK_INST_ANIM_GLSL_B =
 "void mkApplyHumanoid(int mid, highp float raw, inout vec3 p, inout vec3 n){\n"
 " int bone=int(aJoint.x*255.0+0.5);\n"
@@ -2732,7 +2751,7 @@ static const char *INST_VS =
     "    vec3 wn = vec3(an.x * cs - an.y * sn, an.x * sn + an.y * cs, an.z);\n"
     "    vWorldPos = wp;\n"
     "    vNormal = wn;\n"
-    "    vColor = aColor * aInstTint.rgb;\n"
+    "    vColor = mkDetailTint(aColor, aInstTint.rgb, int(aInstTint.a * 255.0 + 0.5), aPos, aJoint);\n"
     "    gl_Position = uViewProj * vec4(wp, 1.0);\n"
     "}\n";
 
@@ -2969,10 +2988,10 @@ static GLuint link_program_shaders(GLuint vs, GLuint fs, int quiet) {
 
 static GLuint link_inst_program(const char *vs_hdr, const char *vs_body,
                                 const char *fs_hdr, const char *fs_src, int quiet) {
-    const char *vp[6] = { vs_hdr, MK_INST_ANIM_GLSL_A, MK_INST_ANIM_GLSL_B,
+    const char *vp[7] = { vs_hdr, MK_INST_ANIM_GLSL_A, MK_INST_PALETTE_GLSL, MK_INST_ANIM_GLSL_B,
                           MK_INST_ANIM_GLSL_B2, MK_INST_ANIM_GLSL_C, vs_body };
     const char *fp[2] = { fs_hdr, fs_src };
-    GLuint vs = compile_shader_vec(GL_VERTEX_SHADER, vp, 6, quiet);
+    GLuint vs = compile_shader_vec(GL_VERTEX_SHADER, vp, 7, quiet);
     GLuint fs = compile_shader_vec(GL_FRAGMENT_SHADER, fp, 2, quiet);
     return link_program_shaders(vs, fs, quiet);
 }

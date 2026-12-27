@@ -1822,12 +1822,96 @@ uint32_t mk_find_path(MK_World *w, int32_t sx, int32_t sy, int32_t gx, int32_t g
     }
 }
 
-int mk_calc_shot_preview(const MK_World *w, uint32_t attacker_id, uint32_t target_id, MK_ShotPreview *out) {
+uint8_t mk_cover_direction_mask(const MK_World *w, int32_t tx, int32_t ty) {
     static const int8_t OX[4] = { 1, -1, 0, 0 };
-    static const int8_t OY[4] = { 0,  0, 1, -1 };
+    static const int8_t OY[4] = { 0, 0, 1, -1 };
+    uint8_t mask = 0u;
+    if (!w) return 0u;
+    for (int d = 0; d < 4; ++d) {
+        uint8_t tile = mk_get_tile(w, tx + OX[d], ty + OY[d]);
+        if (tile & (MK_TILE_LOW_COVER | MK_TILE_HIGH_COVER)) mask |= (uint8_t)(1u << d);
+    }
+    return mask;
+}
+
+int mk_cover_tier_toward(const MK_World *w, float target_x, float target_y,
+                         float from_x, float from_y, int *out_dir) {
+    static const int8_t OX[4] = { 1, -1, 0, 0 };
+    static const int8_t OY[4] = { 0, 0, 1, -1 };
+    int32_t tx = (int32_t)floorf(target_x), ty = (int32_t)floorf(target_y);
+    float dx = from_x - target_x, dy = from_y - target_y;
+    float dist = sqrtf(dx * dx + dy * dy);
+    int best = 0, best_dir = -1;
+    if (out_dir) *out_dir = -1;
+    if (!w) return 0;
+    for (int d = 0; d < 4; ++d) {
+        uint8_t tile = mk_get_tile(w, tx + OX[d], ty + OY[d]);
+        int tier = (tile & MK_TILE_HIGH_COVER) ? 2 : ((tile & MK_TILE_LOW_COVER) ? 1 : 0);
+        if (tier > best && dist > 1e-4f &&
+            (dx * (float)OX[d] + dy * (float)OY[d]) / dist > 0.35f) {
+            best = tier;
+            best_dir = d;
+        }
+    }
+    if (out_dir) *out_dir = best_dir;
+    return best;
+}
+
+int mk_shot_los(const MK_World *w, float ax, float ay, float az,
+                float tx, float ty, float tz, float *out_muzzle_x, float *out_muzzle_y,
+                int *out_lean_dir) {
+    static const int8_t OX[4] = { 1, -1, 0, 0 };
+    static const int8_t OY[4] = { 0, 0, 1, -1 };
+    float dx, dy, dist, px, py;
+    int32_t ax0, ay0, tx0, ty0;
+    int adjacent_full = 0;
+
+    if (out_muzzle_x) *out_muzzle_x = ax;
+    if (out_muzzle_y) *out_muzzle_y = ay;
+    if (out_lean_dir) *out_lean_dir = 0;
+    if (!w) return 0;
+    if (mk_has_los_3d(w, ax, ay, az, tx, ty, tz)) return 1;
+
+    /* Direct fire is blocked. Only a shooter next to full cover may lean around it. */
+    ax0 = (int32_t)floorf(ax); ay0 = (int32_t)floorf(ay);
+    tx0 = (int32_t)floorf(tx); ty0 = (int32_t)floorf(ty);
+    for (int d = 0; d < 4; ++d) {
+        if (mk_get_tile(w, ax0 + OX[d], ay0 + OY[d]) & MK_TILE_HIGH_COVER) {
+            adjacent_full = 1;
+            break;
+        }
+    }
+    if (!adjacent_full) return 0;
+
+    dx = tx - ax; dy = ty - ay;
+    dist = sqrtf(dx * dx + dy * dy);
+    if (dist < 1.0f) return 0;
+    px = -dy / dist; py = dx / dist;
+    for (int side_idx = 0; side_idx < 2; ++side_idx) {
+        int side = (side_idx == 0) ? 1 : -1;
+        for (int reach_idx = 0; reach_idx < 2; ++reach_idx) {
+            float reach = (reach_idx == 0) ? 0.70f : 1.10f;
+            float mx = ax + px * (float)side * reach;
+            float my = ay + py * (float)side * reach;
+            int32_t mx0 = (int32_t)floorf(mx), my0 = (int32_t)floorf(my);
+            if (mx0 == tx0 && my0 == ty0) continue;
+            if (!is_tile_walkable(w, mx0, my0)) continue;
+            if (mk_has_los_3d(w, mx, my, az, tx, ty, tz)) {
+                if (out_muzzle_x) *out_muzzle_x = mx;
+                if (out_muzzle_y) *out_muzzle_y = my;
+                if (out_lean_dir) *out_lean_dir = side;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+int mk_calc_shot_preview(const MK_World *w, uint32_t attacker_id, uint32_t target_id, MK_ShotPreview *out) {
     float dx, dy, dist, dz, chance, dmg;
+    float muzzle_x, muzzle_y;
     int32_t tx, ty;
-    int best_cover = 0, any_cover = 0;
+    int best_cover = 0, any_cover = 0, cover_dir = -1, lean_dir = 0;
 
     if (!w || !out) return 0;
     memset(out, 0, sizeof(*out));
@@ -1844,24 +1928,21 @@ int mk_calc_shot_preview(const MK_World *w, uint32_t attacker_id, uint32_t targe
     out->distance = dist;
     out->ap_cost  = MK_TACTICAL_AP_SHOT;
     out->in_range = (dist <= w->cold[attacker_id].weapon_range) ? 1 : 0;
-    out->has_los  = mk_has_los_3d(w, w->px[attacker_id], w->py[attacker_id], w->pz[attacker_id],
-                                  w->px[target_id], w->py[target_id], w->pz[target_id]);
+    out->has_los = mk_shot_los(w, w->px[attacker_id], w->py[attacker_id], w->pz[attacker_id],
+                               w->px[target_id], w->py[target_id], w->pz[target_id],
+                               &muzzle_x, &muzzle_y, &lean_dir);
+    out->muzzle_x = muzzle_x;
+    out->muzzle_y = muzzle_y;
+    out->lean_dir = lean_dir;
 
-    /* Directional cover check: cover protects only when facing the attacker */
+    /* Cover protects only from its own side; evaluate from the actual shot origin. */
     tx = (int32_t)w->px[target_id];
     ty = (int32_t)w->py[target_id];
-    for (int d = 0; d < 4; ++d) {
-        uint8_t nt = mk_get_tile(w, tx + OX[d], ty + OY[d]);
-        int tier = (nt & MK_TILE_HIGH_COVER) ? 2 : ((nt & MK_TILE_LOW_COVER) ? 1 : 0);
-        if (tier > 0) {
-            any_cover = 1;
-            if (dist > 1e-4f) {
-                float align = (dx * (float)OX[d] + dy * (float)OY[d]) / dist;
-                if (align > 0.35f && tier > best_cover) best_cover = tier;
-            }
-        }
-    }
+    any_cover = (mk_cover_direction_mask(w, tx, ty) != 0u) ? 1 : 0;
+    best_cover = mk_cover_tier_toward(w, w->px[target_id], w->py[target_id],
+                                      muzzle_x, muzzle_y, &cover_dir);
     out->cover_tier = best_cover;
+    out->cover_dir  = cover_dir;
     out->flanked    = (any_cover && best_cover == 0) ? 1 : 0;
 
     chance = 0.80f;

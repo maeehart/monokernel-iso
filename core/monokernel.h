@@ -66,6 +66,14 @@ enum {
     MK_TILE_DIRTY_ATLAS   = 1u << 4  /* Needs re-bake into cached static 3D terrain mesh */
 };
 
+/* Cardinal cover directions, used by simulation and UI (bit position == direction index). */
+enum {
+    MK_COVER_EAST  = 1u << 0,
+    MK_COVER_WEST  = 1u << 1,
+    MK_COVER_NORTH = 1u << 2,
+    MK_COVER_SOUTH = 1u << 3
+};
+
 /* ---- Procedural 3D mesh IDs (unified mega VBO/IBO) ---- */
 enum {
     MK_MESH_BOX         = 0,
@@ -208,7 +216,11 @@ typedef struct MK_ShotPreview {
     int   in_range;
     int   flanked;
     int   cover_tier;   /* 0=none/flanked, 1=low cover, 2=high cover */
+    int   cover_dir;    /* 0=E, 1=W, 2=N, 3=S, -1=no covering direction */
+    int   lean_dir;     /* 0=direct, +1=lean left, -1=lean right around adjacent full cover */
     int   high_ground;  /* +1 attacker elevated, -1 target elevated, 0=level */
+    float muzzle_x;     /* Actual shot origin after any lean-out */
+    float muzzle_y;
     float distance;
     float hit_chance;   /* [0.05 .. 0.95] */
     float expected_dmg;
@@ -484,6 +496,12 @@ void mk_reveal_circle(MK_World *w, float wx, float wy, float radius);
 
 /* ---- Deterministic 3D LoS, zero-alloc A* pathfinding, & tactical turn combat ---- */
 int      mk_has_los_3d(const MK_World *w, float x0, float y0, float z0, float x1, float y1, float z1);
+uint8_t  mk_cover_direction_mask(const MK_World *w, int32_t tx, int32_t ty);
+int      mk_cover_tier_toward(const MK_World *w, float target_x, float target_y,
+                              float from_x, float from_y, int *out_dir);
+int      mk_shot_los(const MK_World *w, float ax, float ay, float az,
+                     float tx, float ty, float tz, float *out_muzzle_x, float *out_muzzle_y,
+                     int *out_lean_dir);
 uint32_t mk_find_path(MK_World *w, int32_t sx, int32_t sy, int32_t gx, int32_t gy,
                       int32_t *out_xy, uint32_t max_steps, float *out_cost);
 int      mk_calc_shot_preview(const MK_World *w, uint32_t attacker_id, uint32_t target_id, MK_ShotPreview *out);

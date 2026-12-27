@@ -135,6 +135,62 @@ static int test_cover_elevation_los_and_fow(void) {
     return 0;
 }
 
+static int test_directional_cover_and_lean(void) {
+    MK_Config cfg = { 64u, 16u, 16u, 8u, 8u, 2.0f, 64u, MK_MODE_TACTICAL };
+    size_t req = mk_required_bytes(&cfg, 0);
+    void *mem = malloc(req);
+    MK_World w;
+    MK_ShotPreview pv;
+    uint32_t attacker, target;
+
+    CHECK(mem && mk_world_init(&w, &cfg, mem, req, 0), "directional cover init failed");
+    for (uint32_t y = 0u; y < 16u; ++y) {
+        for (uint32_t x = 0u; x < 16u; ++x) mk_set_tile(&w, x, y, MK_TILE_WALKABLE);
+    }
+    attacker = mk_spawn_entity(&w, 7.5f, 7.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 100.0f, 12.0f,
+                               MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+    target = mk_spawn_entity(&w, 9.5f, 7.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 100.0f, 12.0f,
+                             MK_TEAM_ENEMY, 0u, MK_MESH_ENEMY, 0u);
+    w.cold[attacker].weapon_range = 20.0f;
+
+    /* One full-cover tile blocks the direct ray but can be leaned around. */
+    mk_set_tile(&w, 8u, 7u, MK_TILE_HIGH_COVER);
+    CHECK(mk_cover_direction_mask(&w, 9, 7) == MK_COVER_WEST,
+          "cover mask must identify the western protected edge");
+    CHECK(mk_calc_shot_preview(&w, attacker, target, &pv), "single full-cover tile must allow lean-out fire");
+    CHECK(pv.has_los && pv.lean_dir != 0 && fabsf(pv.muzzle_y - 7.5f) > 0.50f,
+          "lean-out must move the real shot origin sideways");
+    CHECK(pv.cover_tier == 2 && pv.cover_dir == 1,
+          "target's western full cover must remain directional after leaning");
+
+    /* Extending the wall removes both lean routes: no shooting through full cover. */
+    mk_set_tile(&w, 8u, 6u, MK_TILE_HIGH_COVER);
+    mk_set_tile(&w, 8u, 8u, MK_TILE_HIGH_COVER);
+    CHECK(!mk_calc_shot_preview(&w, attacker, target, &pv) && !pv.has_los,
+          "long full cover must block direct and lean fire");
+
+    /* Attacking from the north flanks the western wall instead of hitting it. */
+    w.px[attacker] = 9.5f; w.py[attacker] = 10.5f;
+    CHECK(mk_calc_shot_preview(&w, attacker, target, &pv), "flank shot around full cover must be valid");
+    CHECK(pv.has_los && pv.lean_dir == 0 && pv.cover_tier == 0 && pv.flanked == 1 && pv.cover_dir == -1,
+          "full cover must not protect every direction");
+
+    /* Low cover never blocks the ray, but only its covered side gets the penalty. */
+    mk_set_tile(&w, 8u, 6u, MK_TILE_WALKABLE);
+    mk_set_tile(&w, 8u, 7u, MK_TILE_LOW_COVER);
+    mk_set_tile(&w, 8u, 8u, MK_TILE_WALKABLE);
+    w.px[attacker] = 7.5f; w.py[attacker] = 7.5f;
+    CHECK(mk_calc_shot_preview(&w, attacker, target, &pv), "low-cover shot must remain valid");
+    CHECK(pv.cover_tier == 1 && pv.cover_dir == 1 && !pv.flanked,
+          "western low cover must protect only from the west");
+    w.px[attacker] = 9.5f; w.py[attacker] = 10.5f;
+    CHECK(mk_calc_shot_preview(&w, attacker, target, &pv) && pv.cover_tier == 0 && pv.flanked == 1,
+          "northern shot must flank western low cover");
+
+    free(mem);
+    return 0;
+}
+
 static int test_determinism_and_soa_aos_parity(void) {
     MK_Config cfg = { 1024u, 64u, 64u, 32u, 32u, 2.0f, 1024u, MK_MODE_REALTIME };
     size_t req = mk_required_bytes(&cfg, 1);
@@ -603,6 +659,7 @@ int main(void) {
     if (test_struct_packing_and_arena() != 0) return 1;
     if (test_3d_camera_orbit_frustum_and_pick() != 0) return 1;
     if (test_cover_elevation_los_and_fow() != 0) return 1;
+    if (test_directional_cover_and_lean() != 0) return 1;
     if (test_determinism_and_soa_aos_parity() != 0) return 1;
     if (test_astar_pathfinding() != 0) return 1;
     if (test_tactical_combat_and_ai() != 0) return 1;

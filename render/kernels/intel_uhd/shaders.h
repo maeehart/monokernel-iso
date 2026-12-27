@@ -91,7 +91,7 @@ static const char *INTEL_UHD_INST_VS =
 "    vec3 N = normalize(vec3(an.x * cs - an.y * sn, an.x * sn + an.y * cs, an.z));\n"
 "    vec3 V = normalize(uEye - wp);\n"
 "    vec3 H = normalize(uSunDir + V);\n"
-"    vec3 vc = aColor * aInstTint.rgb;\n"
+"    vec3 vc = mkDetailTint(aColor, aInstTint.rgb, mid, aPos, aJoint);\n"
 "    vec3 base = vc * vc;\n"
 "    float isUi = float(mid == 3 || mid == 4 || mid == 5 || mid == 11 || mid == 12);\n"
 "    float footAo = mix(mix(0.50, 1.0, clamp(aPos.z * 8.0, 0.0, 1.0)), 1.0, isUi);\n"
