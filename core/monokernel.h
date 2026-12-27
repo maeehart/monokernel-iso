@@ -256,7 +256,7 @@ typedef struct MK_Instance {
     uint16_t flags_team;  /* MK_ENT_* in low byte, team in high byte */
     uint16_t height_q8;   /* Q8.8 vertical scale / cover height modifier (256 = 1.0) */
     uint32_t rgba_tint;   /* Packed RGBA color tint */
-    uint32_t entity_id;   /* Entity ID for GPU picking / selection outline */
+    uint32_t entity_id;   /* CPU entity ID; renderer upload scratch carries MK_AnimState.packed_ext */
 } MK_Instance;
 
 /* ---- Baseline AoS entity (used ONLY by benchmark comparator) ---- */
@@ -454,6 +454,17 @@ void mk_step_fused_soa(MK_World *w, float dt);     /* Optimized monokernel SoA +
 void mk_step_baseline_aos(MK_World *w, float dt);  /* Naive multi-pass AoS baseline */
 
 /* ---- Biomechanical animation controller (automatic in mk_step_fused_soa) ---- */
+/* Standalone state API also drives overlay characters that are not MK_World entities. */
+void mk_anim_state_init(MK_AnimState *a, float px, float py, float hp, float yaw_rad, uint32_t seed);
+void mk_anim_state_snap(MK_AnimState *a, float px, float py, float hp, float yaw_rad);
+void mk_anim_state_set_stance(MK_AnimState *a, uint8_t stance);
+void mk_anim_state_set_aim(MK_AnimState *a, float aim_yaw_rad);
+void mk_anim_state_set_scale(MK_AnimState *a, float scale);
+void mk_anim_state_trigger(MK_AnimState *a, uint8_t clip_id, float duration_sec);
+void mk_anim_state_update(MK_AnimState *a, uint16_t mesh_id, uint8_t team, uint8_t flags,
+                          float px, float py, float hp, float yaw_rad, float dt);
+void mk_anim_state_write_instance(const MK_AnimState *a, MK_Instance *out);
+
 void mk_anim_update_all(MK_World *w, float dt);
 void mk_anim_set_stance(MK_World *w, uint32_t id, uint8_t stance);
 void mk_anim_set_aim(MK_World *w, uint32_t id, float aim_yaw_rad);

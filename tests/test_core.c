@@ -544,6 +544,61 @@ static int test_biomechanical_animation(void) {
     return 0;
 }
 
+static int test_standalone_animation_state(void) {
+    MK_AnimState a;
+    MK_Instance inst;
+    const float dt = 1.0f / 60.0f;
+    const float step = 4.2f * dt;
+    float px = 4.0f, py = 8.0f;
+    float phase0, expected;
+
+    memset(&a, 0, sizeof(a));
+    memset(&inst, 0, sizeof(inst));
+    mk_anim_state_init(&a, px, py, 100.0f, 0.0f, 7u);
+    mk_anim_state_set_scale(&a, 1.25f);
+    mk_anim_state_set_stance(&a, MK_STANCE_COMBAT);
+    for (int i = 0; i < 30; ++i) {
+        px += step;
+        mk_anim_state_set_aim(&a, MK_PI_F * 0.5f); /* Travel east while aiming north. */
+        mk_anim_state_update(&a, MK_MESH_RANGER, MK_TEAM_SQUAD,
+                             MK_ENT_ACTIVE | MK_ENT_ALIVE, px, py, 100.0f, 0.0f, dt);
+    }
+    CHECK(a.initialized >= 2u, "standalone overlay rig must initialize");
+    CHECK(a.active_clip == MK_ANIM_STRAFE, "standalone rig must share strafe selection");
+    CHECK(fabsf(a.torso_twist) > 0.20f, "standalone rig must twist torso toward aim");
+
+    phase0 = a.gait_phase;
+    px += step;
+    mk_anim_state_set_aim(&a, MK_PI_F * 0.5f);
+    mk_anim_state_update(&a, MK_MESH_RANGER, MK_TEAM_SQUAD,
+                         MK_ENT_ACTIVE | MK_ENT_ALIVE, px, py, 100.0f, 0.0f, dt);
+    expected = fmodf(phase0 + step / (mk_anim_stride_cycle(a.stride_q) * a.scale), 1.0f);
+    CHECK(fabsf(a.gait_phase - expected) < 1e-5f,
+          "standalone gait phase must be distance-locked at the rendered scale");
+
+    mk_anim_state_write_instance(&a, &inst);
+    CHECK(inst.height_q8 == a.packed_h && inst.entity_id == a.packed_ext,
+          "standalone rig must pack both legacy and extended overlay pose channels");
+
+    mk_anim_state_trigger(&a, MK_ANIM_THROW, 0.45f);
+    mk_anim_state_update(&a, MK_MESH_RANGER, MK_TEAM_SQUAD,
+                         MK_ENT_ACTIVE | MK_ENT_ALIVE, px, py, 100.0f, 0.0f, dt);
+    CHECK(a.active_clip == MK_ANIM_THROW, "standalone rig must support action clips");
+
+    mk_anim_state_set_stance(&a, MK_STANCE_CROUCH);
+    a.crouch_w = 0.8f;
+    mk_anim_state_snap(&a, 20.0f, 21.0f, 88.0f, 1.0f);
+    CHECK(a.action_clip == 0u && a.action_t == 0.0f && a.action_dur == 0.0f,
+          "pose snap must clear one-shot actions");
+    CHECK(a.crouch_w == 0.0f && a.move_speed == 0.0f && a.gait_phase == 0.0f,
+          "pose snap must clear crouch, speed, and stride transients");
+    CHECK(a.scale == 1.25f && a.stance == MK_STANCE_CROUCH,
+          "pose snap must preserve intentional scale and stance");
+    CHECK(a.prev_px == 20.0f && a.prev_py == 21.0f && a.prev_hp == 88.0f && a.initialized == 2u,
+          "pose snap must reset history at the new position");
+    return 0;
+}
+
 int main(void) {
     if (test_struct_packing_and_arena() != 0) return 1;
     if (test_3d_camera_orbit_frustum_and_pick() != 0) return 1;
@@ -554,6 +609,7 @@ int main(void) {
     if (test_arena_snapshot_replay() != 0) return 1;
     if (test_projectile_ownership_and_reveal() != 0) return 1;
     if (test_biomechanical_animation() != 0) return 1;
-    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay, projectile ownership/reveal, biomechanical zero-slip animation)\n");
+    if (test_standalone_animation_state() != 0) return 1;
+    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay, projectile ownership/reveal, biomechanical zero-slip animation, standalone overlay rig)\n");
     return 0;
 }

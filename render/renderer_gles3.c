@@ -4176,9 +4176,8 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                         sh ^= (uint64_t)(in->height_q8 >> 2); sh *= UINT64_C(1099511628211);
                     }
                     if (in->entity_id != MK_ANIM2_DEFAULT) {
-                        uint32_t ext_q = (in->entity_id & 0xF8u) |
-                                         (((in->entity_id >> 16) & 0x0Fu) << 8) |
-                                         ((in->entity_id >> 27) << 12);
+                        /* Quantize twist/travel/action progress, but include the full clip+stride byte. */
+                        uint32_t ext_q = in->entity_id & 0xF8FFF8F8u;
                         sh ^= (uint64_t)ext_q; sh *= UINT64_C(1099511628211);
                     }
                 }
