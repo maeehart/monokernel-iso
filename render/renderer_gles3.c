@@ -1484,6 +1484,201 @@ static void build_turret_mesh(DynVec *dv) {
     add_ellipsoid(dv, 0.17f, 0.0f, 0.675f, 0.048f, 0.055f, 0.042f, 0.0f, 0.0f, 10, 5, c_glow, c_glow);
 }
 
+/* Unarmed civilian / inmate silhouette (facing +X, zero weapon, bare head + short jacket). */
+static void build_civilian_mesh(DynVec *dv) {
+    const float c_base0[3] = { 0.11f, 0.12f, 0.14f };
+    const float c_base1[3] = { 0.21f, 0.23f, 0.26f };
+    const float c_pant[3]  = { 0.28f, 0.30f, 0.33f };
+    const float c_shoe[3]  = { 0.19f, 0.19f, 0.21f };
+    const float c_shirt[3] = { 0.56f, 0.58f, 0.60f };
+    const float c_trim[3]  = { 0.40f, 0.42f, 0.45f };
+    const float c_skin[3]  = { 0.72f, 0.66f, 0.62f };
+    const float c_hair[3]  = { 0.22f, 0.20f, 0.19f };
+    const float c_belt[3]  = { 0.18f, 0.17f, 0.16f };
+
+    add_bevel_plinth(dv, 0.0f, 0.0f, 0.00f, 0.030f, 0.34f, 0.30f, 16, c_base0, c_base1);
+
+    /* Relaxed standing legs */
+    for (int side = -1; side <= 1; side += 2) {
+        float sy = (float)side;
+        float xo = (side > 0) ? 0.03f : -0.02f;
+        float ank[3] = { xo, sy * 0.125f, 0.075f };
+        float kne[3] = { xo + 0.02f, sy * 0.128f, 0.405f };
+        float hip[3] = { 0.0f, sy * 0.105f, 0.705f };
+        add_ellipsoid(dv, xo + 0.055f, sy * 0.125f, 0.062f, 0.115f, 0.062f, 0.044f, 0.0f, 0.0f, 10, 5, c_shoe, c_trim);
+        add_capsule_seg(dv, ank, kne, 0.058f, 0.068f, 8, c_pant, c_pant);
+        add_capsule_seg(dv, kne, hip, 0.070f, 0.084f, 8, c_pant, c_trim);
+    }
+
+    /* Simple work jacket torso loft + collar + belt */
+    {
+        LoftRing torso[7] = {
+            { 0.640f, 0.000f, 0.108f, 0.165f, 0.85f, c_pant[0],  c_pant[1],  c_pant[2]  },
+            { 0.710f, 0.004f, 0.116f, 0.172f, 0.82f, c_belt[0],  c_belt[1],  c_belt[2]  },
+            { 0.780f, 0.006f, 0.118f, 0.168f, 0.84f, c_shirt[0], c_shirt[1], c_shirt[2] },
+            { 0.900f, 0.012f, 0.132f, 0.188f, 0.78f, c_shirt[0], c_shirt[1], c_shirt[2] },
+            { 1.045f, 0.015f, 0.148f, 0.206f, 0.74f, c_shirt[0], c_shirt[1], c_shirt[2] },
+            { 1.155f, 0.008f, 0.112f, 0.156f, 0.85f, c_trim[0],  c_trim[1],  c_trim[2]  },
+            { 1.200f, 0.005f, 0.078f, 0.092f, 0.92f, c_trim[0],  c_trim[1],  c_trim[2]  }
+        };
+        add_loft(dv, torso, 7, 14, 1, 1);
+        /* Open lapel ridge */
+        add_oriented_box(dv, (float[3]){ 0.130f, 0.0f, 0.985f }, (float[3]){ 0.032f, 0.110f, 0.275f }, 0.0f, 0.05f, c_trim, 1.08f, 0.78f);
+    }
+
+    /* Neck, bare head, cropped hair crown (clearly distinct from helmeted troops) */
+    {
+        float nk0[3] = { 0.0f, 0.0f, 1.18f }, nk1[3] = { 0.01f, 0.0f, 1.29f };
+        add_smooth_tube(dv, nk0, nk1, 0.062f, 0.058f, 8, 1, c_skin, c_skin, 0, 1);
+        add_ellipsoid(dv, 0.018f, 0.0f, 1.385f, 0.122f, 0.112f, 0.142f, -0.04f, 0.0f, 14, 9, c_skin, c_skin);
+        add_ellipsoid(dv, -0.005f, 0.0f, 1.438f, 0.128f, 0.118f, 0.105f, -0.18f, 0.0f, 12, 7, c_hair, c_hair);
+        add_ellipsoid(dv, -0.055f, 0.0f, 1.375f, 0.088f, 0.112f, 0.105f, 0.0f, 0.0f, 10, 6, c_hair, c_hair);
+    }
+
+    /* Relaxed empty arms at sides */
+    for (int side = -1; side <= 1; side += 2) {
+        float sy = (float)side;
+        float sh[3] = { 0.012f, sy * 0.215f, 1.085f };
+        float el[3] = { 0.005f, sy * 0.242f, 0.840f };
+        float hd[3] = { 0.072f, sy * 0.218f, 0.655f };
+        add_ellipsoid(dv, sh[0], sh[1], sh[2], 0.072f, 0.064f, 0.072f, 0.0f, 0.0f, 10, 6, c_shirt, c_trim);
+        add_capsule_seg(dv, sh, el, 0.058f, 0.048f, 8, c_shirt, c_trim);
+        add_capsule_seg(dv, el, hd, 0.046f, 0.036f, 8, c_shirt, c_trim);
+        add_ellipsoid(dv, hd[0], hd[1], hd[2] - 0.02f, 0.040f, 0.034f, 0.048f, 0.0f, 0.0f, 8, 4, c_skin, c_skin);
+    }
+}
+
+/* Long-coat clinic medic / archivist silhouette (facing +X, satchel + datapad, zero rifle). */
+static void build_medic_mesh(DynVec *dv) {
+    const float c_base0[3] = { 0.11f, 0.12f, 0.14f };
+    const float c_base1[3] = { 0.21f, 0.23f, 0.26f };
+    const float c_boot[3]  = { 0.20f, 0.22f, 0.25f };
+    const float c_coat[3]  = { 0.64f, 0.66f, 0.68f };
+    const float c_coat2[3] = { 0.48f, 0.51f, 0.54f };
+    const float c_bag[3]   = { 0.30f, 0.32f, 0.36f };
+    const float c_skin[3]  = { 0.72f, 0.66f, 0.62f };
+    const float c_hair[3]  = { 0.22f, 0.20f, 0.20f };
+    const float c_glow[3]  = { 0.96f, 1.00f, 1.00f };
+
+    add_bevel_plinth(dv, 0.0f, 0.0f, 0.00f, 0.030f, 0.35f, 0.31f, 16, c_base0, c_base1);
+
+    /* Boots under long flared clinic coat */
+    for (int side = -1; side <= 1; side += 2) {
+        float sy = (float)side;
+        float ank[3] = { (side > 0) ? 0.04f : -0.02f, sy * 0.115f, 0.070f };
+        float kne[3] = { ank[0] + 0.01f, sy * 0.115f, 0.390f };
+        add_ellipsoid(dv, ank[0] + 0.055f, sy * 0.115f, 0.060f, 0.112f, 0.058f, 0.044f, 0.0f, 0.0f, 10, 5, c_boot, c_coat2);
+        add_capsule_seg(dv, ank, kne, 0.052f, 0.062f, 8, c_boot, c_coat2);
+    }
+
+    /* Flared long clinic coat from knees up to high scarf collar */
+    {
+        LoftRing coat[8] = {
+            { 0.340f, -0.005f, 0.215f, 0.260f, 0.68f, c_coat2[0], c_coat2[1], c_coat2[2] },
+            { 0.500f, -0.002f, 0.175f, 0.225f, 0.72f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 0.680f,  0.002f, 0.145f, 0.195f, 0.78f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 0.775f,  0.005f, 0.122f, 0.168f, 0.82f, c_bag[0],   c_bag[1],   c_bag[2]   },
+            { 0.905f,  0.012f, 0.138f, 0.190f, 0.76f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.055f,  0.016f, 0.152f, 0.208f, 0.72f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.165f,  0.010f, 0.125f, 0.165f, 0.82f, c_coat2[0], c_coat2[1], c_coat2[2] },
+            { 1.225f,  0.005f, 0.088f, 0.105f, 0.90f, c_coat2[0], c_coat2[1], c_coat2[2] }
+        };
+        add_loft(dv, coat, 8, 16, 1, 1);
+    }
+
+    /* Cross-body medical satchel on right hip + glowing cross emblem */
+    {
+        float sc[3] = { -0.03f, -0.235f, 0.665f }, ss[3] = { 0.20f, 0.12f, 0.22f };
+        add_oriented_box(dv, sc, ss, 0.12f, -0.06f, c_bag, 1.08f, 0.70f);
+        add_oriented_box(dv, (float[3]){ -0.03f, -0.300f, 0.675f }, (float[3]){ 0.095f, 0.018f, 0.028f }, 0.12f, 0.0f, c_glow, 1.05f, 0.95f);
+        add_oriented_box(dv, (float[3]){ -0.03f, -0.300f, 0.675f }, (float[3]){ 0.028f, 0.018f, 0.095f }, 0.12f, 0.0f, c_glow, 1.05f, 0.95f);
+    }
+
+    /* Head + tied-back bun + subtle clinic visor/glasses strip */
+    {
+        float nk0[3] = { 0.0f, 0.0f, 1.19f }, nk1[3] = { 0.01f, 0.0f, 1.29f };
+        add_smooth_tube(dv, nk0, nk1, 0.060f, 0.056f, 8, 1, c_skin, c_skin, 0, 1);
+        add_ellipsoid(dv, 0.018f, 0.0f, 1.385f, 0.120f, 0.110f, 0.140f, -0.04f, 0.0f, 14, 9, c_skin, c_skin);
+        add_ellipsoid(dv, -0.010f, 0.0f, 1.435f, 0.126f, 0.118f, 0.105f, -0.15f, 0.0f, 12, 7, c_hair, c_hair);
+        add_ellipsoid(dv, -0.145f, 0.0f, 1.390f, 0.068f, 0.068f, 0.068f, 0.0f, 0.0f, 10, 6, c_hair, c_hair);
+        add_oriented_box(dv, (float[3]){ 0.126f, 0.0f, 1.402f }, (float[3]){ 0.020f, 0.112f, 0.026f }, 0.0f, 0.0f, c_glow, 1.05f, 0.95f);
+    }
+
+    /* Left arm raised holding glowing field datapad; right arm resting on satchel */
+    {
+        float l_sh[3] = { 0.015f,  0.220f, 1.080f }, l_el[3] = { 0.110f,  0.240f, 0.875f }, l_hd[3] = { 0.255f,  0.125f, 0.955f };
+        float r_sh[3] = { 0.010f, -0.220f, 1.080f }, r_el[3] = { -0.010f, -0.255f, 0.865f }, r_hd[3] = { 0.060f, -0.235f, 0.720f };
+        add_capsule_seg(dv, l_sh, l_el, 0.056f, 0.048f, 8, c_coat, c_coat2);
+        add_capsule_seg(dv, l_el, l_hd, 0.046f, 0.036f, 8, c_coat, c_coat2);
+        add_capsule_seg(dv, r_sh, r_el, 0.056f, 0.048f, 8, c_coat, c_coat2);
+        add_capsule_seg(dv, r_el, r_hd, 0.046f, 0.036f, 8, c_coat, c_coat2);
+        add_oriented_box(dv, (float[3]){ 0.305f, 0.110f, 0.995f }, (float[3]){ 0.115f, 0.145f, 0.024f }, -0.25f, -0.55f, c_bag, 1.08f, 0.75f);
+        add_oriented_box(dv, (float[3]){ 0.312f, 0.112f, 1.010f }, (float[3]){ 0.088f, 0.112f, 0.014f }, -0.25f, -0.55f, c_glow, 1.05f, 0.95f);
+    }
+}
+
+/* Heavy-trenchcoat harbor trader / smuggler silhouette (facing +X, wide hat + pack, zero rifle). */
+static void build_trader_mesh(DynVec *dv) {
+    const float c_base0[3] = { 0.11f, 0.12f, 0.14f };
+    const float c_base1[3] = { 0.21f, 0.23f, 0.26f };
+    const float c_boot[3]  = { 0.18f, 0.18f, 0.20f };
+    const float c_coat[3]  = { 0.44f, 0.42f, 0.46f };
+    const float c_coat2[3] = { 0.30f, 0.29f, 0.32f };
+    const float c_pack[3]  = { 0.56f, 0.52f, 0.46f };
+    const float c_skin[3]  = { 0.68f, 0.62f, 0.58f };
+    const float c_hat[3]   = { 0.24f, 0.23f, 0.25f };
+    const float c_glow[3]  = { 1.00f, 0.92f, 0.62f };
+
+    add_bevel_plinth(dv, 0.0f, 0.0f, 0.00f, 0.030f, 0.38f, 0.34f, 16, c_base0, c_base1);
+
+    for (int side = -1; side <= 1; side += 2) {
+        float sy = (float)side;
+        float ank[3] = { (side > 0) ? 0.04f : -0.04f, sy * 0.135f, 0.072f };
+        add_ellipsoid(dv, ank[0] + 0.06f, sy * 0.135f, 0.064f, 0.125f, 0.068f, 0.048f, 0.0f, 0.0f, 10, 5, c_boot, c_coat2);
+        add_capsule_seg(dv, ank, (float[3]){ ank[0], sy * 0.135f, 0.36f }, 0.064f, 0.074f, 8, c_boot, c_coat2);
+    }
+
+    /* Broad heavy trenchcoat loft */
+    {
+        LoftRing coat[7] = {
+            { 0.300f, -0.005f, 0.245f, 0.285f, 0.64f, c_coat2[0], c_coat2[1], c_coat2[2] },
+            { 0.520f,  0.000f, 0.205f, 0.250f, 0.68f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 0.720f,  0.005f, 0.178f, 0.228f, 0.72f, c_coat2[0], c_coat2[1], c_coat2[2] },
+            { 0.905f,  0.015f, 0.195f, 0.255f, 0.68f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.070f,  0.020f, 0.205f, 0.268f, 0.66f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.185f,  0.015f, 0.170f, 0.215f, 0.75f, c_coat2[0], c_coat2[1], c_coat2[2] },
+            { 1.255f,  0.010f, 0.128f, 0.155f, 0.85f, c_coat2[0], c_coat2[1], c_coat2[2] }
+        };
+        add_loft(dv, coat, 7, 16, 1, 1);
+    }
+
+    /* Bulging smuggler backpack + rolled tarp + glowing hip lantern */
+    {
+        float pk[3] = { -0.255f, 0.0f, 0.960f }, ps[3] = { 0.240f, 0.340f, 0.440f };
+        add_oriented_box(dv, pk, ps, 0.0f, -0.06f, c_pack, 1.08f, 0.68f);
+        add_smooth_tube(dv, (float[3]){ -0.265f, -0.20f, 1.235f }, (float[3]){ -0.265f, 0.20f, 1.235f },
+                        0.088f, 0.088f, 10, 2, c_coat2, c_pack, 1, 1);
+        add_ellipsoid(dv, 0.135f, 0.245f, 0.735f, 0.055f, 0.055f, 0.085f, 0.0f, 0.0f, 10, 6, c_glow, c_glow);
+    }
+
+    /* Head + wide-brimmed harbor smuggler hat */
+    {
+        add_ellipsoid(dv, 0.025f, 0.0f, 1.370f, 0.132f, 0.122f, 0.138f, -0.05f, 0.0f, 12, 8, c_skin, c_skin);
+        add_bevel_plinth(dv, 0.025f, 0.0f, 1.430f, 1.462f, 0.285f, 0.260f, 18, c_hat, c_coat2);
+        add_ellipsoid(dv, 0.018f, 0.0f, 1.505f, 0.158f, 0.148f, 0.095f, -0.06f, 0.0f, 14, 7, c_hat, c_coat);
+    }
+
+    /* Heavy coat sleeves tucked near belt */
+    for (int side = -1; side <= 1; side += 2) {
+        float sy = (float)side;
+        float sh[3] = { 0.020f, sy * 0.265f, 1.080f };
+        float el[3] = { 0.030f, sy * 0.295f, 0.855f };
+        float hd[3] = { 0.115f, sy * 0.235f, 0.715f };
+        add_capsule_seg(dv, sh, el, 0.072f, 0.064f, 8, c_coat, c_coat2);
+        add_capsule_seg(dv, el, hd, 0.060f, 0.048f, 8, c_coat, c_coat2);
+    }
+}
+
 static void build_mega_meshes(MK_Renderer *r) {
     DynVec dv;
     memset(&dv, 0, sizeof(dv));
@@ -1560,6 +1755,21 @@ static void build_mega_meshes(MK_Renderer *r) {
     r->slices[MK_MESH_TURRET].index_offset = dv.icount;
     build_turret_mesh(&dv);
     r->slices[MK_MESH_TURRET].index_count = dv.icount - r->slices[MK_MESH_TURRET].index_offset;
+
+    /* 13: Unarmed civilian / inmate (facing +X) */
+    r->slices[MK_MESH_CIVILIAN].index_offset = dv.icount;
+    build_civilian_mesh(&dv);
+    r->slices[MK_MESH_CIVILIAN].index_count = dv.icount - r->slices[MK_MESH_CIVILIAN].index_offset;
+
+    /* 14: Long-coat clinic medic / archivist (facing +X) */
+    r->slices[MK_MESH_MEDIC].index_offset = dv.icount;
+    build_medic_mesh(&dv);
+    r->slices[MK_MESH_MEDIC].index_count = dv.icount - r->slices[MK_MESH_MEDIC].index_offset;
+
+    /* 15: Heavy-trenchcoat harbor trader / smuggler (facing +X) */
+    r->slices[MK_MESH_TRADER].index_offset = dv.icount;
+    build_trader_mesh(&dv);
+    r->slices[MK_MESH_TRADER].index_count = dv.icount - r->slices[MK_MESH_TRADER].index_offset;
 
     glGenVertexArrays(1, &r->empty_vao);
     glGenVertexArrays(1, &r->mega_vao);

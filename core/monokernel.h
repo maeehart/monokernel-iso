@@ -81,7 +81,10 @@ enum {
     MK_MESH_ALIEN_NEST  = 10,
     MK_MESH_FUEL_BARREL = 11,
     MK_MESH_TURRET      = 12,
-    MK_MESH_COUNT       = 13
+    MK_MESH_CIVILIAN    = 13,
+    MK_MESH_MEDIC       = 14,
+    MK_MESH_TRADER      = 15,
+    MK_MESH_COUNT       = 16
 };
 
 /* Pack procedural GPU animation parameters into MK_Instance.height_q8 (zero ABI change).
