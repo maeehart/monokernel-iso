@@ -980,312 +980,650 @@ static void add_weapon_tube(
     add_smooth_tube(dv, a, b, r0, r1, segs, 1, col, col, 1, 1);
 }
 
-/* Sculpted tactical scout / operative (facing +X, ~4,140 tris).
- * Armor stays <= 0.68 luminance so only visor/optics/beacons trigger shader bloom. */
-static void build_ranger_mesh(DynVec *dv) {
-    const float c_suit[3]   = { 0.17f, 0.20f, 0.24f };
-    const float c_boot[3]   = { 0.20f, 0.21f, 0.24f };
-    const float c_slate[3]  = { 0.29f, 0.33f, 0.38f };
-    const float c_armor[3]  = { 0.59f, 0.64f, 0.68f };
-    const float c_armor2[3] = { 0.50f, 0.55f, 0.60f };
-    const float c_trim[3]   = { 0.66f, 0.68f, 0.70f };
-    const float c_gun[3]    = { 0.18f, 0.20f, 0.23f };
-    const float c_gun2[3]   = { 0.35f, 0.38f, 0.42f };
-    const float c_glow[3]   = { 0.94f, 1.00f, 1.00f };
-    uint32_t vs;
-
-    /* Symmetrical grounded legs (L1=0.32 thigh, L2=0.32 shin, boot sole flat on z=0.00) */
-    for (int side = -1; side <= 1; side += 2) {
-        float sy = (float)side;
-        float yh = sy * 0.130f;
-        float ank[3] = { 0.000f, yh, 0.080f };
-        float kne[3] = { 0.012f, yh, 0.400f };
-        float hip[3] = { 0.000f, yh, 0.720f };
-        float f0[3]  = { -0.075f, yh, 0.045f }, f1[3] = { 0.185f, yh, 0.045f };
-        uint8_t b_foot  = (side > 0) ? MK_BONE_L_FOOT  : MK_BONE_R_FOOT;
-        uint8_t b_shin  = (side > 0) ? MK_BONE_L_SHIN  : MK_BONE_R_SHIN;
-        uint8_t b_thigh = (side > 0) ? MK_BONE_L_THIGH : MK_BONE_R_THIGH;
-
-        /* Sculpted combat boot planted flat on z=0.00 */
-        vs = dv->vcount;
-        add_ellipsoid(dv,  0.072f, yh, 0.048f, 0.125f, 0.068f, 0.048f, 0.0f, 0.0f, 12, 6, c_boot, c_slate);
-        add_ellipsoid(dv, -0.025f, yh, 0.050f, 0.068f, 0.066f, 0.050f, 0.0f, 0.0f, 10, 5, c_boot, c_boot);
-        dv_tag_bone_range(dv, vs, b_foot, f0, f1, 0u);
-
-        /* Shin + greave plate + kneecap */
-        vs = dv->vcount;
-        add_capsule_seg(dv, ank, kne, 0.060f, 0.074f, 10, c_slate, c_armor2);
-        add_ellipsoid(dv, 0.046f, yh, 0.245f, 0.044f, 0.064f, 0.128f, -0.05f, 0.0f, 10, 6, c_armor2, c_armor);
-        add_ellipsoid(dv, 0.062f, yh, 0.400f, 0.050f, 0.064f, 0.054f,  0.00f, 0.0f, 10, 5, c_slate, c_armor);
-        dv_tag_bone_range(dv, vs, b_shin, kne, ank, 0u);
-
-        /* Thigh + armor plate (+ right holster) */
-        vs = dv->vcount;
-        add_capsule_seg(dv, kne, hip, 0.075f, 0.095f, 10, c_suit, c_slate);
-        add_ellipsoid(dv, 0.036f, yh, 0.560f, 0.056f, 0.074f, 0.105f, 0.04f, 0.0f, 10, 5, c_armor2, c_armor);
-        if (side < 0) {
-            float r_hol_c[3] = { -0.005f, -0.215f, 0.570f }, r_hol_s[3] = { 0.10f, 0.058f, 0.132f };
-            add_oriented_box(dv, r_hol_c, r_hol_s, 0.0f, 0.06f, c_boot, 1.10f, 0.65f);
+static void add_loft_y(DynVec *dv, float cy_off, const LoftRing *rings, int nrings, int segs, int cap_bot, int cap_top) {
+    uint32_t base = dv->vcount;
+    float pos[16][32][3];
+    if (nrings < 2 || nrings > 16 || segs < 4 || segs > 32) return;
+    if (!dv_reserve_v(dv, (uint32_t)(nrings * segs + (cap_bot ? segs + 1 : 0) + (cap_top ? segs + 1 : 0))) ||
+        !dv_reserve_i(dv, (uint32_t)((nrings - 1) * segs * 6 + (cap_bot ? segs * 3 : 0) + (cap_top ? segs * 3 : 0)))) {
+        return;
+    }
+    for (int j = 0; j < nrings; ++j) {
+        const LoftRing *rg = &rings[j];
+        for (int i = 0; i < segs; ++i) {
+            float a = (2.0f * MK_PI_F * (float)i) / (float)segs;
+            float ca = cosf(a), sa = sinf(a);
+            float ac = fabsf(ca), as = fabsf(sa);
+            float px = rg->x_off + (ac > 1e-6f ? copysignf(powf(ac, rg->sq), ca) : 0.0f) * rg->rx;
+            float py = cy_off + (as > 1e-6f ? copysignf(powf(as, rg->sq), sa) : 0.0f) * rg->ry;
+            pos[j][i][0] = px; pos[j][i][1] = py; pos[j][i][2] = rg->z;
         }
-        dv_tag_bone_range(dv, vs, b_thigh, hip, kne, 0u);
     }
-
-    /* Sculpted lofted torso (pelvis < 0.755 -> smooth spine up to collar 1.215) */
-    vs = dv->vcount;
-    {
-        LoftRing torso[8] = {
-            { 0.640f, 0.000f, 0.118f, 0.182f, 0.80f, c_suit[0],   c_suit[1],   c_suit[2]   },
-            { 0.705f, 0.002f, 0.138f, 0.205f, 0.72f, c_slate[0],  c_slate[1],  c_slate[2]  },
-            { 0.765f, 0.006f, 0.130f, 0.188f, 0.72f, c_suit[0],   c_suit[1],   c_suit[2]   },
-            { 0.855f, 0.015f, 0.146f, 0.206f, 0.68f, c_armor2[0], c_armor2[1], c_armor2[2] },
-            { 0.965f, 0.028f, 0.172f, 0.236f, 0.62f, c_armor[0],  c_armor[1],  c_armor[2]  },
-            { 1.095f, 0.030f, 0.180f, 0.244f, 0.62f, c_trim[0],   c_trim[1],   c_trim[2]   },
-            { 1.175f, 0.018f, 0.132f, 0.182f, 0.72f, c_armor2[0], c_armor2[1], c_armor2[2] },
-            { 1.215f, 0.012f, 0.095f, 0.115f, 0.90f, c_slate[0],  c_slate[1],  c_slate[2]  }
-        };
-        add_loft(dv, torso, 8, 16, 1, 1);
+    for (int j = 0; j < nrings; ++j) {
+        int jp = (j < nrings - 1) ? j + 1 : j;
+        int jm = (j > 0) ? j - 1 : j;
+        const LoftRing *rg = &rings[j];
+        for (int i = 0; i < segs; ++i) {
+            int ip = (i + 1) % segs;
+            int im = (i + segs - 1) % segs;
+            float tx = pos[j][ip][0] - pos[j][im][0];
+            float ty = pos[j][ip][1] - pos[j][im][1];
+            float tz = pos[j][ip][2] - pos[j][im][2];
+            float bx = pos[jp][i][0] - pos[jm][i][0];
+            float by = pos[jp][i][1] - pos[jm][i][1];
+            float bz = pos[jp][i][2] - pos[jm][i][2];
+            float n[3] = { ty * bz - tz * by, tz * bx - tx * bz, tx * by - ty * bx };
+            vec3_norm(n);
+            dv->verts[dv->vcount++] = (MeshVert){
+                pos[j][i][0], pos[j][i][1], pos[j][i][2],
+                n[0], n[1], n[2], rg->r, rg->g, rg->b
+            };
+        }
     }
-    dv_tag_bone_split_z(dv, vs, 0.755f, MK_BONE_PELVIS, 0.640f, MK_BONE_TORSO, 1.180f, 0u);
-
-    /* Belt pouches -> Pelvis */
-    vs = dv->vcount;
-    {
-        float p1c[3] = { 0.135f,  0.125f, 0.715f }, p1s[3] = { 0.07f, 0.09f, 0.09f };
-        float p2c[3] = { 0.135f, -0.105f, 0.715f }, p2s[3] = { 0.07f, 0.09f, 0.09f };
-        float p3c[3] = { -0.130f, 0.000f, 0.720f }, p3s[3] = { 0.07f, 0.16f, 0.09f };
-        add_oriented_box(dv, p1c, p1s, -0.35f, 0.0f, c_boot, 1.12f, 0.65f);
-        add_oriented_box(dv, p2c, p2s,  0.35f, 0.0f, c_boot, 1.12f, 0.65f);
-        add_oriented_box(dv, p3c, p3s,  0.00f, 0.0f, c_boot, 1.12f, 0.65f);
+    for (int j = 0; j < nrings - 1; ++j) {
+        uint32_t r0 = base + (uint32_t)(j * segs);
+        uint32_t r1 = r0 + (uint32_t)segs;
+        for (int i = 0; i < segs; ++i) {
+            uint32_t ni = (uint32_t)((i + 1) % segs);
+            dv->inds[dv->icount++] = r0 + (uint32_t)i;
+            dv->inds[dv->icount++] = r0 + ni;
+            dv->inds[dv->icount++] = r1 + ni;
+            dv->inds[dv->icount++] = r0 + (uint32_t)i;
+            dv->inds[dv->icount++] = r1 + ni;
+            dv->inds[dv->icount++] = r1 + (uint32_t)i;
+        }
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.65f, 0.76f, 0u);
-
-    /* Chest plates + Backpack + canisters + whip antenna -> Upper Torso */
-    vs = dv->vcount;
-    {
-        float pk_c[3] = { -0.175f, 0.0f, 0.995f }, pk_s[3] = { 0.145f, 0.245f, 0.315f };
-        float t0a[3] = { -0.250f, -0.082f, 0.855f }, t0b[3] = { -0.250f, -0.082f, 1.150f };
-        float t1a[3] = { -0.250f,  0.082f, 0.855f }, t1b[3] = { -0.250f,  0.082f, 1.150f };
-        float ana[3] = { -0.215f,  0.105f, 1.155f }, anb[3] = { -0.265f,  0.115f, 1.545f };
-        add_ellipsoid(dv, 0.165f, -0.090f, 1.055f, 0.056f, 0.096f, 0.088f, 0.16f, 0.0f, 10, 5, c_armor2, c_trim);
-        add_ellipsoid(dv, 0.165f,  0.090f, 1.055f, 0.056f, 0.096f, 0.088f, 0.16f, 0.0f, 10, 5, c_armor2, c_trim);
-        add_ellipsoid(dv, 0.205f,  0.000f, 1.075f, 0.024f, 0.034f, 0.024f, 0.0f,  0.0f,  8, 4, c_glow, c_glow);
-        add_oriented_box(dv, pk_c, pk_s, 0.0f, -0.08f, c_slate, 1.12f, 0.65f);
-        add_smooth_tube(dv, t0a, t0b, 0.044f, 0.040f, 10, 1, c_armor2, c_armor, 1, 1);
-        add_smooth_tube(dv, t1a, t1b, 0.044f, 0.040f, 10, 1, c_armor2, c_armor, 1, 1);
-        add_ellipsoid(dv, -0.262f, 0.0f, 1.075f, 0.022f, 0.028f, 0.022f, 0.0f, 0.0f, 8, 4, c_glow, c_glow);
-        add_smooth_tube(dv, ana, anb, 0.011f, 0.005f, 6, 1, c_gun2, c_gun2, 1, 1);
-        add_ellipsoid(dv, anb[0], anb[1], anb[2], 0.015f, 0.015f, 0.015f, 0.0f, 0.0f, 6, 4, c_glow, c_glow);
+    if (cap_bot) {
+        const LoftRing *rg = &rings[0];
+        uint32_t ctr = dv->vcount++, ring = dv->vcount;
+        dv->verts[ctr] = (MeshVert){ rg->x_off, cy_off, rg->z, 0.0f, 0.0f, -1.0f, rg->r * 0.72f, rg->g * 0.72f, rg->b * 0.72f };
+        for (int i = 0; i < segs; ++i) {
+            dv->verts[dv->vcount++] = (MeshVert){ pos[0][i][0], pos[0][i][1], pos[0][i][2], 0.0f, 0.0f, -1.0f, rg->r * 0.75f, rg->g * 0.75f, rg->b * 0.75f };
+        }
+        for (int i = 0; i < segs; ++i) {
+            uint32_t ni = (uint32_t)((i + 1) % segs);
+            dv->inds[dv->icount++] = ctr; dv->inds[dv->icount++] = ring + ni; dv->inds[dv->icount++] = ring + (uint32_t)i;
+        }
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.72f, 1.10f, 0u);
-
-    /* Collar, neck, sleek recon helmet, visor -> Head */
-    vs = dv->vcount;
-    {
-        float nk0[3] = { 0.018f, 0.0f, 1.185f }, nk1[3] = { 0.028f, 0.0f, 1.295f };
-        float el[3] = { 0.005f,  0.145f, 1.355f }, er[3] = { 0.005f, -0.145f, 1.355f };
-        float el2[3] = { 0.005f, 0.165f, 1.355f }, er2[3] = { 0.005f, -0.165f, 1.355f };
-        add_bevel_plinth(dv, 0.020f, 0.0f, 1.180f, 1.235f, 0.132f, 0.112f, 12, c_slate, c_armor2);
-        add_smooth_tube(dv, nk0, nk1, 0.072f, 0.066f, 10, 1, c_suit, c_suit, 0, 1);
-        add_ellipsoid(dv, 0.022f, 0.0f, 1.380f, 0.158f, 0.142f, 0.158f, -0.06f, 0.0f, 16, 10, c_armor2, c_trim);
-        add_ellipsoid(dv, 0.095f, 0.0f, 1.288f, 0.095f, 0.096f, 0.068f,  0.22f, 0.0f, 12, 6, c_slate, c_armor2);
-        add_ellipsoid(dv, 0.015f, 0.0f, 1.500f, 0.135f, 0.036f, 0.044f, -0.10f, 0.0f, 10, 5, c_armor2, c_trim);
-        add_smooth_tube(dv, el, el2, 0.048f, 0.042f, 8, 1, c_slate, c_armor, 1, 1);
-        add_smooth_tube(dv, er, er2, 0.048f, 0.042f, 8, 1, c_slate, c_armor, 1, 1);
-        add_visor_arc(dv, 0.030f, 0.0f, 1.382f, 0.168f, 0.152f, 0.158f, -0.06f, 1.02f, -0.06f, 0.24f, 14, 4, c_glow);
+    if (cap_top) {
+        int top = nrings - 1;
+        const LoftRing *rg = &rings[top];
+        uint32_t ctr = dv->vcount++, ring = dv->vcount;
+        dv->verts[ctr] = (MeshVert){ rg->x_off, cy_off, rg->z, 0.0f, 0.0f, 1.0f, rg->r * 0.92f, rg->g * 0.92f, rg->b * 0.92f };
+        for (int i = 0; i < segs; ++i) {
+            dv->verts[dv->vcount++] = (MeshVert){ pos[top][i][0], pos[top][i][1], pos[top][i][2], 0.0f, 0.0f, 1.0f, rg->r * 0.92f, rg->g * 0.92f, rg->b * 0.92f };
+        }
+        for (int i = 0; i < segs; ++i) {
+            uint32_t ni = (uint32_t)((i + 1) % segs);
+            dv->inds[dv->icount++] = ctr; dv->inds[dv->icount++] = ring + (uint32_t)i; dv->inds[dv->icount++] = ring + ni;
+        }
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.18f, 1.34f, 0u);
-
-    /* Sculpted pauldrons & two-handed arms gripping forward-aligned carbine (flags=1 weapon-coupled) */
-    {
-        float r_sh[3] = { 0.020f, -0.255f, 1.078f }, r_el[3] = { 0.092f, -0.275f, 0.858f }, r_hd[3] = { 0.268f, -0.145f, 0.935f };
-        float l_sh[3] = { 0.028f,  0.255f, 1.078f }, l_el[3] = { 0.205f,  0.200f, 0.855f }, l_hd[3] = { 0.445f, -0.115f, 0.950f };
-
-        vs = dv->vcount;
-        add_ellipsoid(dv, 0.018f, -0.268f, 1.102f, 0.118f, 0.095f, 0.105f, 0.0f,  0.34f, 12, 7, c_armor2, c_trim);
-        add_capsule_seg(dv, r_sh, r_el, 0.068f, 0.056f, 8, c_armor2, c_suit);
-        dv_tag_bone_range(dv, vs, MK_BONE_R_UPPER_ARM, r_sh, r_el, 1u);
-
-        vs = dv->vcount;
-        add_capsule_seg(dv, r_el, r_hd, 0.054f, 0.044f, 8, c_armor2, c_boot);
-        add_ellipsoid(dv, 0.190f, -0.208f, 0.900f, 0.052f, 0.048f, 0.044f, -0.28f, 0.0f, 8, 4, c_slate, c_armor);
-        dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 1u);
-
-        vs = dv->vcount;
-        add_ellipsoid(dv, 0.024f,  0.268f, 1.102f, 0.118f, 0.095f, 0.105f, 0.0f, -0.34f, 12, 7, c_armor2, c_trim);
-        add_capsule_seg(dv, l_sh, l_el, 0.068f, 0.056f, 8, c_armor2, c_suit);
-        dv_tag_bone_range(dv, vs, MK_BONE_L_UPPER_ARM, l_sh, l_el, 1u);
-
-        vs = dv->vcount;
-        add_capsule_seg(dv, l_el, l_hd, 0.054f, 0.044f, 8, c_armor2, c_boot);
-        add_ellipsoid(dv, 0.340f,  0.035f, 0.908f, 0.052f, 0.048f, 0.044f, -0.32f, 0.0f, 8, 4, c_slate, c_armor);
-        dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 1u);
-    }
-
-    /* Detailed tactical carbine aimed squarely forward (+X) -> Weapon bone */
-    vs = dv->vcount;
-    {
-        float w_org[3] = { 0.255f, -0.145f, 0.972f };
-        float wy = 0.05f, wp = -0.02f;
-        add_weapon_box(dv, w_org, wy, wp, -0.155f, 0.0f,  0.005f, 0.200f, 0.042f, 0.082f, c_gun,  1.10f);
-        add_weapon_box(dv, w_org, wy, wp,  0.065f, 0.0f,  0.005f, 0.295f, 0.056f, 0.094f, c_gun,  1.15f);
-        add_weapon_box(dv, w_org, wy, wp,  0.275f, 0.0f,  0.015f, 0.185f, 0.048f, 0.068f, c_gun2, 1.12f);
-        add_weapon_box(dv, w_org, wy, wp,  0.005f, 0.0f, -0.068f, 0.048f, 0.036f, 0.090f, c_gun,  1.05f);
-        add_weapon_box(dv, w_org, wy, wp,  0.140f, 0.0f, -0.075f, 0.062f, 0.034f, 0.118f, c_gun2, 1.08f);
-        add_weapon_box(dv, w_org, wy, wp,  0.060f, 0.0f,  0.072f, 0.135f, 0.040f, 0.044f, c_gun2, 1.12f);
-        add_weapon_box(dv, w_org, wy, wp,  0.130f, 0.0f,  0.076f, 0.020f, 0.030f, 0.028f, c_glow, 1.05f);
-        add_weapon_box(dv, w_org, wy, wp,  0.240f, 0.032f, 0.020f, 0.120f, 0.014f, 0.020f, c_glow, 1.05f);
-        add_weapon_tube(dv, w_org, wy, wp, 0.355f, 0.560f, 0.0f, 0.018f, 0.020f, 0.017f, 8, c_gun2);
-        add_weapon_tube(dv, w_org, wy, wp, 0.535f, 0.595f, 0.0f, 0.018f, 0.027f, 0.024f, 8, c_slate);
-    }
-    dv_tag_bone_z(dv, vs, MK_BONE_WEAPON, 0.85f, 1.10f, 1u);
 }
 
-/* Sculpted heavy armored enforcer / guard (facing +X, grounded neutral skeleton). */
-static void build_enemy_mesh(DynVec *dv) {
-    const float c_suit[3]   = { 0.15f, 0.15f, 0.17f };
-    const float c_boot[3]   = { 0.19f, 0.18f, 0.20f };
-    const float c_dark[3]   = { 0.27f, 0.26f, 0.29f };
-    const float c_armor[3]  = { 0.55f, 0.55f, 0.58f };
-    const float c_armor2[3] = { 0.44f, 0.44f, 0.48f };
-    const float c_trim[3]   = { 0.63f, 0.62f, 0.64f };
-    const float c_gun[3]    = { 0.16f, 0.16f, 0.18f };
-    const float c_gun2[3]   = { 0.30f, 0.31f, 0.34f };
-    const float c_glow[3]   = { 1.00f, 0.91f, 0.80f };
+/* Open-front split coat shell (C-arc spanning [gap .. 2*pi - gap]) with inner lining & front lapel edges. */
+static void add_open_coat_loft(DynVec *dv, const LoftRing *rings, int nrings, int segs,
+                               float gap_half_rad, float thick) {
+    float po[10][20][3], pi[10][20][3];
+    if (nrings < 2 || nrings > 10 || segs < 4 || segs > 18) return;
+    for (int j = 0; j < nrings; ++j) {
+        const LoftRing *rg = &rings[j];
+        for (int i = 0; i <= segs; ++i) {
+            float u = (float)i / (float)segs;
+            float a = gap_half_rad + (2.0f * MK_PI_F - 2.0f * gap_half_rad) * u;
+            float ca = cosf(a), sa = sinf(a);
+            float ac = fabsf(ca), as = fabsf(sa);
+            float ox = (ac > 1e-6f ? copysignf(powf(ac, rg->sq), ca) : 0.0f);
+            float oy = (as > 1e-6f ? copysignf(powf(as, rg->sq), sa) : 0.0f);
+            po[j][i][0] = rg->x_off + ox * rg->rx;
+            po[j][i][1] = oy * rg->ry;
+            po[j][i][2] = rg->z;
+            pi[j][i][0] = rg->x_off + ox * fmaxf(0.02f, rg->rx - thick);
+            pi[j][i][1] = oy * fmaxf(0.02f, rg->ry - thick);
+            pi[j][i][2] = rg->z;
+        }
+    }
+    for (int j = 0; j < nrings - 1; ++j) {
+        float c0[3] = { rings[j].r, rings[j].g, rings[j].b };
+        float c1[3] = { rings[j + 1].r, rings[j + 1].g, rings[j + 1].b };
+        float ci[3] = { rings[j].r * 0.56f, rings[j].g * 0.56f, rings[j].b * 0.58f };
+        for (int i = 0; i < segs; ++i) {
+            float e1[3] = { po[j][i + 1][0] - po[j][i][0], po[j][i + 1][1] - po[j][i][1], po[j][i + 1][2] - po[j][i][2] };
+            float e2[3] = { po[j + 1][i][0] - po[j][i][0], po[j + 1][i][1] - po[j][i][1], po[j + 1][i][2] - po[j][i][2] };
+            float n[3]  = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+            float ni[3];
+            vec3_norm(n);
+            ni[0] = -n[0]; ni[1] = -n[1]; ni[2] = -n[2];
+            add_tri(dv, po[j][i], po[j][i + 1], po[j + 1][i + 1], n, n, n, c0, c0, c1);
+            add_tri(dv, po[j][i], po[j + 1][i + 1], po[j + 1][i], n, n, n, c0, c1, c1);
+            add_tri(dv, pi[j][i + 1], pi[j][i], pi[j + 1][i], ni, ni, ni, ci, ci, ci);
+            add_tri(dv, pi[j][i + 1], pi[j + 1][i], pi[j + 1][i + 1], ni, ni, ni, ci, ci, ci);
+        }
+        /* Sealed vertical front lapel edges */
+        {
+            float nf[3] = { 0.85f, -0.52f, 0.0f }, nf2[3] = { 0.85f, 0.52f, 0.0f };
+            add_tri(dv, pi[j][0], po[j][0], po[j + 1][0], nf, nf, nf, c0, c0, c1);
+            add_tri(dv, pi[j][0], po[j + 1][0], pi[j + 1][0], nf, nf, nf, c0, c1, c1);
+            add_tri(dv, po[j][segs], pi[j][segs], pi[j + 1][segs], nf2, nf2, nf2, c0, c0, c1);
+            add_tri(dv, po[j][segs], pi[j + 1][segs], po[j + 1][segs], nf2, nf2, nf2, c0, c1, c1);
+        }
+    }
+    /* Bottom hem thickness rim */
+    {
+        float nb[3] = { 0.0f, 0.0f, -1.0f };
+        float cb[3] = { rings[0].r * 0.65f, rings[0].g * 0.65f, rings[0].b * 0.65f };
+        for (int i = 0; i < segs; ++i) {
+            add_tri(dv, po[0][i + 1], po[0][i], pi[0][i], nb, nb, nb, cb, cb, cb);
+            add_tri(dv, po[0][i + 1], pi[0][i], pi[0][i + 1], nb, nb, nb, cb, cb, cb);
+        }
+    }
+}
+
+/* Sculpted tactical boot with lugged sole, heel block, toe cap, laced vamp & ankle cuff (flat on z=0). */
+static void add_combat_boot(DynVec *dv, float yh, float ws,
+                            const float c_sole[3], const float c_boot[3], const float c_lace[3]) {
+    float sole_c[3]  = { 0.044f, yh, 0.013f }, sole_s[3]  = { 0.236f, 0.096f * ws, 0.026f };
+    float heel_c[3]  = { -0.040f, yh, 0.056f }, heel_s[3] = { 0.088f, 0.088f * ws, 0.070f };
+    float vamp_c[3]  = { 0.048f, yh, 0.052f }, vamp_s[3]  = { 0.132f, 0.086f * ws, 0.052f };
+    float ank0[3]    = { -0.004f, yh, 0.055f }, ank1[3]   = { 0.002f, yh, 0.145f };
+    add_oriented_box(dv, sole_c, sole_s, 0.0f, 0.0f, c_sole, 1.04f, 0.72f);
+    add_oriented_box(dv, heel_c, heel_s, 0.0f, 0.0f, c_boot, 1.06f, 0.70f);
+    add_ellipsoid(dv, 0.108f, yh, 0.044f, 0.072f, 0.048f * ws, 0.036f, 0.08f, 0.0f, 10, 5, c_boot, c_lace);
+    add_oriented_box(dv, vamp_c, vamp_s, 0.0f, 0.24f, c_lace, 1.08f, 0.74f);
+    add_smooth_tube(dv, ank0, ank1, 0.048f * ws, 0.050f * ws, 10, 1, c_boot, c_lace, 0, 1);
+}
+
+/* Realistic 7.3-head leg (ankle=0.08, knee=0.46, hip=0.84, L1=L2=0.38m) with tapered trousers & armor. */
+static void add_realistic_leg(DynVec *dv, int side, float yh, int heavy, int has_kneepad, int has_holster,
+                              const float c_pant[3], const float c_pant_hi[3],
+                              const float c_pad[3], const float c_strap[3],
+                              const float c_sole[3], const float c_boot[3]) {
+    float sy = (float)side;
+    float sc = heavy ? 1.16f : 1.00f;
+    float ank[3] = { 0.000f, yh, 0.080f };
+    float kne[3] = { 0.008f, yh, 0.460f };
+    float hip[3] = { 0.000f, yh, 0.840f };
+    float f0[3]  = { -0.080f, yh, 0.045f }, f1[3] = { 0.180f, yh, 0.045f };
+    uint8_t b_foot  = (side > 0) ? MK_BONE_L_FOOT  : MK_BONE_R_FOOT;
+    uint8_t b_shin  = (side > 0) ? MK_BONE_L_SHIN  : MK_BONE_R_SHIN;
+    uint8_t b_thigh = (side > 0) ? MK_BONE_L_THIGH : MK_BONE_R_THIGH;
     uint32_t vs;
 
-    /* Broad symmetrical grounded legs (yHip=0.155, L1=L2=0.32, sole flat on z=0.00) */
-    for (int side = -1; side <= 1; side += 2) {
-        float sy = (float)side;
-        float yh = sy * 0.155f;
-        float ank[3] = { 0.000f, yh, 0.080f };
-        float kne[3] = { 0.014f, yh, 0.400f };
-        float hip[3] = { 0.000f, yh, 0.720f };
-        float f0[3]  = { -0.085f, yh, 0.050f }, f1[3] = { 0.200f, yh, 0.050f };
-        uint8_t b_foot  = (side > 0) ? MK_BONE_L_FOOT  : MK_BONE_R_FOOT;
-        uint8_t b_shin  = (side > 0) ? MK_BONE_L_SHIN  : MK_BONE_R_SHIN;
-        uint8_t b_thigh = (side > 0) ? MK_BONE_L_THIGH : MK_BONE_R_THIGH;
+    /* Grounded boot (flags=4u -> preserves dark natural leather/rubber) */
+    vs = dv->vcount;
+    add_combat_boot(dv, yh, sc, c_sole, c_boot, c_strap);
+    dv_tag_bone_range(dv, vs, b_foot, f0, f1, 4u);
 
-        vs = dv->vcount;
-        add_ellipsoid(dv,  0.080f, yh, 0.052f, 0.138f, 0.080f, 0.052f, 0.0f, 0.0f, 12, 6, c_boot, c_dark);
-        add_ellipsoid(dv, -0.025f, yh, 0.052f, 0.075f, 0.076f, 0.052f, 0.0f, 0.0f, 10, 5, c_boot, c_boot);
-        dv_tag_bone_range(dv, vs, b_foot, f0, f1, 0u);
+    /* Anatomical tapered shin/calf trouser loft */
+    vs = dv->vcount;
+    {
+        LoftRing shin[6] = {
+            { 0.115f, -0.004f, 0.050f * sc, 0.048f * sc, 0.90f, c_pant[0],    c_pant[1],    c_pant[2]    },
+            { 0.195f, -0.008f, 0.056f * sc, 0.054f * sc, 0.88f, c_pant[0],    c_pant[1],    c_pant[2]    },
+            { 0.295f, -0.012f, 0.066f * sc, 0.061f * sc, 0.86f, c_pant_hi[0], c_pant_hi[1], c_pant_hi[2] },
+            { 0.375f, -0.006f, 0.064f * sc, 0.060f * sc, 0.86f, c_pant_hi[0], c_pant_hi[1], c_pant_hi[2] },
+            { 0.440f,  0.006f, 0.058f * sc, 0.057f * sc, 0.85f, c_pant[0],    c_pant[1],    c_pant[2]    },
+            { 0.485f,  0.006f, 0.060f * sc, 0.058f * sc, 0.85f, c_pant[0],    c_pant[1],    c_pant[2]    }
+        };
+        add_loft_y(dv, yh, shin, 6, 10, 1, 1);
+    }
+    dv_tag_bone_range(dv, vs, b_shin, kne, ank, 0u);
 
+    if (has_kneepad) {
+        /* Curved hard-shell tactical kneepad + rear elastic straps (natural dark pad or armor greave) */
         vs = dv->vcount;
-        add_capsule_seg(dv, ank, kne, 0.074f, 0.086f, 10, c_dark, c_armor2);
-        add_ellipsoid(dv, 0.052f, yh, 0.245f, 0.056f, 0.080f, 0.138f, -0.04f, 0.0f, 10, 6, c_armor2, c_armor);
-        add_ellipsoid(dv, 0.068f, yh, 0.405f, 0.056f, 0.076f, 0.064f,  0.00f, 0.0f, 10, 5, c_dark, c_trim);
-        dv_tag_bone_range(dv, vs, b_shin, kne, ank, 0u);
-
-        vs = dv->vcount;
-        add_capsule_seg(dv, kne, hip, 0.088f, 0.110f, 10, c_suit, c_dark);
         {
-            float tc[3] = { 0.010f, sy * 0.232f, 0.630f }, ts[3] = { 0.175f, 0.050f, 0.185f };
-            add_oriented_box(dv, tc, ts, 0.0f, 0.05f, c_armor2, 1.12f, 0.65f);
+            float kp_c[3] = { 0.052f * sc, yh, 0.458f }, kp_s[3] = { 0.036f * sc, 0.084f * sc, 0.098f };
+            float st_c[3] = { -0.012f, yh, 0.458f }, st_s[3] = { 0.116f * sc, 0.118f * sc, 0.030f };
+            add_oriented_box(dv, kp_c, kp_s, 0.0f, 0.06f, c_pad, 1.12f, 0.70f);
+            add_oriented_box(dv, st_c, st_s, 0.0f, 0.0f, c_strap, 1.04f, 0.72f);
+            if (heavy) {
+                float gr_c[3] = { 0.052f * sc, yh, 0.285f }, gr_s[3] = { 0.036f * sc, 0.092f * sc, 0.215f };
+                add_oriented_box(dv, gr_c, gr_s, 0.0f, -0.05f, c_pad, 1.14f, 0.68f);
+            }
+        }
+        dv_tag_bone_range(dv, vs, b_shin, kne, ank, heavy ? 0u : 4u);
+    }
+
+    /* Sculpted anatomical thigh loft */
+    vs = dv->vcount;
+    {
+        LoftRing thigh[5] = {
+            { 0.455f,  0.006f, 0.062f * sc, 0.060f * sc, 0.86f, c_pant[0],    c_pant[1],    c_pant[2]    },
+            { 0.560f,  0.008f, 0.074f * sc, 0.070f * sc, 0.84f, c_pant_hi[0], c_pant_hi[1], c_pant_hi[2] },
+            { 0.675f,  0.006f, 0.083f * sc, 0.078f * sc, 0.82f, c_pant_hi[0], c_pant_hi[1], c_pant_hi[2] },
+            { 0.775f,  0.002f, 0.087f * sc, 0.082f * sc, 0.82f, c_pant[0],    c_pant[1],    c_pant[2]    },
+            { 0.855f,  0.000f, 0.084f * sc, 0.080f * sc, 0.84f, c_pant[0],    c_pant[1],    c_pant[2]    }
+        };
+        add_loft_y(dv, yh, thigh, 5, 10, 1, 1);
+        /* Side cargo pocket */
+        {
+            float pk_c[3] = { 0.006f, yh + sy * 0.076f * sc, 0.635f };
+            float pk_s[3] = { 0.095f, 0.028f, 0.115f };
+            add_oriented_box(dv, pk_c, pk_s, 0.0f, 0.04f, c_pant, 1.08f, 0.72f);
+        }
+    }
+    dv_tag_bone_range(dv, vs, b_thigh, hip, kne, 0u);
+
+    if (has_holster && side < 0) {
+        /* Drop-leg tactical holster & twin thigh webbing straps (natural dark leather/nylon) */
+        vs = dv->vcount;
+        {
+            float hc[3] = { 0.008f, yh - 0.086f * sc, 0.680f }, hs[3] = { 0.084f, 0.042f, 0.135f };
+            float s1c[3] = { 0.004f, yh, 0.715f }, s1s[3] = { 0.168f * sc, 0.166f * sc, 0.022f };
+            float s2c[3] = { 0.004f, yh, 0.635f }, s2s[3] = { 0.160f * sc, 0.158f * sc, 0.022f };
+            add_oriented_box(dv, hc, hs, 0.0f, 0.08f, c_boot, 1.08f, 0.68f);
+            add_oriented_box(dv, s1c, s1s, 0.0f, 0.0f, c_strap, 1.02f, 0.74f);
+            add_oriented_box(dv, s2c, s2s, 0.0f, 0.0f, c_strap, 1.02f, 0.74f);
+        }
+        dv_tag_bone_range(dv, vs, b_thigh, hip, kne, 4u);
+    } else if (heavy) {
+        /* Heavy chamfered thigh armor plate */
+        vs = dv->vcount;
+        {
+            float tc[3] = { 0.026f, yh + sy * 0.072f * sc, 0.695f }, ts[3] = { 0.138f, 0.046f, 0.168f };
+            add_oriented_box(dv, tc, ts, 0.0f, 0.06f, c_pad, 1.12f, 0.68f);
         }
         dv_tag_bone_range(dv, vs, b_thigh, hip, kne, 0u);
     }
+}
 
-    /* Broad heavy armored torso loft (pelvis < 0.755 -> smooth spine up to collar) */
+/* Sculpted realistic adult human head (neck + tapered jaw + cheekbones + brow + nose + ears + hair).
+ * hair_style: 0=neck gaiter/helmet-ready, 1=cropped layered hair, 2=swept hair + low bun, 3=bearded/hat-ready. */
+static void add_sculpted_head(DynVec *dv, float base_z,
+                              const float c_skin[3], const float c_skin_sh[3],
+                              const float c_hair[3], int hair_style) {
+    /* Tapered neck */
+    {
+        LoftRing neck[3] = {
+            { base_z - 0.025f, 0.006f, 0.064f, 0.068f, 0.90f, c_skin_sh[0], c_skin_sh[1], c_skin_sh[2] },
+            { base_z + 0.035f, 0.012f, 0.052f, 0.052f, 0.94f, c_skin_sh[0], c_skin_sh[1], c_skin_sh[2] },
+            { base_z + 0.082f, 0.014f, 0.054f, 0.052f, 0.94f, c_skin[0],    c_skin[1],    c_skin[2]    }
+        };
+        add_loft(dv, neck, 3, 10, 0, 1);
+    }
+    /* Anatomical cranium + brow + cheekbones + jawline + chin (height 0.225m -> 7.3-head realism!) */
+    {
+        LoftRing head[8] = {
+            { base_z + 0.045f,  0.034f, 0.056f, 0.044f, 0.85f, c_skin_sh[0], c_skin_sh[1], c_skin_sh[2] }, /* chin */
+            { base_z + 0.082f,  0.026f, 0.082f, 0.068f, 0.82f, c_skin[0],    c_skin[1],    c_skin[2]    }, /* jaw */
+            { base_z + 0.125f,  0.022f, 0.094f, 0.080f, 0.84f, c_skin[0],    c_skin[1],    c_skin[2]    }, /* cheeks */
+            { base_z + 0.155f,  0.018f, 0.092f, 0.078f, 0.88f, c_skin_sh[0], c_skin_sh[1], c_skin_sh[2] }, /* orbits */
+            { base_z + 0.180f,  0.020f, 0.098f, 0.082f, 0.84f, c_skin[0],    c_skin[1],    c_skin[2]    }, /* brow */
+            { base_z + 0.215f,  0.012f, 0.100f, 0.084f, 0.90f, c_skin[0],    c_skin[1],    c_skin[2]    }, /* forehead */
+            { base_z + 0.248f,  0.004f, 0.086f, 0.074f, 0.94f, c_skin[0],    c_skin[1],    c_skin[2]    }, /* upper dome */
+            { base_z + 0.268f, -0.002f, 0.052f, 0.046f, 0.96f, c_skin[0],    c_skin[1],    c_skin[2]    }  /* crown */
+        };
+        add_loft(dv, head, 8, 14, 1, 1);
+    }
+    /* Sculpted nose bridge + brow ridge + eyebrows + subtle eyes + mouth + ears */
+    {
+        float nose_c[3] = { 0.114f, 0.0f, base_z + 0.132f }, nose_s[3] = { 0.030f, 0.022f, 0.040f };
+        float brow_l[3] = { 0.104f,  0.034f, base_z + 0.172f }, brow_r[3] = { 0.104f, -0.034f, base_z + 0.172f };
+        float brow_s[3] = { 0.014f, 0.032f, 0.008f };
+        float eye_l[3]  = { 0.101f,  0.033f, base_z + 0.154f }, eye_r[3] = { 0.101f, -0.033f, base_z + 0.154f };
+        float eye_s[3]  = { 0.014f, 0.024f, 0.011f };
+        float mth_c[3]  = { 0.104f, 0.0f, base_z + 0.092f }, mth_s[3] = { 0.012f, 0.036f, 0.007f };
+        float c_eye[3]  = { 0.15f, 0.14f, 0.15f };
+        float c_mth[3]  = { c_skin_sh[0] * 0.78f, c_skin_sh[1] * 0.70f, c_skin_sh[2] * 0.70f };
+        add_oriented_box(dv, nose_c, nose_s, 0.0f, -0.26f, c_skin, 1.06f, 0.78f);
+        add_oriented_box(dv, brow_l, brow_s, -0.14f, 0.04f, c_hair, 1.04f, 0.85f);
+        add_oriented_box(dv, brow_r, brow_s,  0.14f, 0.04f, c_hair, 1.04f, 0.85f);
+        add_oriented_box(dv, eye_l, eye_s, -0.18f, 0.0f, c_eye, 1.0f, 0.90f);
+        add_oriented_box(dv, eye_r, eye_s,  0.18f, 0.0f, c_eye, 1.0f, 0.90f);
+        add_oriented_box(dv, mth_c, mth_s, 0.0f, 0.0f, c_mth, 1.0f, 0.86f);
+        add_ellipsoid(dv, 0.012f,  0.084f, base_z + 0.142f, 0.022f, 0.013f, 0.030f, -0.10f, 0.0f, 6, 4, c_skin_sh, c_skin);
+        add_ellipsoid(dv, 0.012f, -0.084f, base_z + 0.142f, 0.022f, 0.013f, 0.030f, -0.10f, 0.0f, 6, 4, c_skin_sh, c_skin);
+    }
+    if (hair_style == 1 || hair_style == 2) {
+        /* Layered natural hair cap sitting cleanly OUTSIDE forehead/cranium (zero hairline Z-fighting!) */
+        add_ellipsoid(dv, -0.012f, 0.0f, base_z + 0.228f, 0.114f, 0.095f, 0.068f, -0.22f, 0.0f, 12, 6, c_hair, c_hair);
+        add_ellipsoid(dv, -0.042f, 0.0f, base_z + 0.168f, 0.084f, 0.093f, 0.082f,  0.08f, 0.0f, 10, 5, c_hair, c_hair);
+        add_ellipsoid(dv,  0.028f, 0.0f, base_z + 0.244f, 0.074f, 0.084f, 0.034f, -0.16f, 0.0f, 10, 5, c_hair, c_hair);
+        if (hair_style == 2) {
+            /* Clean low tied chignon bun at nape */
+            add_ellipsoid(dv, -0.122f, 0.0f, base_z + 0.148f, 0.052f, 0.052f, 0.048f, 0.0f, 0.0f, 10, 6, c_hair, c_hair);
+        }
+    } else if (hair_style == 3) {
+        /* Weathered beard/jaw stubble & back hair under harbor hat */
+        add_ellipsoid(dv, 0.044f, 0.0f, base_z + 0.070f, 0.066f, 0.066f, 0.044f, 0.12f, 0.0f, 10, 5, c_hair, c_hair);
+        add_ellipsoid(dv, -0.052f, 0.0f, base_z + 0.155f, 0.072f, 0.088f, 0.068f, 0.0f, 0.0f, 10, 5, c_hair, c_hair);
+    }
+}
+
+/* Realistic modern tactical carbine (heavy=0) or breaching pulse rifle (heavy=1), aimed squarely along +X. */
+static void add_realistic_rifle(DynVec *dv, const float w_org[3], float wy, float wp, int heavy,
+                                const float c_gun[3], const float c_gun2[3], const float c_rail[3], const float c_lens[3]) {
+    float s = heavy ? 1.12f : 1.00f;
+    /* Collapsible buttstock + rubber pad + buffer tube */
+    add_weapon_box(dv, w_org, wy, wp, -0.175f * s, 0.0f, -0.008f, 0.115f * s, 0.034f * s, 0.088f * s, c_gun, 1.08f);
+    add_weapon_box(dv, w_org, wy, wp, -0.232f * s, 0.0f, -0.008f, 0.018f,     0.036f * s, 0.092f * s, c_rail, 1.04f);
+    add_weapon_tube(dv, w_org, wy, wp, -0.145f * s, -0.015f, 0.0f, 0.014f, 0.018f * s, 0.018f * s, 8, c_gun2);
+    /* Upper & lower receivers + ergonomic pistol grip */
+    add_weapon_box(dv, w_org, wy, wp,  0.070f * s, 0.0f,  0.016f, 0.230f * s, 0.044f * s, 0.056f * s, c_gun2, 1.12f);
+    add_weapon_box(dv, w_org, wy, wp,  0.060f * s, 0.0f, -0.020f, 0.185f * s, 0.040f * s, 0.044f * s, c_gun,  1.08f);
+    add_weapon_box(dv, w_org, wy, wp, -0.005f,     0.0f, -0.068f, 0.042f,     0.030f,     0.088f,     c_gun,  1.04f);
+    /* Curved tactical magazine or heavy drum */
+    if (heavy) {
+        add_weapon_tube(dv, w_org, wy, wp, 0.125f, 0.185f, 0.0f, -0.084f, 0.052f, 0.052f, 10, c_gun2);
+    } else {
+        add_weapon_box(dv, w_org, wy, wp, 0.132f, 0.0f, -0.072f, 0.054f, 0.028f, 0.112f, c_rail, 1.06f);
+    }
+    /* Vented M-LOK / Picatinny handguard + top rail + angled foregrip */
+    add_weapon_box(dv, w_org, wy, wp, 0.275f * s, 0.0f,  0.016f, 0.215f * s, 0.042f * s, 0.056f * s, c_gun,  1.10f);
+    add_weapon_box(dv, w_org, wy, wp, 0.175f * s, 0.0f,  0.048f, 0.370f * s, 0.026f,     0.014f,     c_rail, 1.14f);
+    add_weapon_box(dv, w_org, wy, wp, 0.265f * s, 0.0f, -0.028f, 0.068f,     0.030f,     0.034f,     c_gun2, 1.06f);
+    /* Holographic reflex optic + tiny tinted lens */
+    add_weapon_box(dv, w_org, wy, wp, 0.088f * s, 0.0f,  0.074f, 0.086f,     0.036f,     0.044f,     c_gun2, 1.12f);
+    add_weapon_box(dv, w_org, wy, wp, 0.132f * s, 0.0f,  0.075f, 0.012f,     0.024f,     0.024f,     c_lens, 1.05f);
+    /* Fluted steel barrel + flash hider / muzzle brake */
+    add_weapon_tube(dv, w_org, wy, wp, 0.370f * s, 0.565f * s, 0.0f, 0.018f, 0.015f * s, 0.013f * s, 8, c_gun2);
+    if (heavy) {
+        add_weapon_box(dv, w_org, wy, wp, 0.575f * s, 0.0f, 0.018f, 0.068f, 0.040f, 0.046f, c_rail, 1.12f);
+    } else {
+        add_weapon_tube(dv, w_org, wy, wp, 0.545f * s, 0.605f * s, 0.0f, 0.018f, 0.020f, 0.018f, 8, c_rail);
+    }
+}
+
+/* Realistic 7.3-head tactical field operative (facing +X, grounded neutral skeleton).
+ * FAST ballistic helmet, plate carrier with mag pouches, drop-leg holster, modern carbine. */
+static void build_ranger_mesh(DynVec *dv) {
+    const float c_suit[3]    = { 0.21f, 0.23f, 0.25f };
+    const float c_suit_hi[3] = { 0.29f, 0.32f, 0.35f };
+    const float c_sole[3]    = { 0.12f, 0.12f, 0.13f };
+    const float c_boot[3]    = { 0.22f, 0.19f, 0.17f };
+    const float c_strap[3]   = { 0.26f, 0.24f, 0.22f };
+    const float c_armor[3]   = { 0.54f, 0.57f, 0.60f };
+    const float c_armor2[3]  = { 0.42f, 0.45f, 0.49f };
+    const float c_trim[3]    = { 0.62f, 0.64f, 0.66f };
+    const float c_skin[3]    = { 0.72f, 0.60f, 0.52f };
+    const float c_skin_sh[3] = { 0.58f, 0.47f, 0.40f };
+    const float c_gaiter[3]  = { 0.18f, 0.20f, 0.23f };
+    const float c_gun[3]     = { 0.16f, 0.17f, 0.19f };
+    const float c_gun2[3]    = { 0.30f, 0.32f, 0.35f };
+    const float c_rail[3]    = { 0.23f, 0.24f, 0.27f };
+    const float c_lens[3]    = { 0.34f, 0.76f, 0.88f };
+    const float c_glow[3]    = { 0.82f, 0.96f, 1.00f };
+    uint32_t vs;
+
+    /* 1. Grounded realistic 7.3-head legs (yHip=0.116, L1=L2=0.38m) */
+    for (int side = -1; side <= 1; side += 2) {
+        add_realistic_leg(dv, side, (float)side * 0.116f, 0, 1, 1,
+                          c_suit, c_suit_hi, c_strap, c_strap, c_sole, c_boot);
+    }
+
+    /* 2. Tapered anatomical torso + tactical combat shirt & collar (pelvis < 0.89 -> spine to 1.37) */
     vs = dv->vcount;
     {
         LoftRing torso[8] = {
-            { 0.635f, 0.000f, 0.140f, 0.215f, 0.72f, c_suit[0],   c_suit[1],   c_suit[2]   },
-            { 0.715f, 0.005f, 0.168f, 0.240f, 0.62f, c_dark[0],   c_dark[1],   c_dark[2]   },
-            { 0.785f, 0.010f, 0.162f, 0.228f, 0.65f, c_suit[0],   c_suit[1],   c_suit[2]   },
-            { 0.880f, 0.020f, 0.182f, 0.258f, 0.58f, c_armor2[0], c_armor2[1], c_armor2[2] },
-            { 1.005f, 0.032f, 0.208f, 0.285f, 0.54f, c_armor[0],  c_armor[1],  c_armor[2]  },
-            { 1.135f, 0.028f, 0.210f, 0.280f, 0.56f, c_trim[0],   c_trim[1],   c_trim[2]   },
-            { 1.215f, 0.018f, 0.160f, 0.215f, 0.65f, c_armor2[0], c_armor2[1], c_armor2[2] },
-            { 1.265f, 0.010f, 0.125f, 0.155f, 0.78f, c_dark[0],   c_dark[1],   c_dark[2]   }
+            { 0.760f,  0.000f, 0.104f, 0.164f, 0.82f, c_suit[0],    c_suit[1],    c_suit[2]    },
+            { 0.835f,  0.004f, 0.118f, 0.178f, 0.78f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] },
+            { 0.910f,  0.008f, 0.108f, 0.162f, 0.78f, c_suit[0],    c_suit[1],    c_suit[2]    },
+            { 1.020f,  0.014f, 0.124f, 0.184f, 0.74f, c_armor2[0],  c_armor2[1],  c_armor2[2]  },
+            { 1.150f,  0.020f, 0.140f, 0.208f, 0.68f, c_armor[0],   c_armor[1],   c_armor[2]   },
+            { 1.275f,  0.016f, 0.136f, 0.214f, 0.70f, c_armor[0],   c_armor[1],   c_armor[2]   },
+            { 1.345f,  0.010f, 0.098f, 0.150f, 0.82f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] },
+            { 1.385f,  0.008f, 0.072f, 0.086f, 0.92f, c_gaiter[0],  c_gaiter[1],  c_gaiter[2]  }
         };
         add_loft(dv, torso, 8, 16, 1, 1);
     }
-    dv_tag_bone_split_z(dv, vs, 0.755f, MK_BONE_PELVIS, 0.635f, MK_BONE_TORSO, 1.215f, 0u);
+    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.760f, MK_BONE_TORSO, 1.350f, 0u);
 
-    /* Heavy waist pouches -> Pelvis */
+    /* Tactical duty belt + dump pouches -> Pelvis (natural leather/nylon) */
     vs = dv->vcount;
     {
-        float p1c[3] = { 0.168f,  0.145f, 0.720f }, p1s[3] = { 0.08f, 0.10f, 0.11f };
-        float p2c[3] = { 0.168f, -0.145f, 0.720f }, p2s[3] = { 0.08f, 0.10f, 0.11f };
-        add_oriented_box(dv, p1c, p1s, -0.35f, 0.0f, c_boot, 1.12f, 0.65f);
-        add_oriented_box(dv, p2c, p2s,  0.35f, 0.0f, c_boot, 1.12f, 0.65f);
+        float belt[3] = { 0.006f, 0.0f, 0.865f }, bs[3] = { 0.240f, 0.358f, 0.056f };
+        float p1[3] = { 0.122f,  0.118f, 0.860f }, ps1[3] = { 0.058f, 0.082f, 0.088f };
+        float p2[3] = { 0.122f, -0.105f, 0.860f }, ps2[3] = { 0.058f, 0.078f, 0.088f };
+        float p3[3] = { -0.128f, 0.000f, 0.862f }, ps3[3] = { 0.068f, 0.165f, 0.096f };
+        add_oriented_box(dv, belt, bs, 0.0f, 0.0f, c_boot, 1.05f, 0.70f);
+        add_oriented_box(dv, p1, ps1, -0.32f, 0.0f, c_strap, 1.08f, 0.70f);
+        add_oriented_box(dv, p2, ps2,  0.32f, 0.0f, c_strap, 1.08f, 0.70f);
+        add_oriented_box(dv, p3, ps3,  0.00f, 0.0f, c_strap, 1.08f, 0.70f);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.65f, 0.76f, 0u);
+    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.79f, 0.90f, 4u);
 
-    /* Chest plate + heavy reactor backpack -> Upper Torso */
+    /* Layered SAPI ballistic plate carrier + shoulder straps -> Upper Torso */
     vs = dv->vcount;
     {
-        float cp_c[3] = { 0.188f, 0.0f, 1.055f }, cp_s[3] = { 0.090f, 0.340f, 0.235f };
-        float gl_c[3] = { 0.236f, 0.0f, 1.080f }, gl_s[3] = { 0.018f, 0.090f, 0.028f };
-        float pk_c[3] = { -0.215f, 0.0f, 1.015f }, pk_s[3] = { 0.195f, 0.320f, 0.355f };
-        float v0a[3] = { -0.240f, -0.105f, 1.175f }, v0b[3] = { -0.255f, -0.105f, 1.295f };
-        float v1a[3] = { -0.240f,  0.105f, 1.175f }, v1b[3] = { -0.255f,  0.105f, 1.295f };
-        add_oriented_box(dv, cp_c, cp_s, 0.0f, 0.12f, c_trim, 1.12f, 0.68f);
-        add_oriented_box(dv, gl_c, gl_s, 0.0f, 0.12f, c_glow, 1.05f, 0.90f);
-        add_oriented_box(dv, pk_c, pk_s, 0.0f, -0.06f, c_dark, 1.12f, 0.65f);
-        add_smooth_tube(dv, v0a, v0b, 0.045f, 0.036f, 8, 1, c_armor2, c_dark, 1, 1);
-        add_smooth_tube(dv, v1a, v1b, 0.045f, 0.036f, 8, 1, c_armor2, c_dark, 1, 1);
-        add_ellipsoid(dv, -0.315f, 0.0f, 1.030f, 0.024f, 0.075f, 0.038f, 0.0f, 0.0f, 8, 4, c_glow, c_glow);
+        float fp[3] = { 0.144f, 0.0f, 1.155f }, fps[3] = { 0.044f, 0.236f, 0.240f };
+        float bp[3] = { -0.130f, 0.0f, 1.160f }, bps[3] = { 0.044f, 0.236f, 0.250f };
+        float s1[3] = { 0.012f,  0.114f, 1.312f }, ss[3] = { 0.186f, 0.052f, 0.036f };
+        float s2[3] = { 0.012f, -0.114f, 1.312f };
+        add_oriented_box(dv, fp, fps, 0.0f,  0.08f, c_armor, 1.12f, 0.68f);
+        add_oriented_box(dv, bp, bps, 0.0f, -0.06f, c_armor2, 1.10f, 0.68f);
+        add_oriented_box(dv, s1, ss,  0.0f,  0.08f, c_trim,  1.08f, 0.72f);
+        add_oriented_box(dv, s2, ss,  0.0f,  0.08f, c_trim,  1.08f, 0.72f);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.72f, 1.12f, 0u);
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.32f, 0u);
 
-    /* Blast collar & riot helmet -> Head */
+    /* Admin chest pouch, 3 rifle mag pouches, slim assault pack, bedroll, radio + whip antenna -> Torso (natural gear) */
     vs = dv->vcount;
     {
-        float rl0[3] = { 0.120f,  0.105f, 1.295f }, rl1[3] = { 0.178f,  0.135f, 1.275f };
-        float rr0[3] = { 0.120f, -0.105f, 1.295f }, rr1[3] = { 0.178f, -0.135f, 1.275f };
-        add_bevel_plinth(dv, 0.018f, 0.0f, 1.195f, 1.290f, 0.185f, 0.165f, 14, c_armor2, c_dark);
-        add_ellipsoid(dv, 0.028f, 0.0f, 1.402f, 0.174f, 0.158f, 0.165f, -0.04f, 0.0f, 16, 10, c_armor2, c_armor);
-        add_ellipsoid(dv, 0.105f, 0.0f, 1.305f, 0.110f, 0.118f, 0.080f,  0.15f, 0.0f, 12, 6, c_dark, c_armor2);
-        add_ellipsoid(dv, 0.020f, 0.0f, 1.522f, 0.150f, 0.058f, 0.046f, -0.08f, 0.0f, 12, 5, c_dark, c_armor2);
-        add_smooth_tube(dv, rl0, rl1, 0.036f, 0.034f, 8, 1, c_dark, c_armor2, 1, 1);
-        add_smooth_tube(dv, rr0, rr1, 0.036f, 0.034f, 8, 1, c_dark, c_armor2, 1, 1);
-        add_visor_arc(dv, 0.038f, 0.0f, 1.406f, 0.184f, 0.168f, 0.162f, -0.04f, 0.98f, -0.03f, 0.17f, 14, 3, c_glow);
+        add_oriented_box(dv, (float[3]){ 0.172f, 0.0f, 1.222f }, (float[3]){ 0.026f, 0.148f, 0.072f }, 0.0f, 0.08f, c_strap, 1.08f, 0.70f);
+        for (int m = -1; m <= 1; ++m) {
+            float mc[3] = { 0.170f, (float)m * 0.072f, 1.045f }, ms[3] = { 0.042f, 0.054f, 0.114f };
+            add_oriented_box(dv, mc, ms, 0.0f, 0.06f, c_strap, 1.08f, 0.70f);
+        }
+        float pk[3] = { -0.172f, 0.0f, 1.140f }, pks[3] = { 0.086f, 0.200f, 0.255f };
+        float br0[3] = { -0.178f, -0.105f, 1.290f }, br1[3] = { -0.178f, 0.105f, 1.290f };
+        float rd[3] = { -0.155f, 0.125f, 1.150f }, rds[3] = { 0.052f, 0.046f, 0.118f };
+        float an0[3] = { -0.162f, 0.132f, 1.215f }, an1[3] = { -0.204f, 0.142f, 1.640f };
+        add_oriented_box(dv, pk, pks, 0.0f, -0.06f, c_suit_hi, 1.10f, 0.66f);
+        add_smooth_tube(dv, br0, br1, 0.042f, 0.042f, 10, 1, c_strap, c_boot, 1, 1);
+        add_oriented_box(dv, rd, rds, 0.0f, 0.0f, c_gun2, 1.08f, 0.72f);
+        add_smooth_tube(dv, an0, an1, 0.008f, 0.004f, 6, 1, c_gun2, c_gun2, 1, 1);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.20f, 1.36f, 0u);
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.32f, 4u);
 
-    /* Heavy pauldrons & armored arms gripping forward-aligned pulse rifle */
+    /* 3. Sculpted realistic head + neck gaiter + matte FAST ballistic helmet + dark ballistic goggles */
+    vs = dv->vcount;
+    add_sculpted_head(dv, 1.380f, c_skin, c_skin_sh, c_gaiter, 0);
+    /* Tactical balaclava / neck gaiter covering chin & lower mouth */
+    add_ellipsoid(dv, 0.022f, 0.0f, 1.460f, 0.095f, 0.079f, 0.062f, 0.04f, 0.0f, 12, 6, c_gaiter, c_gaiter);
+    /* Tactical headset ear-pro cups + slim dark wrap-around goggles */
     {
-        float r_sh[3] = { 0.025f, -0.295f, 1.105f }, r_el[3] = { 0.105f, -0.315f, 0.870f }, r_hd[3] = { 0.285f, -0.165f, 0.935f };
-        float l_sh[3] = { 0.030f,  0.295f, 1.105f }, l_el[3] = { 0.225f,  0.230f, 0.862f }, l_hd[3] = { 0.465f, -0.135f, 0.955f };
+        float el0[3] = { 0.006f,  0.088f, 1.522f }, el1[3] = { 0.006f,  0.114f, 1.522f };
+        float er0[3] = { 0.006f, -0.088f, 1.522f }, er1[3] = { 0.006f, -0.114f, 1.522f };
+        add_smooth_tube(dv, el0, el1, 0.036f, 0.030f, 8, 1, c_gun, c_gun2, 1, 1);
+        add_smooth_tube(dv, er0, er1, 0.036f, 0.030f, 8, 1, c_gun, c_gun2, 1, 1);
+        add_visor_arc(dv, 0.022f, 0.0f, 1.538f, 0.106f, 0.092f, 0.085f, 0.0f, 0.82f, -0.16f, 0.16f, 12, 3, c_gun);
+        add_visor_arc(dv, 0.024f, 0.0f, 1.540f, 0.108f, 0.094f, 0.082f, 0.0f, 0.72f, -0.06f, 0.07f, 12, 2, c_lens);
+    }
+    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.38f, 1.52f, 4u);
+
+    /* FAST ballistic helmet shell (takes team armor hue cleanly!) */
+    vs = dv->vcount;
+    {
+        LoftRing helm[5] = {
+            { 1.535f, -0.008f, 0.114f, 0.098f, 0.82f, c_armor2[0], c_armor2[1], c_armor2[2] },
+            { 1.585f,  0.004f, 0.120f, 0.104f, 0.80f, c_armor[0],  c_armor[1],  c_armor[2]  },
+            { 1.630f,  0.000f, 0.110f, 0.096f, 0.86f, c_armor[0],  c_armor[1],  c_armor[2]  },
+            { 1.662f, -0.004f, 0.084f, 0.074f, 0.92f, c_trim[0],   c_trim[1],   c_trim[2]   },
+            { 1.678f, -0.006f, 0.044f, 0.040f, 0.96f, c_trim[0],   c_trim[1],   c_trim[2]   }
+        };
+        add_loft(dv, helm, 5, 14, 0, 1);
+        /* Low-profile NVG brow shroud & side rails */
+        add_oriented_box(dv, (float[3]){ 0.116f, 0.0f, 1.592f }, (float[3]){ 0.024f, 0.046f, 0.042f }, 0.0f, -0.18f, c_gun2, 1.10f, 0.72f);
+        add_oriented_box(dv, (float[3]){ 0.018f,  0.102f, 1.576f }, (float[3]){ 0.098f, 0.016f, 0.022f }, 0.0f, 0.0f, c_gun2, 1.08f, 0.75f);
+        add_oriented_box(dv, (float[3]){ 0.018f, -0.102f, 1.576f }, (float[3]){ 0.098f, 0.016f, 0.022f }, 0.0f, 0.0f, c_gun2, 1.08f, 0.75f);
+        add_oriented_box(dv, (float[3]){ -0.096f, 0.0f, 1.592f }, (float[3]){ 0.022f, 0.042f, 0.024f }, 0.0f, 0.0f, c_glow, 1.04f, 0.90f);
+    }
+    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.38f, 1.52f, 0u);
+
+    /* 4. Realistic sloped shoulders & two-handed arms gripping tactical carbine (flags bit 0 = 1) */
+    {
+        float r_sh[3] = { 0.016f, -0.206f, 1.265f }, r_el[3] = { 0.075f, -0.232f, 1.035f }, r_hd[3] = { 0.245f, -0.115f, 1.115f };
+        float l_sh[3] = { 0.022f,  0.206f, 1.265f }, l_el[3] = { 0.185f,  0.165f, 1.035f }, l_hd[3] = { 0.435f, -0.085f, 1.125f };
 
         vs = dv->vcount;
-        add_ellipsoid(dv, 0.022f, -0.312f, 1.122f, 0.145f, 0.125f, 0.125f, 0.0f,  0.32f, 12, 7, c_armor2, c_trim);
-        add_ellipsoid(dv, 0.120f, -0.338f, 1.145f, 0.024f, 0.028f, 0.024f, 0.0f, 0.0f, 6, 4, c_glow, c_glow);
-        add_capsule_seg(dv, r_sh, r_el, 0.080f, 0.068f, 8, c_armor2, c_dark);
+        add_oriented_box(dv, (float[3]){ 0.016f, -0.214f, 1.272f }, (float[3]){ 0.108f, 0.058f, 0.090f }, 0.0f, 0.0f, c_armor2, 1.12f, 0.70f);
+        add_capsule_seg(dv, r_sh, r_el, 0.056f, 0.046f, 8, c_suit_hi, c_suit);
         dv_tag_bone_range(dv, vs, MK_BONE_R_UPPER_ARM, r_sh, r_el, 1u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, r_el, r_hd, 0.066f, 0.052f, 8, c_armor2, c_boot);
+        add_capsule_seg(dv, r_el, r_hd, 0.045f, 0.036f, 8, c_suit_hi, c_boot);
+        add_oriented_box(dv, (float[3]){ 0.078f, -0.242f, 1.032f }, (float[3]){ 0.056f, 0.046f, 0.060f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
         dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 1u);
 
         vs = dv->vcount;
-        add_ellipsoid(dv, 0.028f,  0.312f, 1.122f, 0.145f, 0.125f, 0.125f, 0.0f, -0.32f, 12, 7, c_armor2, c_trim);
-        add_ellipsoid(dv, 0.126f,  0.338f, 1.145f, 0.024f, 0.028f, 0.024f, 0.0f, 0.0f, 6, 4, c_glow, c_glow);
-        add_capsule_seg(dv, l_sh, l_el, 0.080f, 0.068f, 8, c_armor2, c_dark);
+        add_oriented_box(dv, (float[3]){ 0.020f,  0.214f, 1.272f }, (float[3]){ 0.108f, 0.058f, 0.090f }, 0.0f, 0.0f, c_armor2, 1.12f, 0.70f);
+        add_capsule_seg(dv, l_sh, l_el, 0.056f, 0.046f, 8, c_suit_hi, c_suit);
         dv_tag_bone_range(dv, vs, MK_BONE_L_UPPER_ARM, l_sh, l_el, 1u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, l_el, l_hd, 0.066f, 0.052f, 8, c_armor2, c_boot);
+        add_capsule_seg(dv, l_el, l_hd, 0.045f, 0.036f, 8, c_suit_hi, c_boot);
+        add_oriented_box(dv, (float[3]){ 0.188f,  0.175f, 1.032f }, (float[3]){ 0.056f, 0.046f, 0.060f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
         dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 1u);
     }
 
-    /* Heavy pulse rifle aimed squarely forward (+X) -> Weapon bone */
+    /* 5. Modern tactical carbine aimed squarely forward (+X) -> Weapon bone */
+    vs = dv->vcount;
+    add_realistic_rifle(dv, (float[3]){ 0.235f, -0.115f, 1.148f }, 0.04f, -0.02f, 0, c_gun, c_gun2, c_rail, c_lens);
+    dv_tag_bone_z(dv, vs, MK_BONE_WEAPON, 1.02f, 1.28f, 1u);
+}
+
+/* Realistic 7.3-head heavy armored breacher / harbor warden (facing +X, grounded neutral skeleton).
+ * Angular faceted ballistic helmet + respirator jaw, modular chest cuirass, chamfered pauldrons, heavy carbine. */
+static void build_enemy_mesh(DynVec *dv) {
+    const float c_suit[3]    = { 0.16f, 0.17f, 0.19f };
+    const float c_suit_hi[3] = { 0.25f, 0.26f, 0.29f };
+    const float c_sole[3]    = { 0.11f, 0.11f, 0.12f };
+    const float c_boot[3]    = { 0.19f, 0.18f, 0.19f };
+    const float c_strap[3]   = { 0.24f, 0.24f, 0.26f };
+    const float c_armor[3]   = { 0.52f, 0.53f, 0.56f };
+    const float c_armor2[3]  = { 0.39f, 0.40f, 0.44f };
+    const float c_trim[3]    = { 0.60f, 0.60f, 0.62f };
+    const float c_gun[3]     = { 0.15f, 0.15f, 0.17f };
+    const float c_gun2[3]    = { 0.28f, 0.29f, 0.32f };
+    const float c_rail[3]    = { 0.22f, 0.22f, 0.25f };
+    const float c_visor[3]   = { 0.96f, 0.80f, 0.52f };
+    uint32_t vs;
+
+    /* 1. Broad realistic armored legs (yHip=0.130, L1=L2=0.38m) */
+    for (int side = -1; side <= 1; side += 2) {
+        add_realistic_leg(dv, side, (float)side * 0.130f, 1, 1, 0,
+                          c_suit, c_suit_hi, c_armor2, c_strap, c_sole, c_boot);
+    }
+
+    /* 2. Heavy athletic torso under-suit + armored groin tasset */
     vs = dv->vcount;
     {
-        float w_org[3] = { 0.270f, -0.165f, 0.972f };
-        float wy = 0.04f, wp = -0.02f;
-        add_weapon_box(dv, w_org, wy, wp, -0.145f, 0.0f,  0.006f, 0.195f, 0.056f, 0.098f, c_gun,  1.10f);
-        add_weapon_box(dv, w_org, wy, wp,  0.095f, 0.0f,  0.008f, 0.360f, 0.078f, 0.116f, c_gun,  1.15f);
-        add_weapon_box(dv, w_org, wy, wp,  0.340f, 0.0f,  0.012f, 0.215f, 0.066f, 0.088f, c_gun2, 1.12f);
-        add_weapon_box(dv, w_org, wy, wp,  0.010f, 0.0f, -0.078f, 0.055f, 0.042f, 0.096f, c_gun,  1.05f);
-        add_weapon_tube(dv, w_org, wy, wp, 0.145f, 0.205f, 0.0f, -0.095f, 0.056f, 0.056f, 10, c_gun2);
-        add_weapon_box(dv, w_org, wy, wp,  0.100f, 0.0f,  0.088f, 0.220f, 0.048f, 0.036f, c_gun2, 1.12f);
-        add_weapon_box(dv, w_org, wy, wp,  0.255f, 0.042f, 0.018f, 0.165f, 0.016f, 0.024f, c_glow, 1.05f);
-        add_weapon_tube(dv, w_org, wy, wp, 0.435f, 0.625f, 0.0f, 0.014f, 0.027f, 0.024f, 8, c_gun2);
-        add_weapon_box(dv, w_org, wy, wp,  0.605f, 0.0f,  0.014f, 0.075f, 0.052f, 0.062f, c_dark, 1.12f);
+        LoftRing torso[8] = {
+            { 0.745f,  0.000f, 0.126f, 0.200f, 0.76f, c_suit[0],    c_suit[1],    c_suit[2]    },
+            { 0.840f,  0.004f, 0.138f, 0.212f, 0.74f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] },
+            { 0.915f,  0.008f, 0.128f, 0.198f, 0.74f, c_suit[0],    c_suit[1],    c_suit[2]    },
+            { 1.035f,  0.016f, 0.148f, 0.222f, 0.68f, c_armor2[0],  c_armor2[1],  c_armor2[2]  },
+            { 1.170f,  0.022f, 0.164f, 0.244f, 0.62f, c_armor[0],   c_armor[1],   c_armor[2]   },
+            { 1.290f,  0.018f, 0.156f, 0.244f, 0.64f, c_armor[0],   c_armor[1],   c_armor[2]   },
+            { 1.365f,  0.010f, 0.118f, 0.178f, 0.76f, c_armor2[0],  c_armor2[1],  c_armor2[2]  },
+            { 1.405f,  0.006f, 0.088f, 0.112f, 0.86f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] }
+        };
+        add_loft(dv, torso, 8, 16, 1, 1);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_WEAPON, 0.85f, 1.10f, 1u);
+    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.745f, MK_BONE_TORSO, 1.365f, 0u);
+
+    /* Heavy utility belt + broad groin armor tasset -> Pelvis */
+    vs = dv->vcount;
+    {
+        float belt[3] = { 0.008f, 0.0f, 0.868f }, bs[3] = { 0.282f, 0.422f, 0.068f };
+        float gr[3]   = { 0.130f, 0.0f, 0.778f }, gs[3] = { 0.048f, 0.188f, 0.138f };
+        float p1[3]   = { 0.148f,  0.134f, 0.865f }, ps[3] = { 0.068f, 0.088f, 0.098f };
+        float p2[3]   = { 0.148f, -0.134f, 0.865f };
+        add_oriented_box(dv, belt, bs, 0.0f, 0.0f, c_boot, 1.06f, 0.70f);
+        add_oriented_box(dv, gr, gs, 0.0f, -0.12f, c_armor2, 1.12f, 0.68f);
+        add_oriented_box(dv, p1, ps, -0.32f, 0.0f, c_strap, 1.08f, 0.70f);
+        add_oriented_box(dv, p2, ps,  0.32f, 0.0f, c_strap, 1.08f, 0.70f);
+    }
+    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.74f, 0.90f, 4u);
+
+    /* Modular angled ceramic cuirass + center sternum ridge + gorget blast collar -> Upper Torso */
+    vs = dv->vcount;
+    {
+        float cp[3] = { 0.162f, 0.0f, 1.185f }, cps[3] = { 0.060f, 0.292f, 0.235f };
+        float st[3] = { 0.194f, 0.0f, 1.205f }, sts[3] = { 0.022f, 0.105f, 0.135f };
+        float ab[3] = { 0.152f, 0.0f, 1.025f }, abs_[3] = { 0.052f, 0.248f, 0.120f };
+        float yk[3] = { 0.015f, 0.0f, 1.330f }, yks[3] = { 0.220f, 0.355f, 0.064f };
+        add_oriented_box(dv, cp, cps, 0.0f, 0.12f, c_trim, 1.14f, 0.68f);
+        add_oriented_box(dv, st, sts, 0.0f, 0.12f, c_armor, 1.12f, 0.72f);
+        add_oriented_box(dv, ab, abs_, 0.0f, 0.04f, c_armor2, 1.10f, 0.70f);
+        add_oriented_box(dv, yk, yks, 0.0f, 0.04f, c_armor, 1.12f, 0.70f);
+    }
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.35f, 0u);
+
+    /* Chest breach pouches + back industrial breather / power pack + cooling fins (natural dark metal) */
+    vs = dv->vcount;
+    {
+        add_oriented_box(dv, (float[3]){ 0.186f,  0.078f, 1.038f }, (float[3]){ 0.036f, 0.072f, 0.104f }, 0.0f, 0.05f, c_strap, 1.08f, 0.70f);
+        add_oriented_box(dv, (float[3]){ 0.186f, -0.078f, 1.038f }, (float[3]){ 0.036f, 0.072f, 0.104f }, 0.0f, 0.05f, c_strap, 1.08f, 0.70f);
+        float pk[3] = { -0.185f, 0.0f, 1.155f }, pks[3] = { 0.115f, 0.248f, 0.295f };
+        float v0a[3] = { -0.205f, -0.088f, 1.290f }, v0b[3] = { -0.215f, -0.088f, 1.385f };
+        float v1a[3] = { -0.205f,  0.088f, 1.290f }, v1b[3] = { -0.215f,  0.088f, 1.385f };
+        add_oriented_box(dv, pk, pks, 0.0f, -0.06f, c_suit_hi, 1.10f, 0.66f);
+        add_smooth_tube(dv, v0a, v0b, 0.034f, 0.028f, 8, 1, c_gun2, c_gun, 1, 1);
+        add_smooth_tube(dv, v1a, v1b, 0.034f, 0.028f, 8, 1, c_gun2, c_gun, 1, 1);
+        add_oriented_box(dv, (float[3]){ -0.246f, 0.0f, 1.180f }, (float[3]){ 0.016f, 0.084f, 0.024f }, 0.0f, 0.0f, c_visor, 1.05f, 0.90f);
+    }
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.35f, 4u);
+
+    /* 3. Angular faceted riot/breacher helmet + respirator jaw + armored collar -> Head */
+    vs = dv->vcount;
+    {
+        float col_c[3] = { 0.010f, 0.0f, 1.395f }, col_s[3] = { 0.210f, 0.235f, 0.085f };
+        LoftRing helm[6] = {
+            { 1.445f,  0.024f, 0.104f, 0.092f, 0.68f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] }, /* respirator chin */
+            { 1.500f,  0.018f, 0.118f, 0.104f, 0.64f, c_armor2[0],  c_armor2[1],  c_armor2[2]  }, /* cheek guard */
+            { 1.555f,  0.014f, 0.124f, 0.110f, 0.66f, c_armor[0],   c_armor[1],   c_armor[2]   }, /* brow shield */
+            { 1.615f,  0.004f, 0.118f, 0.106f, 0.72f, c_armor[0],   c_armor[1],   c_armor[2]   }, /* helmet crown */
+            { 1.662f, -0.004f, 0.092f, 0.084f, 0.78f, c_trim[0],    c_trim[1],    c_trim[2]    },
+            { 1.688f, -0.008f, 0.052f, 0.048f, 0.84f, c_trim[0],    c_trim[1],    c_trim[2]    }
+        };
+        add_oriented_box(dv, col_c, col_s, 0.0f, 0.04f, c_armor2, 1.08f, 0.70f);
+        add_loft(dv, helm, 6, 12, 1, 1);
+        /* Brow armor visor ridge */
+        add_oriented_box(dv, (float[3]){ 0.098f, 0.0f, 1.584f }, (float[3]){ 0.072f, 0.184f, 0.032f }, 0.0f, 0.12f, c_trim, 1.12f, 0.72f);
+    }
+    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.38f, 1.54f, 0u);
+
+    /* Respirator filter canisters + narrow glowing visor slit (natural gunmetal/amber) */
+    vs = dv->vcount;
+    {
+        float rl0[3] = { 0.085f,  0.078f, 1.472f }, rl1[3] = { 0.132f,  0.108f, 1.454f };
+        float rr0[3] = { 0.085f, -0.078f, 1.472f }, rr1[3] = { 0.132f, -0.108f, 1.454f };
+        add_smooth_tube(dv, rl0, rl1, 0.028f, 0.026f, 8, 1, c_gun, c_gun2, 1, 1);
+        add_smooth_tube(dv, rr0, rr1, 0.028f, 0.026f, 8, 1, c_gun, c_gun2, 1, 1);
+        add_visor_arc(dv, 0.022f, 0.0f, 1.546f, 0.126f, 0.112f, 0.095f, 0.0f, 0.80f, -0.14f, 0.14f, 12, 2, c_gun);
+        add_visor_arc(dv, 0.024f, 0.0f, 1.546f, 0.128f, 0.114f, 0.090f, 0.0f, 0.70f, -0.05f, 0.05f, 12, 2, c_visor);
+    }
+    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.38f, 1.54f, 4u);
+
+    /* 4. Chamfered tight-fitted angular pauldrons & armored arms gripping heavy rifle */
+    {
+        float r_sh[3] = { 0.018f, -0.236f, 1.280f }, r_el[3] = { 0.085f, -0.258f, 1.045f }, r_hd[3] = { 0.258f, -0.128f, 1.120f };
+        float l_sh[3] = { 0.022f,  0.236f, 1.280f }, l_el[3] = { 0.195f,  0.190f, 1.040f }, l_hd[3] = { 0.450f, -0.098f, 1.132f };
+
+        vs = dv->vcount;
+        add_oriented_box(dv, (float[3]){ 0.018f, -0.244f, 1.292f }, (float[3]){ 0.142f, 0.078f, 0.116f }, 0.0f, 0.0f, c_armor, 1.14f, 0.68f);
+        add_capsule_seg(dv, r_sh, r_el, 0.068f, 0.056f, 8, c_armor2, c_suit_hi);
+        dv_tag_bone_range(dv, vs, MK_BONE_R_UPPER_ARM, r_sh, r_el, 1u);
+
+        vs = dv->vcount;
+        add_capsule_seg(dv, r_el, r_hd, 0.055f, 0.044f, 8, c_armor2, c_boot);
+        dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 1u);
+
+        vs = dv->vcount;
+        add_oriented_box(dv, (float[3]){ 0.022f,  0.244f, 1.292f }, (float[3]){ 0.142f, 0.078f, 0.116f }, 0.0f, 0.0f, c_armor, 1.14f, 0.68f);
+        add_capsule_seg(dv, l_sh, l_el, 0.068f, 0.056f, 8, c_armor2, c_suit_hi);
+        dv_tag_bone_range(dv, vs, MK_BONE_L_UPPER_ARM, l_sh, l_el, 1u);
+
+        vs = dv->vcount;
+        add_capsule_seg(dv, l_el, l_hd, 0.055f, 0.044f, 8, c_armor2, c_boot);
+        dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 1u);
+    }
+
+    /* 5. Heavy breaching pulse rifle aimed squarely forward (+X) -> Weapon bone */
+    vs = dv->vcount;
+    add_realistic_rifle(dv, (float[3]){ 0.248f, -0.128f, 1.152f }, 0.03f, -0.02f, 1, c_gun, c_gun2, c_rail, c_visor);
+    dv_tag_bone_z(dv, vs, MK_BONE_WEAPON, 1.02f, 1.28f, 1u);
 }
 
 /* Sculpted arachnid xenomorph alien (facing +X, low menacing silhouette).
@@ -1602,288 +1940,319 @@ static void build_turret_mesh(DynVec *dv) {
     add_ellipsoid(dv, 0.17f, 0.0f, 0.675f, 0.048f, 0.055f, 0.042f, 0.0f, 0.0f, 10, 5, c_glow, c_glow);
 }
 
-/* Unarmed civilian / inmate silhouette (facing +X, grounded neutral skeleton). */
+/* Realistic 7.3-head unarmed civilian / inmate (facing +X, grounded neutral skeleton).
+ * Sculpted face/hair, open-collar canvas work jacket with lapels/pockets, natural skin hands. */
 static void build_civilian_mesh(DynVec *dv) {
-    const float c_pant[3]  = { 0.28f, 0.30f, 0.33f };
-    const float c_shoe[3]  = { 0.19f, 0.19f, 0.21f };
-    const float c_shirt[3] = { 0.56f, 0.58f, 0.60f };
-    const float c_trim[3]  = { 0.40f, 0.42f, 0.45f };
-    const float c_skin[3]  = { 0.72f, 0.66f, 0.62f };
-    const float c_hair[3]  = { 0.22f, 0.20f, 0.19f };
-    const float c_belt[3]  = { 0.18f, 0.17f, 0.16f };
+    const float c_pant[3]    = { 0.22f, 0.24f, 0.27f };
+    const float c_pant_hi[3] = { 0.29f, 0.31f, 0.35f };
+    const float c_sole[3]    = { 0.12f, 0.12f, 0.13f };
+    const float c_boot[3]    = { 0.25f, 0.20f, 0.16f };
+    const float c_strap[3]   = { 0.22f, 0.18f, 0.15f };
+    const float c_jacket[3]  = { 0.54f, 0.56f, 0.58f };
+    const float c_trim[3]    = { 0.38f, 0.40f, 0.44f };
+    const float c_shirt[3]   = { 0.24f, 0.25f, 0.27f };
+    const float c_skin[3]    = { 0.76f, 0.63f, 0.54f };
+    const float c_skin_sh[3] = { 0.61f, 0.49f, 0.41f };
+    const float c_hair[3]    = { 0.20f, 0.17f, 0.15f };
+    const float c_brass[3]   = { 0.66f, 0.54f, 0.30f };
     uint32_t vs;
 
-    /* Symmetrical grounded standing legs (yHip=0.130, L1=L2=0.32, sole flat on z=0.00) */
+    /* 1. Grounded 7.3-head realistic trousers & laced work boots */
     for (int side = -1; side <= 1; side += 2) {
-        float sy = (float)side;
-        float yh = sy * 0.130f;
-        float ank[3] = { 0.000f, yh, 0.080f };
-        float kne[3] = { 0.010f, yh, 0.400f };
-        float hip[3] = { 0.000f, yh, 0.720f };
-        float f0[3]  = { -0.070f, yh, 0.044f }, f1[3] = { 0.170f, yh, 0.044f };
-        uint8_t b_foot  = (side > 0) ? MK_BONE_L_FOOT  : MK_BONE_R_FOOT;
-        uint8_t b_shin  = (side > 0) ? MK_BONE_L_SHIN  : MK_BONE_R_SHIN;
-        uint8_t b_thigh = (side > 0) ? MK_BONE_L_THIGH : MK_BONE_R_THIGH;
-
-        vs = dv->vcount;
-        add_ellipsoid(dv,  0.062f, yh, 0.044f, 0.112f, 0.060f, 0.044f, 0.0f, 0.0f, 10, 5, c_shoe, c_trim);
-        add_ellipsoid(dv, -0.020f, yh, 0.046f, 0.060f, 0.058f, 0.046f, 0.0f, 0.0f, 8, 4, c_shoe, c_shoe);
-        dv_tag_bone_range(dv, vs, b_foot, f0, f1, 0u);
-
-        vs = dv->vcount;
-        add_capsule_seg(dv, ank, kne, 0.056f, 0.068f, 8, c_pant, c_pant);
-        dv_tag_bone_range(dv, vs, b_shin, kne, ank, 0u);
-
-        vs = dv->vcount;
-        add_capsule_seg(dv, kne, hip, 0.070f, 0.084f, 8, c_pant, c_trim);
-        dv_tag_bone_range(dv, vs, b_thigh, hip, kne, 0u);
+        add_realistic_leg(dv, side, (float)side * 0.116f, 0, 0, 0,
+                          c_pant, c_pant_hi, c_trim, c_strap, c_sole, c_boot);
     }
 
-    /* Work jacket torso loft (pelvis < 0.755 -> smooth spine up to collar) */
+    /* 2. Tapered canvas work jacket over dark undershirt (pelvis < 0.89 -> spine to 1.37) */
     vs = dv->vcount;
     {
-        LoftRing torso[7] = {
-            { 0.640f, 0.000f, 0.108f, 0.165f, 0.85f, c_pant[0],  c_pant[1],  c_pant[2]  },
-            { 0.710f, 0.004f, 0.116f, 0.172f, 0.82f, c_belt[0],  c_belt[1],  c_belt[2]  },
-            { 0.780f, 0.006f, 0.118f, 0.168f, 0.84f, c_shirt[0], c_shirt[1], c_shirt[2] },
-            { 0.900f, 0.012f, 0.132f, 0.188f, 0.78f, c_shirt[0], c_shirt[1], c_shirt[2] },
-            { 1.045f, 0.015f, 0.148f, 0.206f, 0.74f, c_shirt[0], c_shirt[1], c_shirt[2] },
-            { 1.155f, 0.008f, 0.112f, 0.156f, 0.85f, c_trim[0],  c_trim[1],  c_trim[2]  },
-            { 1.200f, 0.005f, 0.078f, 0.092f, 0.92f, c_trim[0],  c_trim[1],  c_trim[2]  }
+        LoftRing torso[8] = {
+            { 0.765f, 0.000f, 0.098f, 0.156f, 0.84f, c_pant[0],   c_pant[1],   c_pant[2]   },
+            { 0.840f, 0.004f, 0.106f, 0.166f, 0.82f, c_pant[0],   c_pant[1],   c_pant[2]   },
+            { 0.905f, 0.006f, 0.104f, 0.160f, 0.82f, c_jacket[0], c_jacket[1], c_jacket[2] },
+            { 1.025f, 0.010f, 0.118f, 0.178f, 0.78f, c_jacket[0], c_jacket[1], c_jacket[2] },
+            { 1.155f, 0.014f, 0.130f, 0.196f, 0.74f, c_jacket[0], c_jacket[1], c_jacket[2] },
+            { 1.265f, 0.010f, 0.124f, 0.198f, 0.76f, c_jacket[0], c_jacket[1], c_jacket[2] },
+            { 1.335f, 0.006f, 0.088f, 0.138f, 0.84f, c_jacket[0], c_jacket[1], c_jacket[2] },
+            { 1.382f, 0.004f, 0.068f, 0.082f, 0.92f, c_trim[0],   c_trim[1],   c_trim[2]   }
         };
-        add_loft(dv, torso, 7, 14, 1, 1);
-        add_oriented_box(dv, (float[3]){ 0.130f, 0.0f, 0.985f }, (float[3]){ 0.032f, 0.110f, 0.275f }, 0.0f, 0.05f, c_trim, 1.08f, 0.78f);
+        add_loft(dv, torso, 8, 14, 1, 1);
+        /* Flush contoured center placket + subtle twin chest pockets */
+        add_oriented_box(dv, (float[3]){ 0.132f,  0.000f, 1.130f }, (float[3]){ 0.014f, 0.024f, 0.360f }, 0.0f, -0.05f, c_trim, 1.06f, 0.76f);
+        add_oriented_box(dv, (float[3]){ 0.132f,  0.070f, 1.155f }, (float[3]){ 0.014f, 0.056f, 0.066f }, -0.18f, -0.04f, c_trim, 1.06f, 0.76f);
+        add_oriented_box(dv, (float[3]){ 0.132f, -0.070f, 1.155f }, (float[3]){ 0.014f, 0.056f, 0.066f },  0.18f, -0.04f, c_trim, 1.06f, 0.76f);
     }
-    dv_tag_bone_split_z(dv, vs, 0.755f, MK_BONE_PELVIS, 0.640f, MK_BONE_TORSO, 1.180f, 0u);
+    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.765f, MK_BONE_TORSO, 1.345f, 0u);
 
-    /* Neck, bare head, cropped hair crown -> Head */
+    /* Subtle dark collar notch at throat -> Torso; snug leather belt + brass buckle -> Pelvis */
     vs = dv->vcount;
-    {
-        float nk0[3] = { 0.0f, 0.0f, 1.18f }, nk1[3] = { 0.01f, 0.0f, 1.29f };
-        add_smooth_tube(dv, nk0, nk1, 0.062f, 0.058f, 8, 1, c_skin, c_skin, 0, 1);
-        add_ellipsoid(dv, 0.018f, 0.0f, 1.385f, 0.122f, 0.112f, 0.142f, -0.04f, 0.0f, 14, 9, c_skin, c_skin);
-        add_ellipsoid(dv, -0.005f, 0.0f, 1.438f, 0.128f, 0.118f, 0.105f, -0.18f, 0.0f, 12, 7, c_hair, c_hair);
-        add_ellipsoid(dv, -0.055f, 0.0f, 1.375f, 0.088f, 0.112f, 0.105f, 0.0f, 0.0f, 10, 6, c_hair, c_hair);
-    }
-    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.18f, 1.34f, 0u);
+    add_oriented_box(dv, (float[3]){ 0.098f, 0.0f, 1.320f }, (float[3]){ 0.018f, 0.052f, 0.078f }, 0.0f, -0.32f, c_shirt, 1.04f, 0.80f);
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.35f, 4u);
 
-    /* Unarmed articulated arms at sides (flags=0 -> full anatomical counter-swing + elbow bend) */
+    vs = dv->vcount;
+    add_oriented_box(dv, (float[3]){ 0.004f, 0.0f, 0.870f }, (float[3]){ 0.214f, 0.332f, 0.046f }, 0.0f, 0.0f, c_boot, 1.05f, 0.70f);
+    add_oriented_box(dv, (float[3]){ 0.114f, 0.0f, 0.870f }, (float[3]){ 0.016f, 0.046f, 0.040f }, 0.0f, 0.0f, c_brass, 1.14f, 0.78f);
+    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.80f, 0.90f, 4u);
+
+    /* 3. Realistic sculpted human head + cropped layered hair (natural skin & hair preserved!) */
+    vs = dv->vcount;
+    add_sculpted_head(dv, 1.375f, c_skin, c_skin_sh, c_hair, 1);
+    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.37f, 1.52f, 4u);
+
+    /* 4. Natural sloped sleeves & sculpted warm-skin hands (tucked smoothly into shoulder socket!) */
     for (int side = -1; side <= 1; side += 2) {
         float sy = (float)side;
-        float sh[3] = { 0.012f, sy * 0.215f, 1.080f };
-        float el[3] = { 0.005f, sy * 0.235f, 0.840f };
-        float hd[3] = { 0.048f, sy * 0.218f, 0.620f };
+        float sh[3] = { 0.010f, sy * 0.184f, 1.258f };
+        float el[3] = { 0.004f, sy * 0.208f, 1.010f };
+        float wr[3] = { 0.036f, sy * 0.194f, 0.785f };
         uint8_t b_ua = (side > 0) ? MK_BONE_L_UPPER_ARM : MK_BONE_R_UPPER_ARM;
         uint8_t b_fa = (side > 0) ? MK_BONE_L_FOREARM   : MK_BONE_R_FOREARM;
 
         vs = dv->vcount;
-        add_ellipsoid(dv, sh[0], sh[1], sh[2], 0.072f, 0.064f, 0.072f, 0.0f, 0.0f, 10, 6, c_shirt, c_trim);
-        add_capsule_seg(dv, sh, el, 0.058f, 0.048f, 8, c_shirt, c_trim);
+        add_capsule_seg(dv, sh, el, 0.056f, 0.046f, 8, c_jacket, c_jacket);
         dv_tag_bone_range(dv, vs, b_ua, sh, el, 0u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, el, hd, 0.046f, 0.036f, 8, c_shirt, c_trim);
-        add_ellipsoid(dv, hd[0], hd[1], hd[2] - 0.02f, 0.040f, 0.034f, 0.048f, 0.0f, 0.0f, 8, 4, c_skin, c_skin);
-        dv_tag_bone_range(dv, vs, b_fa, el, hd, 0u);
+        add_capsule_seg(dv, el, wr, 0.044f, 0.034f, 8, c_jacket, c_trim);
+        dv_tag_bone_range(dv, vs, b_fa, el, wr, 0u);
+
+        /* Sculpted natural skin hand (palm + thumb, flags=4u -> preserves natural skin!) */
+        vs = dv->vcount;
+        add_oriented_box(dv, (float[3]){ wr[0] + 0.006f, wr[1], wr[2] - 0.042f },
+                         (float[3]){ 0.046f, 0.026f, 0.072f }, 0.0f, -0.10f, c_skin, 1.06f, 0.78f);
+        add_oriented_box(dv, (float[3]){ wr[0] + 0.026f, wr[1] - sy * 0.012f, wr[2] - 0.032f },
+                         (float[3]){ 0.022f, 0.016f, 0.038f }, 0.0f, -0.35f, c_skin_sh, 1.04f, 0.80f);
+        dv_tag_bone_range(dv, vs, b_fa, el, wr, 4u);
     }
 }
 
-/* Long-coat clinic medic / archivist silhouette (facing +X, full striding boots + swaying coat hem). */
+/* Realistic 7.3-head clinic doctor / archivist (facing +X, grounded neutral skeleton).
+ * Open-front tailored field trenchcoat showing striding trousers/boots, leather trauma satchel, sculpted face & bun. */
 static void build_medic_mesh(DynVec *dv) {
-    const float c_boot[3]  = { 0.20f, 0.22f, 0.25f };
-    const float c_coat[3]  = { 0.64f, 0.66f, 0.68f };
-    const float c_coat2[3] = { 0.48f, 0.51f, 0.54f };
-    const float c_bag[3]   = { 0.30f, 0.32f, 0.36f };
-    const float c_skin[3]  = { 0.72f, 0.66f, 0.62f };
-    const float c_hair[3]  = { 0.22f, 0.20f, 0.20f };
-    const float c_glow[3]  = { 0.96f, 1.00f, 1.00f };
+    const float c_pant[3]    = { 0.19f, 0.21f, 0.24f };
+    const float c_pant_hi[3] = { 0.26f, 0.28f, 0.32f };
+    const float c_sole[3]    = { 0.11f, 0.11f, 0.12f };
+    const float c_boot[3]    = { 0.21f, 0.18f, 0.16f };
+    const float c_coat[3]    = { 0.60f, 0.62f, 0.64f };
+    const float c_coat2[3]   = { 0.45f, 0.48f, 0.51f };
+    const float c_tunic[3]   = { 0.22f, 0.25f, 0.29f };
+    const float c_bag[3]     = { 0.28f, 0.21f, 0.16f };
+    const float c_strap[3]   = { 0.20f, 0.16f, 0.13f };
+    const float c_skin[3]    = { 0.77f, 0.64f, 0.55f };
+    const float c_skin_sh[3] = { 0.62f, 0.50f, 0.42f };
+    const float c_hair[3]    = { 0.19f, 0.16f, 0.16f };
+    const float c_cross[3]   = { 0.94f, 0.95f, 0.96f };
+    const float c_lens[3]    = { 0.36f, 0.88f, 0.96f };
+    const float c_metal[3]   = { 0.32f, 0.35f, 0.39f };
     uint32_t vs;
 
-    /* Full symmetrical legs beneath flared clinic coat (yHip=0.130, L1=L2=0.32, flat on z=0.00) */
+    /* 1. Grounded 7.3-head trousers & laced field boots (visible through open coat front!) */
     for (int side = -1; side <= 1; side += 2) {
-        float sy = (float)side;
-        float yh = sy * 0.130f;
-        float ank[3] = { 0.000f, yh, 0.080f };
-        float kne[3] = { 0.010f, yh, 0.400f };
-        float hip[3] = { 0.000f, yh, 0.720f };
-        float f0[3]  = { -0.068f, yh, 0.044f }, f1[3] = { 0.165f, yh, 0.044f };
-        uint8_t b_foot  = (side > 0) ? MK_BONE_L_FOOT  : MK_BONE_R_FOOT;
-        uint8_t b_shin  = (side > 0) ? MK_BONE_L_SHIN  : MK_BONE_R_SHIN;
-        uint8_t b_thigh = (side > 0) ? MK_BONE_L_THIGH : MK_BONE_R_THIGH;
-
-        vs = dv->vcount;
-        add_ellipsoid(dv,  0.060f, yh, 0.044f, 0.110f, 0.058f, 0.044f, 0.0f, 0.0f, 10, 5, c_boot, c_coat2);
-        add_ellipsoid(dv, -0.020f, yh, 0.045f, 0.056f, 0.054f, 0.045f, 0.0f, 0.0f, 8, 4, c_boot, c_boot);
-        dv_tag_bone_range(dv, vs, b_foot, f0, f1, 0u);
-
-        vs = dv->vcount;
-        add_capsule_seg(dv, ank, kne, 0.052f, 0.062f, 8, c_boot, c_coat2);
-        dv_tag_bone_range(dv, vs, b_shin, kne, ank, 0u);
-
-        vs = dv->vcount;
-        add_capsule_seg(dv, kne, hip, 0.060f, 0.072f, 8, c_coat2, c_coat2);
-        dv_tag_bone_range(dv, vs, b_thigh, hip, kne, 0u);
+        add_realistic_leg(dv, side, (float)side * 0.116f, 0, 0, 0,
+                          c_pant, c_pant_hi, c_coat2, c_strap, c_sole, c_boot);
     }
 
-    /* Flared long clinic coat: lower skirt (<0.745) -> Coat Hem cloth bone, upper -> Torso */
+    /* 2. Inner dark fitted tunic & belted waist (pelvis < 0.89 -> torso to 1.37) */
     vs = dv->vcount;
     {
-        LoftRing coat[8] = {
-            { 0.340f, -0.005f, 0.215f, 0.260f, 0.68f, c_coat2[0], c_coat2[1], c_coat2[2] },
-            { 0.500f, -0.002f, 0.175f, 0.225f, 0.72f, c_coat[0],  c_coat[1],  c_coat[2]  },
-            { 0.680f,  0.002f, 0.145f, 0.195f, 0.78f, c_coat[0],  c_coat[1],  c_coat[2]  },
-            { 0.775f,  0.005f, 0.122f, 0.168f, 0.82f, c_bag[0],   c_bag[1],   c_bag[2]   },
-            { 0.905f,  0.012f, 0.138f, 0.190f, 0.76f, c_coat[0],  c_coat[1],  c_coat[2]  },
-            { 1.055f,  0.016f, 0.152f, 0.208f, 0.72f, c_coat[0],  c_coat[1],  c_coat[2]  },
-            { 1.165f,  0.010f, 0.125f, 0.165f, 0.82f, c_coat2[0], c_coat2[1], c_coat2[2] },
-            { 1.225f,  0.005f, 0.088f, 0.105f, 0.90f, c_coat2[0], c_coat2[1], c_coat2[2] }
+        LoftRing body[7] = {
+            { 0.770f, 0.000f, 0.095f, 0.152f, 0.84f, c_pant[0],  c_pant[1],  c_pant[2]  },
+            { 0.855f, 0.004f, 0.102f, 0.158f, 0.82f, c_tunic[0], c_tunic[1], c_tunic[2] },
+            { 0.925f, 0.006f, 0.098f, 0.148f, 0.82f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.050f, 0.012f, 0.114f, 0.170f, 0.78f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.185f, 0.014f, 0.124f, 0.186f, 0.76f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.300f, 0.010f, 0.108f, 0.168f, 0.80f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.380f, 0.005f, 0.072f, 0.088f, 0.90f, c_coat2[0], c_coat2[1], c_coat2[2] }
         };
-        add_loft(dv, coat, 8, 16, 1, 1);
+        add_loft(dv, body, 7, 14, 1, 1);
+        /* Sleek flush coat double-breasted seam & collar fold */
+        add_oriented_box(dv, (float[3]){ 0.126f, 0.014f, 1.135f }, (float[3]){ 0.014f, 0.022f, 0.340f }, 0.0f, -0.06f, c_coat2, 1.06f, 0.76f);
     }
-    dv_tag_bone_split_z(dv, vs, 0.745f, MK_BONE_COAT_HEM, 0.340f, MK_BONE_TORSO, 1.185f, 2u);
+    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.770f, MK_BONE_TORSO, 1.345f, 0u);
 
-    /* Cross-body medical satchel on right hip -> Pelvis */
+    /* Subtle dark collar notch at throat + slim chest clinic ID badge (natural dark slate) */
+    vs = dv->vcount;
+    add_oriented_box(dv, (float[3]){ 0.096f, 0.0f, 1.326f }, (float[3]){ 0.018f, 0.048f, 0.072f }, 0.0f, -0.32f, c_tunic, 1.04f, 0.80f);
+    add_oriented_box(dv, (float[3]){ 0.130f, 0.072f, 1.195f }, (float[3]){ 0.012f, 0.044f, 0.028f }, -0.18f, -0.04f, c_cross, 1.04f, 0.90f);
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.35f, 4u);
+
+    /* Open-front split field trenchcoat skirt (<0.89 -> Coat Hem cloth bone, open in front!) */
     vs = dv->vcount;
     {
-        float sc[3] = { -0.03f, -0.235f, 0.665f }, ss[3] = { 0.20f, 0.12f, 0.22f };
-        add_oriented_box(dv, sc, ss, 0.12f, -0.06f, c_bag, 1.08f, 0.70f);
-        add_oriented_box(dv, (float[3]){ -0.03f, -0.300f, 0.675f }, (float[3]){ 0.095f, 0.018f, 0.028f }, 0.12f, 0.0f, c_glow, 1.05f, 0.95f);
-        add_oriented_box(dv, (float[3]){ -0.03f, -0.300f, 0.675f }, (float[3]){ 0.028f, 0.018f, 0.095f }, 0.12f, 0.0f, c_glow, 1.05f, 0.95f);
+        LoftRing skirt[4] = {
+            { 0.360f, -0.014f, 0.185f, 0.220f, 0.78f, c_coat2[0], c_coat2[1], c_coat2[2] },
+            { 0.540f, -0.008f, 0.160f, 0.198f, 0.80f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 0.720f, -0.002f, 0.135f, 0.178f, 0.80f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 0.900f,  0.004f, 0.110f, 0.158f, 0.82f, c_coat[0],  c_coat[1],  c_coat[2]  }
+        };
+        add_open_coat_loft(dv, skirt, 4, 14, 0.56f, 0.022f);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.56f, 0.78f, 0u);
+    dv_tag_bone_z(dv, vs, MK_BONE_COAT_HEM, 0.900f, 0.360f, 2u);
 
-    /* Head + tied-back bun + clinic visor -> Head */
+    /* Cinched leather belt hugging waist + leather medical trauma satchel with white cross (flags=4u natural!) */
     vs = dv->vcount;
     {
-        float nk0[3] = { 0.0f, 0.0f, 1.19f }, nk1[3] = { 0.01f, 0.0f, 1.29f };
-        add_smooth_tube(dv, nk0, nk1, 0.060f, 0.056f, 8, 1, c_skin, c_skin, 0, 1);
-        add_ellipsoid(dv, 0.018f, 0.0f, 1.385f, 0.120f, 0.110f, 0.140f, -0.04f, 0.0f, 14, 9, c_skin, c_skin);
-        add_ellipsoid(dv, -0.010f, 0.0f, 1.435f, 0.126f, 0.118f, 0.105f, -0.15f, 0.0f, 12, 7, c_hair, c_hair);
-        add_ellipsoid(dv, -0.145f, 0.0f, 1.390f, 0.068f, 0.068f, 0.068f, 0.0f, 0.0f, 10, 6, c_hair, c_hair);
-        add_oriented_box(dv, (float[3]){ 0.126f, 0.0f, 1.402f }, (float[3]){ 0.020f, 0.112f, 0.026f }, 0.0f, 0.0f, c_glow, 1.05f, 0.95f);
+        add_oriented_box(dv, (float[3]){ 0.004f, 0.0f, 0.895f }, (float[3]){ 0.212f, 0.314f, 0.042f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
+        add_oriented_box(dv, (float[3]){ -0.025f, -0.196f, 0.790f }, (float[3]){ 0.175f, 0.095f, 0.195f }, 0.10f, -0.04f, c_bag, 1.08f, 0.68f);
+        add_oriented_box(dv, (float[3]){ -0.025f, -0.248f, 0.800f }, (float[3]){ 0.078f, 0.014f, 0.024f }, 0.10f, 0.0f, c_cross, 1.04f, 0.92f);
+        add_oriented_box(dv, (float[3]){ -0.025f, -0.248f, 0.800f }, (float[3]){ 0.024f, 0.014f, 0.078f }, 0.10f, 0.0f, c_cross, 1.04f, 0.92f);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.19f, 1.35f, 0u);
+    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.70f, 0.92f, 4u);
 
-    /* Left arm holding field datapad (flags=1 item-coupled); right arm free-swinging (flags=0) */
+    /* 3. Sculpted realistic head + swept hair & low chignon bun + subtle single-eye diagnostic monocle */
+    vs = dv->vcount;
+    add_sculpted_head(dv, 1.375f, c_skin, c_skin_sh, c_hair, 2);
+    /* Slim dark headband & tiny cyan optical monocle over right eye (no giant white bar!) */
+    add_oriented_box(dv, (float[3]){ 0.055f, -0.084f, 1.532f }, (float[3]){ 0.095f, 0.012f, 0.014f }, 0.0f, 0.0f, c_metal, 1.08f, 0.75f);
+    add_oriented_box(dv, (float[3]){ 0.112f, -0.036f, 1.530f }, (float[3]){ 0.010f, 0.036f, 0.022f }, 0.16f, 0.0f, c_lens, 1.05f, 0.90f);
+    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.37f, 1.52f, 4u);
+
+    /* 4. Left arm holding angled aluminum field tablet (flags=1); right arm free-swinging (flags=0 + skin hand 4u) */
     {
-        float l_sh[3] = { 0.015f,  0.220f, 1.080f }, l_el[3] = { 0.110f,  0.240f, 0.875f }, l_hd[3] = { 0.255f,  0.125f, 0.955f };
-        float r_sh[3] = { 0.010f, -0.220f, 1.080f }, r_el[3] = { 0.002f, -0.245f, 0.840f }, r_hd[3] = { 0.055f, -0.228f, 0.650f };
+        float l_sh[3] = { 0.012f,  0.175f, 1.258f }, l_el[3] = { 0.095f,  0.198f, 1.040f }, l_hd[3] = { 0.230f,  0.105f, 1.125f };
+        float r_sh[3] = { 0.008f, -0.175f, 1.258f }, r_el[3] = { 0.002f, -0.200f, 1.015f }, r_hd[3] = { 0.042f, -0.186f, 0.795f };
 
         vs = dv->vcount;
-        add_capsule_seg(dv, l_sh, l_el, 0.056f, 0.048f, 8, c_coat, c_coat2);
+        add_capsule_seg(dv, l_sh, l_el, 0.050f, 0.042f, 8, c_coat, c_coat);
         dv_tag_bone_range(dv, vs, MK_BONE_L_UPPER_ARM, l_sh, l_el, 1u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, l_el, l_hd, 0.046f, 0.036f, 8, c_coat, c_coat2);
+        add_capsule_seg(dv, l_el, l_hd, 0.040f, 0.032f, 8, c_coat, c_coat2);
         dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 1u);
 
         vs = dv->vcount;
-        add_oriented_box(dv, (float[3]){ 0.305f, 0.110f, 0.995f }, (float[3]){ 0.115f, 0.145f, 0.024f }, -0.25f, -0.55f, c_bag, 1.08f, 0.75f);
-        add_oriented_box(dv, (float[3]){ 0.312f, 0.112f, 1.010f }, (float[3]){ 0.088f, 0.112f, 0.014f }, -0.25f, -0.55f, c_glow, 1.05f, 0.95f);
-        dv_tag_bone_z(dv, vs, MK_BONE_WEAPON, 0.92f, 1.08f, 1u);
+        add_oriented_box(dv, (float[3]){ 0.280f, 0.095f, 1.158f }, (float[3]){ 0.110f, 0.140f, 0.018f }, -0.22f, -0.52f, c_metal, 1.08f, 0.74f);
+        add_oriented_box(dv, (float[3]){ 0.286f, 0.097f, 1.170f }, (float[3]){ 0.086f, 0.110f, 0.010f }, -0.22f, -0.52f, c_lens, 1.05f, 0.92f);
+        dv_tag_bone_z(dv, vs, MK_BONE_WEAPON, 1.08f, 1.24f, 1u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, r_sh, r_el, 0.056f, 0.048f, 8, c_coat, c_coat2);
+        add_capsule_seg(dv, r_sh, r_el, 0.050f, 0.042f, 8, c_coat, c_coat);
         dv_tag_bone_range(dv, vs, MK_BONE_R_UPPER_ARM, r_sh, r_el, 0u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, r_el, r_hd, 0.046f, 0.036f, 8, c_coat, c_coat2);
+        add_capsule_seg(dv, r_el, r_hd, 0.040f, 0.032f, 8, c_coat, c_coat2);
         dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 0u);
+
+        vs = dv->vcount;
+        add_oriented_box(dv, (float[3]){ r_hd[0] + 0.006f, r_hd[1], r_hd[2] - 0.038f },
+                         (float[3]){ 0.042f, 0.024f, 0.068f }, 0.0f, -0.10f, c_skin, 1.06f, 0.78f);
+        dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 4u);
     }
 }
 
-/* Heavy-trenchcoat harbor trader / smuggler silhouette (facing +X, grounded neutral skeleton). */
+/* Realistic 7.3-head harbor smuggler / trader (facing +X, grounded neutral skeleton).
+ * Waxed-canvas open-front duster + rain capelet, pinched harbor rain hat, strapped rucksack, brass hip lantern. */
 static void build_trader_mesh(DynVec *dv) {
-    const float c_boot[3]  = { 0.18f, 0.18f, 0.20f };
-    const float c_coat[3]  = { 0.44f, 0.42f, 0.46f };
-    const float c_coat2[3] = { 0.30f, 0.29f, 0.32f };
-    const float c_pack[3]  = { 0.56f, 0.52f, 0.46f };
-    const float c_skin[3]  = { 0.68f, 0.62f, 0.58f };
-    const float c_hat[3]   = { 0.24f, 0.23f, 0.25f };
-    const float c_glow[3]  = { 1.00f, 0.92f, 0.62f };
+    const float c_pant[3]    = { 0.20f, 0.19f, 0.20f };
+    const float c_pant_hi[3] = { 0.28f, 0.27f, 0.28f };
+    const float c_sole[3]    = { 0.11f, 0.11f, 0.12f };
+    const float c_boot[3]    = { 0.20f, 0.17f, 0.15f };
+    const float c_coat[3]    = { 0.44f, 0.41f, 0.43f };
+    const float c_coat2[3]   = { 0.30f, 0.28f, 0.30f };
+    const float c_pack[3]    = { 0.48f, 0.42f, 0.34f };
+    const float c_strap[3]   = { 0.24f, 0.19f, 0.15f };
+    const float c_skin[3]    = { 0.72f, 0.59f, 0.50f };
+    const float c_skin_sh[3] = { 0.57f, 0.46f, 0.38f };
+    const float c_hair[3]    = { 0.24f, 0.20f, 0.18f };
+    const float c_hat[3]     = { 0.24f, 0.21f, 0.20f };
+    const float c_band[3]    = { 0.38f, 0.26f, 0.16f };
+    const float c_glow[3]    = { 1.00f, 0.88f, 0.52f };
     uint32_t vs;
 
-    /* Symmetrical grounded boots & legs beneath heavy trenchcoat */
+    /* 1. Sturdy grounded harbor boots & heavy trousers */
     for (int side = -1; side <= 1; side += 2) {
-        float sy = (float)side;
-        float yh = sy * 0.130f;
-        float ank[3] = { 0.000f, yh, 0.080f };
-        float kne[3] = { 0.010f, yh, 0.400f };
-        float hip[3] = { 0.000f, yh, 0.720f };
-        float f0[3]  = { -0.072f, yh, 0.048f }, f1[3] = { 0.180f, yh, 0.048f };
-        uint8_t b_foot  = (side > 0) ? MK_BONE_L_FOOT  : MK_BONE_R_FOOT;
-        uint8_t b_shin  = (side > 0) ? MK_BONE_L_SHIN  : MK_BONE_R_SHIN;
-        uint8_t b_thigh = (side > 0) ? MK_BONE_L_THIGH : MK_BONE_R_THIGH;
-
-        vs = dv->vcount;
-        add_ellipsoid(dv,  0.068f, yh, 0.048f, 0.122f, 0.066f, 0.048f, 0.0f, 0.0f, 10, 5, c_boot, c_coat2);
-        add_ellipsoid(dv, -0.022f, yh, 0.048f, 0.064f, 0.062f, 0.048f, 0.0f, 0.0f, 8, 4, c_boot, c_boot);
-        dv_tag_bone_range(dv, vs, b_foot, f0, f1, 0u);
-
-        vs = dv->vcount;
-        add_capsule_seg(dv, ank, kne, 0.062f, 0.072f, 8, c_boot, c_coat2);
-        dv_tag_bone_range(dv, vs, b_shin, kne, ank, 0u);
-
-        vs = dv->vcount;
-        add_capsule_seg(dv, kne, hip, 0.070f, 0.082f, 8, c_coat2, c_coat2);
-        dv_tag_bone_range(dv, vs, b_thigh, hip, kne, 0u);
+        add_realistic_leg(dv, side, (float)side * 0.116f, 0, 0, 0,
+                          c_pant, c_pant_hi, c_coat2, c_strap, c_sole, c_boot);
     }
 
-    /* Broad heavy trenchcoat loft: lower (<0.745) -> Coat Hem, upper -> Torso */
+    /* 2. Heavy waxed duster torso + layered storm capelet over shoulders */
     vs = dv->vcount;
     {
-        LoftRing coat[7] = {
-            { 0.300f, -0.005f, 0.245f, 0.285f, 0.64f, c_coat2[0], c_coat2[1], c_coat2[2] },
-            { 0.520f,  0.000f, 0.205f, 0.250f, 0.68f, c_coat[0],  c_coat[1],  c_coat[2]  },
-            { 0.720f,  0.005f, 0.178f, 0.228f, 0.72f, c_coat2[0], c_coat2[1], c_coat2[2] },
-            { 0.905f,  0.015f, 0.195f, 0.255f, 0.68f, c_coat[0],  c_coat[1],  c_coat[2]  },
-            { 1.070f,  0.020f, 0.205f, 0.268f, 0.66f, c_coat[0],  c_coat[1],  c_coat[2]  },
-            { 1.185f,  0.015f, 0.170f, 0.215f, 0.75f, c_coat2[0], c_coat2[1], c_coat2[2] },
-            { 1.255f,  0.010f, 0.128f, 0.155f, 0.85f, c_coat2[0], c_coat2[1], c_coat2[2] }
+        LoftRing torso[7] = {
+            { 0.770f, 0.000f, 0.112f, 0.170f, 0.82f, c_pant[0],  c_pant[1],  c_pant[2]  },
+            { 0.865f, 0.004f, 0.128f, 0.192f, 0.78f, c_coat2[0], c_coat2[1], c_coat2[2] },
+            { 0.990f, 0.010f, 0.142f, 0.206f, 0.74f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.135f, 0.014f, 0.156f, 0.222f, 0.72f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.265f, 0.012f, 0.168f, 0.238f, 0.72f, c_coat2[0], c_coat2[1], c_coat2[2] }, /* rain capelet edge */
+            { 1.345f, 0.008f, 0.125f, 0.180f, 0.78f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.400f, 0.005f, 0.095f, 0.115f, 0.86f, c_coat2[0], c_coat2[1], c_coat2[2] }  /* turned storm collar */
         };
-        add_loft(dv, coat, 7, 16, 1, 1);
+        add_loft(dv, torso, 7, 14, 1, 1);
     }
-    dv_tag_bone_split_z(dv, vs, 0.745f, MK_BONE_COAT_HEM, 0.300f, MK_BONE_TORSO, 1.210f, 2u);
+    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.770f, MK_BONE_TORSO, 1.360f, 0u);
 
-    /* Smuggler backpack + rolled tarp -> Upper Torso; hip lantern -> Pelvis */
+    /* Open-front split heavy harbor duster coat tails -> Coat Hem cloth bone */
     vs = dv->vcount;
     {
-        float pk[3] = { -0.255f, 0.0f, 0.960f }, ps[3] = { 0.240f, 0.340f, 0.440f };
-        add_oriented_box(dv, pk, ps, 0.0f, -0.06f, c_pack, 1.08f, 0.68f);
-        add_smooth_tube(dv, (float[3]){ -0.265f, -0.20f, 1.235f }, (float[3]){ -0.265f, 0.20f, 1.235f },
-                        0.088f, 0.088f, 10, 2, c_coat2, c_pack, 1, 1);
+        LoftRing skirt[4] = {
+            { 0.300f, -0.012f, 0.215f, 0.245f, 0.74f, c_coat2[0], c_coat2[1], c_coat2[2] },
+            { 0.500f, -0.006f, 0.185f, 0.222f, 0.76f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 0.700f,  0.000f, 0.158f, 0.205f, 0.78f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 0.900f,  0.005f, 0.136f, 0.194f, 0.78f, c_coat2[0], c_coat2[1], c_coat2[2] }
+        };
+        add_open_coat_loft(dv, skirt, 4, 14, 0.50f, 0.025f);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.72f, 1.14f, 0u);
+    dv_tag_bone_z(dv, vs, MK_BONE_COAT_HEM, 0.900f, 0.300f, 2u);
 
-    vs = dv->vcount;
-    add_ellipsoid(dv, 0.135f, 0.245f, 0.735f, 0.055f, 0.055f, 0.085f, 0.0f, 0.0f, 10, 6, c_glow, c_glow);
-    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.65f, 0.82f, 0u);
-
-    /* Head + wide-brimmed harbor smuggler hat -> Head */
+    /* Strapped canvas smuggler rucksack + rolled oilskin tarp -> Torso (natural canvas/leather) */
     vs = dv->vcount;
     {
-        add_ellipsoid(dv, 0.025f, 0.0f, 1.370f, 0.132f, 0.122f, 0.138f, -0.05f, 0.0f, 12, 8, c_skin, c_skin);
-        add_bevel_plinth(dv, 0.025f, 0.0f, 1.430f, 1.462f, 0.285f, 0.260f, 18, c_hat, c_coat2);
-        add_ellipsoid(dv, 0.018f, 0.0f, 1.505f, 0.158f, 0.148f, 0.095f, -0.06f, 0.0f, 14, 7, c_hat, c_coat);
+        float pk[3] = { -0.215f, 0.0f, 1.135f }, ps[3] = { 0.165f, 0.275f, 0.365f };
+        add_oriented_box(dv, pk, ps, 0.0f, -0.05f, c_pack, 1.08f, 0.68f);
+        add_smooth_tube(dv, (float[3]){ -0.225f, -0.165f, 1.350f }, (float[3]){ -0.225f, 0.165f, 1.350f },
+                        0.062f, 0.062f, 10, 2, c_strap, c_pack, 1, 1);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.22f, 1.42f, 0u);
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.34f, 4u);
 
-    /* Heavy coat sleeves (flags=0 -> natural arm swing) */
+    /* Leather waist belt + warm brass cage lantern at left hip -> Pelvis (natural) */
+    vs = dv->vcount;
+    {
+        add_oriented_box(dv, (float[3]){ 0.005f, 0.0f, 0.885f }, (float[3]){ 0.262f, 0.386f, 0.050f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
+        add_smooth_tube(dv, (float[3]){ 0.120f, 0.210f, 0.765f }, (float[3]){ 0.120f, 0.210f, 0.885f }, 0.044f, 0.040f, 8, 1, c_glow, c_glow, 1, 1);
+        add_oriented_box(dv, (float[3]){ 0.120f, 0.210f, 0.892f }, (float[3]){ 0.092f, 0.092f, 0.020f }, 0.0f, 0.0f, c_strap, 1.08f, 0.70f);
+        add_oriented_box(dv, (float[3]){ 0.120f, 0.210f, 0.758f }, (float[3]){ 0.092f, 0.092f, 0.020f }, 0.0f, 0.0f, c_strap, 1.08f, 0.70f);
+    }
+    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.74f, 0.92f, 4u);
+
+    /* 3. Weathered bearded head + pinched-crown waxed harbor hat with leather hatband (natural!) */
+    vs = dv->vcount;
+    add_sculpted_head(dv, 1.380f, c_skin, c_skin_sh, c_hair, 3);
+    {
+        LoftRing brim[2] = {
+            { 1.592f, 0.012f, 0.235f, 0.218f, 0.88f, c_hat[0], c_hat[1], c_hat[2] },
+            { 1.612f, 0.010f, 0.215f, 0.200f, 0.88f, c_hat[0], c_hat[1], c_hat[2] }
+        };
+        LoftRing crown[3] = {
+            { 1.610f, 0.008f, 0.122f, 0.108f, 0.84f, c_band[0], c_band[1], c_band[2] },
+            { 1.640f, 0.006f, 0.118f, 0.104f, 0.82f, c_hat[0],  c_hat[1],  c_hat[2]  },
+            { 1.702f, 0.004f, 0.094f, 0.072f, 0.76f, c_coat[0], c_coat[1], c_coat[2] }
+        };
+        add_loft(dv, brim, 2, 16, 1, 1);
+        add_loft(dv, crown, 3, 14, 0, 1);
+    }
+    dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.38f, 1.56f, 4u);
+
+    /* 4. Heavy waxed-canvas coat sleeves + gloved harbor hands */
     for (int side = -1; side <= 1; side += 2) {
         float sy = (float)side;
-        float sh[3] = { 0.020f, sy * 0.265f, 1.080f };
-        float el[3] = { 0.025f, sy * 0.285f, 0.850f };
-        float hd[3] = { 0.085f, sy * 0.245f, 0.680f };
+        float sh[3] = { 0.016f, sy * 0.214f, 1.262f };
+        float el[3] = { 0.018f, sy * 0.236f, 1.015f };
+        float wr[3] = { 0.064f, sy * 0.208f, 0.805f };
         uint8_t b_ua = (side > 0) ? MK_BONE_L_UPPER_ARM : MK_BONE_R_UPPER_ARM;
         uint8_t b_fa = (side > 0) ? MK_BONE_L_FOREARM   : MK_BONE_R_FOREARM;
 
         vs = dv->vcount;
-        add_capsule_seg(dv, sh, el, 0.072f, 0.064f, 8, c_coat, c_coat2);
+        add_capsule_seg(dv, sh, el, 0.064f, 0.056f, 8, c_coat, c_coat);
         dv_tag_bone_range(dv, vs, b_ua, sh, el, 0u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, el, hd, 0.060f, 0.048f, 8, c_coat, c_coat2);
-        dv_tag_bone_range(dv, vs, b_fa, el, hd, 0u);
+        add_capsule_seg(dv, el, wr, 0.052f, 0.042f, 8, c_coat, c_coat2);
+        dv_tag_bone_range(dv, vs, b_fa, el, wr, 0u);
+
+        vs = dv->vcount;
+        add_oriented_box(dv, (float[3]){ wr[0] + 0.006f, wr[1], wr[2] - 0.040f },
+                         (float[3]){ 0.048f, 0.028f, 0.072f }, 0.0f, -0.10f, c_boot, 1.06f, 0.74f);
+        dv_tag_bone_range(dv, vs, b_fa, el, wr, 4u);
     }
 }
 
@@ -2243,6 +2612,466 @@ static int is_cover_neighbor(const MK_World *w, int32_t tx, int32_t ty, float h)
     return fabsf(mk_get_tile_height(w, tx, ty) - h) < 0.15f;
 }
 
+static uint8_t tile_style_at(const MK_Renderer *r, const MK_World *w, int32_t tx, int32_t ty) {
+    uint32_t idx;
+    if (!r->tile_colors || tx < 0 || ty < 0 ||
+        (uint32_t)tx >= w->cfg.map_w || (uint32_t)ty >= w->cfg.map_h) {
+        return 0xFFu;
+    }
+    idx = (uint32_t)ty * w->cfg.map_w + (uint32_t)tx;
+    if (idx >= r->tile_color_count) return 0xFFu;
+    {
+        uint8_t a = (uint8_t)(r->tile_colors[idx] >> 24);
+        return a ? a : 0xFFu;
+    }
+}
+
+static int is_style_neighbor(const MK_Renderer *r, const MK_World *w,
+                             int32_t tx, int32_t ty, float h, uint8_t flag_mask, uint8_t st) {
+    uint8_t t = mk_get_tile(w, tx, ty);
+    if (!(t & flag_mask)) return 0;
+    if (fabsf(mk_get_tile_height(w, tx, ty) - h) >= 0.15f) return 0;
+    return tile_style_at(r, w, tx, ty) == st;
+}
+
+/* Sample adjacent walkable floor RGB so props sit naturally on surrounding stone/deck instead of a colored square. */
+static void sample_neighbor_floor_rgb(const MK_Renderer *r, const MK_World *w,
+                                      int32_t tx, int32_t ty, float h,
+                                      float def_r, float def_g, float def_b,
+                                      float *out_r, float *out_g, float *out_b) {
+    static const int32_t dirs[8][2] = {
+        {1,0}, {-1,0}, {0,1}, {0,-1}, {1,1}, {-1,1}, {1,-1}, {-1,-1}
+    };
+    float sr = 0.0f, sg = 0.0f, sb = 0.0f;
+    int cnt = 0;
+    for (int k = 0; k < 8; ++k) {
+        int32_t nx = tx + dirs[k][0], ny = ty + dirs[k][1];
+        uint8_t nt;
+        uint32_t nidx;
+        if (nx < 0 || ny < 0 || (uint32_t)nx >= w->cfg.map_w || (uint32_t)ny >= w->cfg.map_h) continue;
+        nt = mk_get_tile(w, nx, ny);
+        if (!(nt & MK_TILE_WALKABLE) || (nt & (MK_TILE_LOW_COVER | MK_TILE_HIGH_COVER))) continue;
+        if (fabsf(mk_get_tile_height(w, nx, ny) - h) > 0.20f) continue;
+        nidx = (uint32_t)ny * w->cfg.map_w + (uint32_t)nx;
+        if (r->tile_colors && nidx < r->tile_color_count && (r->tile_colors[nidx] >> 24) != 0u) {
+            uint32_t tc = r->tile_colors[nidx];
+            sr += (float)(tc & 0xFFu) / 255.0f;
+            sg += (float)((tc >> 8) & 0xFFu) / 255.0f;
+            sb += (float)((tc >> 16) & 0xFFu) / 255.0f;
+            cnt++;
+            if (cnt >= 2 && k >= 3) break;
+        }
+    }
+    if (cnt > 0) {
+        float inv = 1.0f / (float)cnt;
+        *out_r = sr * inv; *out_g = sg * inv; *out_b = sb * inv;
+    } else {
+        *out_r = def_r * 0.52f; *out_g = def_g * 0.52f; *out_b = def_b * 0.54f;
+    }
+}
+
+/* Steel-framed detention bunk / cot with folded wool blanket & pillow (Cell 1 & Cell 2). */
+static void add_tile_bunk(DynVec *dv, float cx, float cy, float h, int ew_axis) {
+    float iron[3] = { 0.24f, 0.26f, 0.29f };
+    float mat[3]  = { 0.34f, 0.36f, 0.38f };
+    float blnk[3] = { 0.30f, 0.34f, 0.40f };
+    float pil[3]  = { 0.68f, 0.66f, 0.60f };
+    float sx = ew_axis ? 0.92f : 0.56f;
+    float sy = ew_axis ? 0.56f : 0.92f;
+    /* 4 steel frame legs */
+    for (int px = -1; px <= 1; px += 2) {
+        for (int py = -1; py <= 1; py += 2) {
+            add_box(dv, cx + (float)px * (sx * 0.44f), cy + (float)py * (sy * 0.44f), h,
+                    0.06f, 0.06f, 0.42f, iron[0], iron[1], iron[2], 1.08f, 0.72f);
+        }
+    }
+    /* Steel bed frame + mattress + folded wool blanket + pillow + low headrail */
+    add_box_ao(dv, cx, cy, h + 0.34f, sx, sy, 0.08f, iron[0], iron[1], iron[2], 1.10f, 0.65f, 0.65f);
+    add_box(dv, cx, cy, h + 0.42f, sx - 0.06f, sy - 0.06f, 0.14f, mat[0], mat[1], mat[2], 1.08f, 0.78f);
+    if (ew_axis) {
+        add_box(dv, cx + 0.12f, cy, h + 0.55f, sx * 0.60f, sy - 0.04f, 0.05f, blnk[0], blnk[1], blnk[2], 1.08f, 0.80f);
+        add_box(dv, cx - 0.28f, cy, h + 0.55f, 0.22f, sy - 0.16f, 0.08f, pil[0], pil[1], pil[2], 1.08f, 0.84f);
+        add_box(dv, cx - 0.43f, cy, h + 0.42f, 0.05f, sy, 0.34f, iron[0], iron[1], iron[2], 1.12f, 0.70f);
+    } else {
+        add_box(dv, cx, cy + 0.12f, h + 0.55f, sx - 0.04f, sy * 0.60f, 0.05f, blnk[0], blnk[1], blnk[2], 1.08f, 0.80f);
+        add_box(dv, cx, cy - 0.28f, h + 0.55f, sx - 0.16f, 0.22f, 0.08f, pil[0], pil[1], pil[2], 1.08f, 0.84f);
+        add_box(dv, cx, cy - 0.43f, h + 0.42f, sx, 0.05f, 0.34f, iron[0], iron[1], iron[2], 1.12f, 0.70f);
+    }
+}
+
+/* Recessed cast-iron floor drain grate + rusted wall breaker box & conduit pipe (Cell 1 Drain Stash). */
+static void add_tile_drain_stash(DynVec *dv, float cx, float cy, float h) {
+    float iron[3] = { 0.24f, 0.25f, 0.27f };
+    float rust[3] = { 0.46f, 0.30f, 0.20f };
+    float steel[3]= { 0.38f, 0.40f, 0.43f };
+    float warn[3] = { 0.88f, 0.66f, 0.22f };
+    float dark[3] = { 0.07f, 0.08f, 0.10f };
+    /* Recessed sump rim + slotted cast-iron drain grille on floor */
+    add_box(dv, cx, cy + 0.14f, h, 0.74f, 0.52f, 0.05f, iron[0], iron[1], iron[2], 1.06f, 0.72f);
+    add_box(dv, cx, cy + 0.14f, h + 0.05f, 0.60f, 0.38f, 0.02f, dark[0], dark[1], dark[2], 1.0f, 0.90f);
+    for (int s = -2; s <= 2; ++s) {
+        add_box(dv, cx + (float)s * 0.11f, cy + 0.14f, h + 0.06f, 0.04f, 0.38f, 0.03f, steel[0], steel[1], steel[2], 1.12f, 0.75f);
+    }
+    /* Damp rusted breaker box + vertical drain conduit pipe on south edge */
+    add_box_ao(dv, cx - 0.14f, cy - 0.26f, h, 0.46f, 0.30f, 0.74f, rust[0], rust[1], rust[2], 1.10f, 0.64f, 0.60f);
+    add_box(dv, cx - 0.14f, cy - 0.10f, h + 0.44f, 0.32f, 0.04f, 0.18f, warn[0], warn[1], warn[2], 1.08f, 0.82f);
+    add_smooth_tube(dv, (float[3]){ cx + 0.24f, cy - 0.26f, h }, (float[3]){ cx + 0.24f, cy - 0.26f, h + 0.92f },
+                    0.075f, 0.075f, 8, 1, steel, rust, 1, 1);
+    add_smooth_tube(dv, (float[3]){ cx + 0.24f, cy - 0.26f, h + 0.84f }, (float[3]){ cx + 0.24f, cy - 0.48f, h + 0.84f },
+                    0.065f, 0.065f, 8, 1, steel, steel, 1, 1);
+}
+
+/* Horizontal cistern dewatering pump / iron pressure tank on steel saddles with intake pipe & brass gauge. */
+static void add_tile_pump(DynVec *dv, float cx, float cy, float h, int ew_axis) {
+    float iron[3]  = { 0.28f, 0.31f, 0.34f };
+    float tank[3]  = { 0.38f, 0.43f, 0.46f };
+    float rust[3]  = { 0.46f, 0.32f, 0.22f };
+    float brass[3] = { 0.78f, 0.62f, 0.26f };
+    /* Concrete mounting pad + twin saddle cradles */
+    add_box_ao(dv, cx, cy, h, 0.88f, 0.72f, 0.10f, 0.34f, 0.35f, 0.36f, 1.05f, 0.68f, 0.65f);
+    if (ew_axis) {
+        add_box(dv, cx - 0.24f, cy, h + 0.10f, 0.12f, 0.56f, 0.26f, iron[0], iron[1], iron[2], 1.08f, 0.70f);
+        add_box(dv, cx + 0.24f, cy, h + 0.10f, 0.12f, 0.56f, 0.26f, iron[0], iron[1], iron[2], 1.08f, 0.70f);
+        add_smooth_tube(dv, (float[3]){ cx - 0.40f, cy, h + 0.48f }, (float[3]){ cx + 0.38f, cy, h + 0.48f },
+                        0.23f, 0.23f, 12, 2, tank, rust, 1, 1);
+        add_smooth_tube(dv, (float[3]){ cx - 0.14f, cy, h + 0.48f }, (float[3]){ cx - 0.08f, cy, h + 0.48f },
+                        0.255f, 0.255f, 12, 1, iron, iron, 1, 1);
+        add_smooth_tube(dv, (float[3]){ cx + 0.12f, cy, h + 0.48f }, (float[3]){ cx + 0.18f, cy, h + 0.48f },
+                        0.255f, 0.255f, 12, 1, iron, iron, 1, 1);
+        /* Vertical intake riser + pressure gauge */
+        add_smooth_tube(dv, (float[3]){ cx + 0.26f, cy - 0.24f, h + 0.08f }, (float[3]){ cx + 0.26f, cy - 0.24f, h + 0.82f },
+                        0.068f, 0.068f, 8, 1, iron, tank, 1, 1);
+        add_ellipsoid(dv, cx + 0.26f, cy - 0.24f, h + 0.86f, 0.075f, 0.075f, 0.045f, 0.0f, 0.0f, 8, 4, brass, brass);
+    } else {
+        add_box(dv, cx, cy - 0.24f, h + 0.10f, 0.56f, 0.12f, 0.26f, iron[0], iron[1], iron[2], 1.08f, 0.70f);
+        add_box(dv, cx, cy + 0.24f, h + 0.10f, 0.56f, 0.12f, 0.26f, iron[0], iron[1], iron[2], 1.08f, 0.70f);
+        add_smooth_tube(dv, (float[3]){ cx, cy - 0.40f, h + 0.48f }, (float[3]){ cx, cy + 0.38f, h + 0.48f },
+                        0.23f, 0.23f, 12, 2, tank, rust, 1, 1);
+        add_smooth_tube(dv, (float[3]){ cx, cy - 0.14f, h + 0.48f }, (float[3]){ cx, cy - 0.08f, h + 0.48f },
+                        0.255f, 0.255f, 12, 1, iron, iron, 1, 1);
+        add_smooth_tube(dv, (float[3]){ cx, cy + 0.12f, h + 0.48f }, (float[3]){ cx, cy + 0.18f, h + 0.48f },
+                        0.255f, 0.255f, 12, 1, iron, iron, 1, 1);
+        add_smooth_tube(dv, (float[3]){ cx - 0.24f, cy + 0.26f, h + 0.08f }, (float[3]){ cx - 0.24f, cy + 0.26f, h + 0.82f },
+                        0.068f, 0.068f, 8, 1, iron, tank, 1, 1);
+        add_ellipsoid(dv, cx - 0.24f, cy + 0.26f, h + 0.86f, 0.075f, 0.075f, 0.045f, 0.0f, 0.0f, 8, 4, brass, brass);
+    }
+}
+
+/* Concrete tactical jersey barricade topped with staggered woven burlap sandbags. */
+static void add_tile_sandbag_wall(DynVec *dv, float cx, float cy, float h, int ew_axis) {
+    float conc[3] = { 0.44f, 0.44f, 0.43f };
+    float conc2[3]= { 0.32f, 0.33f, 0.34f };
+    float bag1[3] = { 0.60f, 0.54f, 0.41f };
+    float bag2[3] = { 0.50f, 0.45f, 0.34f };
+    float len = 0.94f;
+    if (ew_axis) {
+        add_box_ao(dv, cx, cy, h, len, 0.54f, 0.18f, conc2[0], conc2[1], conc2[2], 1.05f, 0.65f, 0.60f);
+        add_box_ao(dv, cx, cy, h + 0.18f, len, 0.40f, 0.34f, conc[0], conc[1], conc[2], 1.08f, 0.66f, 0.62f);
+        for (int b = -1; b <= 1; ++b) {
+            add_ellipsoid(dv, cx + (float)b * 0.28f, cy, h + 0.60f, 0.16f, 0.20f, 0.11f, 0.0f, 0.0f, 8, 4, bag2, bag1);
+        }
+        add_ellipsoid(dv, cx - 0.15f, cy, h + 0.76f, 0.17f, 0.18f, 0.10f, 0.0f, 0.0f, 8, 4, bag2, bag1);
+        add_ellipsoid(dv, cx + 0.15f, cy, h + 0.76f, 0.17f, 0.18f, 0.10f, 0.0f, 0.0f, 8, 4, bag2, bag1);
+    } else {
+        add_box_ao(dv, cx, cy, h, 0.54f, len, 0.18f, conc2[0], conc2[1], conc2[2], 1.05f, 0.65f, 0.60f);
+        add_box_ao(dv, cx, cy, h + 0.18f, 0.40f, len, 0.34f, conc[0], conc[1], conc[2], 1.08f, 0.66f, 0.62f);
+        for (int b = -1; b <= 1; ++b) {
+            add_ellipsoid(dv, cx, cy + (float)b * 0.28f, h + 0.60f, 0.20f, 0.16f, 0.11f, 0.0f, 0.0f, 8, 4, bag2, bag1);
+        }
+        add_ellipsoid(dv, cx, cy - 0.15f, h + 0.76f, 0.18f, 0.17f, 0.10f, 0.0f, 0.0f, 8, 4, bag2, bag1);
+        add_ellipsoid(dv, cx, cy + 0.15f, h + 0.76f, 0.18f, 0.17f, 0.10f, 0.0f, 0.0f, 8, 4, bag2, bag1);
+    }
+}
+
+/* Open slatted timber harbor pallet loaded with varied asymmetrical crates, straps & canvas tarp/sack. */
+static void add_tile_pallet(DynVec *dv, float cx, float cy, float h, uint32_t th, float cr, float cg, float cb) {
+    float wood[3] = { 0.44f, 0.33f, 0.21f };
+    float c1[3]   = { fminf(1.0f, cr * 0.92f), fminf(1.0f, cg * 0.90f), fminf(1.0f, cb * 0.86f) };
+    float c2[3]   = { 0.34f, 0.37f, 0.40f };
+    float tarp[3] = { 0.52f, 0.49f, 0.40f };
+    float band[3] = { 0.22f, 0.23f, 0.26f };
+    float rot = ((th & 3u) == 0u) ? 0.08f : (((th & 3u) == 1u) ? -0.10f : (((th & 3u) == 2u) ? 0.14f : -0.06f));
+    /* Slatted pallet base with forklift runners */
+    add_box(dv, cx - 0.30f, cy, h, 0.12f, 0.84f, 0.08f, wood[0] * 0.75f, wood[1] * 0.75f, wood[2] * 0.75f, 1.0f, 0.75f);
+    add_box(dv, cx,         cy, h, 0.12f, 0.84f, 0.08f, wood[0] * 0.75f, wood[1] * 0.75f, wood[2] * 0.75f, 1.0f, 0.75f);
+    add_box(dv, cx + 0.30f, cy, h, 0.12f, 0.84f, 0.08f, wood[0] * 0.75f, wood[1] * 0.75f, wood[2] * 0.75f, 1.0f, 0.75f);
+    add_box(dv, cx, cy, h + 0.08f, 0.88f, 0.86f, 0.04f, wood[0], wood[1], wood[2], 1.08f, 0.72f);
+    /* Asymmetrical freight stack: main timber box + side steel supply case + lashed canvas roll */
+    if (th & 1u) {
+        add_oriented_box(dv, (float[3]){ cx - 0.12f, cy + 0.06f, h + 0.36f }, (float[3]){ 0.50f, 0.62f, 0.48f }, rot, 0.0f, c1, 1.10f, 0.66f);
+        add_oriented_box(dv, (float[3]){ cx + 0.24f, cy - 0.10f, h + 0.29f }, (float[3]){ 0.30f, 0.44f, 0.34f }, -rot, 0.0f, c2, 1.12f, 0.68f);
+        add_oriented_box(dv, (float[3]){ cx - 0.12f, cy + 0.06f, h + 0.36f }, (float[3]){ 0.52f, 0.06f, 0.50f }, rot, 0.0f, band, 1.04f, 0.75f);
+        add_ellipsoid(dv, cx - 0.06f, cy + 0.04f, h + 0.68f, 0.24f, 0.18f, 0.11f, 0.0f, 0.0f, 8, 4, tarp, tarp);
+    } else {
+        add_oriented_box(dv, (float[3]){ cx + 0.06f, cy - 0.10f, h + 0.35f }, (float[3]){ 0.64f, 0.46f, 0.46f }, rot, 0.0f, c1, 1.10f, 0.66f);
+        add_smooth_tube(dv, (float[3]){ cx - 0.20f, cy + 0.24f, h + 0.12f }, (float[3]){ cx - 0.20f, cy + 0.24f, h + 0.76f },
+                        0.15f, 0.15f, 10, 1, c2, band, 1, 1);
+        add_oriented_box(dv, (float[3]){ cx + 0.10f, cy - 0.08f, h + 0.68f }, (float[3]){ 0.42f, 0.34f, 0.20f }, -rot * 1.4f, 0.0f, tarp, 1.08f, 0.74f);
+    }
+}
+
+/* Industrial pressurized steam manifold & crimson spoked valve wheel (Rust Foundry Steam Valve). */
+static void add_tile_steam_valve(DynVec *dv, float cx, float cy, float h) {
+    float iron[3]  = { 0.32f, 0.30f, 0.30f };
+    float pipe[3]  = { 0.48f, 0.34f, 0.25f };
+    float wheel[3] = { 0.84f, 0.20f, 0.16f };
+    float brass[3] = { 0.84f, 0.68f, 0.28f };
+    add_box_ao(dv, cx, cy, h, 0.76f, 0.76f, 0.14f, iron[0], iron[1], iron[2], 1.06f, 0.66f, 0.62f);
+    /* Main vertical pressurized boiler riser + T-junction flange */
+    add_smooth_tube(dv, (float[3]){ cx, cy, h + 0.12f }, (float[3]){ cx, cy, h + 1.12f }, 0.18f, 0.16f, 12, 2, iron, pipe, 1, 1);
+    add_smooth_tube(dv, (float[3]){ cx, cy, h + 0.56f }, (float[3]){ cx, cy, h + 0.64f }, 0.23f, 0.23f, 12, 1, iron, iron, 1, 1);
+    add_smooth_tube(dv, (float[3]){ cx - 0.38f, cy, h + 0.60f }, (float[3]){ cx + 0.38f, cy, h + 0.60f }, 0.11f, 0.11f, 10, 1, pipe, iron, 1, 1);
+    /* Prominent crimson handwheel + spokes + top pressure dial */
+    add_smooth_tube(dv, (float[3]){ cx, cy + 0.16f, h + 0.68f }, (float[3]){ cx, cy + 0.34f, h + 0.68f }, 0.04f, 0.04f, 8, 1, brass, brass, 1, 1);
+    add_oriented_box(dv, (float[3]){ cx, cy + 0.34f, h + 0.68f }, (float[3]){ 0.38f, 0.05f, 0.05f }, 0.0f, 0.0f, wheel, 1.12f, 0.78f);
+    add_oriented_box(dv, (float[3]){ cx, cy + 0.34f, h + 0.68f }, (float[3]){ 0.05f, 0.05f, 0.38f }, 0.0f, 0.0f, wheel, 1.12f, 0.78f);
+    add_oriented_box(dv, (float[3]){ cx, cy + 0.34f, h + 0.86f }, (float[3]){ 0.36f, 0.06f, 0.05f }, 0.0f, 0.0f, wheel, 1.14f, 0.80f);
+    add_oriented_box(dv, (float[3]){ cx, cy + 0.34f, h + 0.50f }, (float[3]){ 0.36f, 0.06f, 0.05f }, 0.0f, 0.0f, wheel, 1.10f, 0.76f);
+    add_oriented_box(dv, (float[3]){ cx - 0.18f, cy + 0.34f, h + 0.68f }, (float[3]){ 0.05f, 0.06f, 0.36f }, 0.0f, 0.0f, wheel, 1.12f, 0.78f);
+    add_oriented_box(dv, (float[3]){ cx + 0.18f, cy + 0.34f, h + 0.68f }, (float[3]){ 0.05f, 0.06f, 0.36f }, 0.0f, 0.0f, wheel, 1.12f, 0.78f);
+    add_ellipsoid(dv, cx, cy, h + 1.16f, 0.11f, 0.11f, 0.06f, 0.0f, 0.0f, 10, 5, brass, brass);
+}
+
+/* Riveted foundry transformer / heat exchanger housing with radiator fins & ember vent. */
+static void add_tile_forge_mach(DynVec *dv, float cx, float cy, float h, uint32_t th) {
+    float iron[3]  = { 0.25f, 0.22f, 0.22f };
+    float rust[3]  = { 0.45f, 0.28f, 0.20f };
+    float cop[3]   = { 0.68f, 0.42f, 0.24f };
+    float ember[3] = { 0.96f, 0.44f, 0.14f };
+    int ew = (th & 1u) ? 1 : 0;
+    add_box_ao(dv, cx, cy, h, 0.84f, 0.76f, 0.14f, iron[0], iron[1], iron[2], 1.06f, 0.64f, 0.60f);
+    add_box_ao(dv, cx, cy, h + 0.14f, 0.66f, 0.58f, 0.62f, rust[0], rust[1], rust[2], 1.10f, 0.62f, 0.58f);
+    /* Vertical cooling radiator fins on sides */
+    for (int f = -2; f <= 2; ++f) {
+        if (ew) {
+            add_box(dv, cx + (float)f * 0.13f, cy, h + 0.20f, 0.05f, 0.70f, 0.48f, iron[0], iron[1], iron[2], 1.10f, 0.70f);
+        } else {
+            add_box(dv, cx, cy + (float)f * 0.13f, h + 0.20f, 0.70f, 0.05f, 0.48f, iron[0], iron[1], iron[2], 1.10f, 0.70f);
+        }
+    }
+    /* Copper busbar coil + warm furnace vent glow + corner exhaust flue */
+    add_smooth_tube(dv, (float[3]){ cx - 0.18f, cy, h + 0.76f }, (float[3]){ cx - 0.18f, cy, h + 0.94f }, 0.07f, 0.055f, 8, 1, cop, cop, 1, 1);
+    add_smooth_tube(dv, (float[3]){ cx + 0.18f, cy, h + 0.76f }, (float[3]){ cx + 0.18f, cy, h + 0.94f }, 0.07f, 0.055f, 8, 1, cop, cop, 1, 1);
+    add_box(dv, cx, cy + 0.30f, h + 0.34f, 0.34f, 0.04f, 0.18f, ember[0], ember[1], ember[2], 1.05f, 0.92f);
+}
+
+/* Connected multi-tile bazaar awning stall OR standalone timber harbor merchant handcart (ZERO phone-booth cubicles!). */
+static void add_tile_stall(DynVec *dv, float cx, float cy, float h,
+                           int sn, int ss, int se, int sw, float cr, float cg, float cb) {
+    float wood[3]  = { 0.44f, 0.33f, 0.22f };
+    float wood2[3] = { 0.54f, 0.42f, 0.28f };
+    float post[3]  = { 0.28f, 0.22f, 0.16f };
+    float sack[3]  = { 0.66f, 0.58f, 0.42f };
+    float pot[3]   = { 0.62f, 0.34f, 0.22f };
+    int paired_ew = (se || sw);
+    int paired_ns = (sn || ss) && !paired_ew;
+
+    if (paired_ew || paired_ns) {
+        /* Multi-tile linked bazaar merchant bay: continuous counter + bridged pitched awning + wares */
+        float sx = paired_ew ? 1.00f : 0.74f;
+        float sy = paired_ns ? 1.00f : 0.74f;
+        add_box_ao(dv, cx, cy, h, sx, sy, 0.72f, wood[0], wood[1], wood[2], 1.08f, 0.62f, 0.60f);
+        add_box(dv, cx, cy, h + 0.72f, sx, sy + 0.06f, 0.07f, wood2[0], wood2[1], wood2[2], 1.08f, 0.72f);
+        /* Market wares on counter (cloth bolts & spice baskets) */
+        add_box(dv, cx - 0.18f, cy, h + 0.79f, 0.24f, 0.34f, 0.14f, sack[0], sack[1], sack[2], 1.08f, 0.76f);
+        add_ellipsoid(dv, cx + 0.20f, cy - 0.06f, h + 0.89f, 0.11f, 0.11f, 0.13f, 0.0f, 0.0f, 8, 5, pot, pot);
+        /* Outer corner timber posts only (none on shared seam!) */
+        for (int px = -1; px <= 1; px += 2) {
+            if ((px < 0 && sw) || (px > 0 && se)) continue;
+            for (int py = -1; py <= 1; py += 2) {
+                if ((py < 0 && ss) || (py > 0 && sn)) continue;
+                add_box(dv, cx + (float)px * 0.40f, cy + (float)py * 0.30f, h + 0.78f,
+                        0.065f, 0.065f, 1.02f, post[0], post[1], post[2], 1.06f, 0.72f);
+            }
+        }
+        /* Continuous sloped fabric canopy bridging across all paired tiles */
+        add_oriented_box(dv, (float[3]){ cx, cy, h + 1.84f }, (float[3]){ paired_ew ? 1.02f : 0.96f, paired_ns ? 1.02f : 0.96f, 0.09f },
+                         0.0f, paired_ew ? 0.0f : 0.14f, (float[3]){ cr, cg, cb }, 1.14f, 0.70f);
+    } else {
+        /* Standalone tile: realistic wheeled wooden harbor merchant handcart stocked with crates, sacks & amphorae */
+        float c_cloth[3] = { cr, cg, cb };
+        add_box_ao(dv, cx, cy, h + 0.22f, 0.86f, 0.62f, 0.42f, wood[0], wood[1], wood[2], 1.10f, 0.66f, 0.64f);
+        add_box(dv, cx, cy, h + 0.64f, 0.92f, 0.68f, 0.06f, wood2[0], wood2[1], wood2[2], 1.08f, 0.74f);
+        /* Twin wooden cart wheels + front legs + push handles */
+        add_smooth_tube(dv, (float[3]){ cx - 0.08f, cy - 0.36f, h + 0.24f }, (float[3]){ cx - 0.08f, cy - 0.30f, h + 0.24f },
+                        0.23f, 0.23f, 12, 1, post, wood, 1, 1);
+        add_smooth_tube(dv, (float[3]){ cx - 0.08f, cy + 0.30f, h + 0.24f }, (float[3]){ cx - 0.08f, cy + 0.36f, h + 0.24f },
+                        0.23f, 0.23f, 12, 1, post, wood, 1, 1);
+        add_box(dv, cx + 0.32f, cy - 0.24f, h, 0.06f, 0.06f, 0.24f, post[0], post[1], post[2], 1.05f, 0.72f);
+        add_box(dv, cx + 0.32f, cy + 0.24f, h, 0.06f, 0.06f, 0.24f, post[0], post[1], post[2], 1.05f, 0.72f);
+        add_box(dv, cx + 0.50f, cy - 0.24f, h + 0.40f, 0.24f, 0.05f, 0.05f, post[0], post[1], post[2], 1.08f, 0.72f);
+        add_box(dv, cx + 0.50f, cy + 0.24f, h + 0.40f, 0.24f, 0.05f, 0.05f, post[0], post[1], post[2], 1.08f, 0.72f);
+        /* Draped colored cloth + produce box + spice sack + ceramic jug on cart bed */
+        add_box(dv, cx - 0.16f, cy, h + 0.70f, 0.36f, 0.48f, 0.16f, c_cloth[0], c_cloth[1], c_cloth[2], 1.12f, 0.74f);
+        add_ellipsoid(dv, cx + 0.18f, cy - 0.12f, h + 0.79f, 0.15f, 0.13f, 0.11f, 0.0f, 0.0f, 8, 4, sack, sack);
+        add_ellipsoid(dv, cx + 0.16f, cy + 0.14f, h + 0.81f, 0.10f, 0.10f, 0.14f, 0.0f, 0.0f, 8, 5, pot, pot);
+    }
+}
+
+/* Open steel salvage battery-cell rack holding 3 amber power cells (Salvage Cell pickups). */
+static void add_tile_salvage(DynVec *dv, float cx, float cy, float h) {
+    float frame[3] = { 0.24f, 0.27f, 0.31f };
+    float cell[3]  = { 0.86f, 0.64f, 0.20f };
+    float glow[3]  = { 1.00f, 0.86f, 0.42f };
+    add_box_ao(dv, cx, cy, h, 0.84f, 0.60f, 0.14f, frame[0], frame[1], frame[2], 1.08f, 0.66f, 0.62f);
+    for (int px = -1; px <= 1; px += 2) {
+        for (int py = -1; py <= 1; py += 2) {
+            add_box(dv, cx + (float)px * 0.37f, cy + (float)py * 0.25f, h + 0.14f,
+                    0.06f, 0.06f, 0.68f, frame[0], frame[1], frame[2], 1.10f, 0.72f);
+        }
+    }
+    add_box(dv, cx, cy, h + 0.78f, 0.84f, 0.60f, 0.07f, frame[0] * 1.2f, frame[1] * 1.2f, frame[2] * 1.2f, 1.10f, 0.72f);
+    for (int c = -1; c <= 1; ++c) {
+        float x = cx + (float)c * 0.22f;
+        add_smooth_tube(dv, (float[3]){ x, cy, h + 0.14f }, (float[3]){ x, cy, h + 0.74f }, 0.085f, 0.085f, 10, 1, cell, cell, 1, 1);
+        add_smooth_tube(dv, (float[3]){ x, cy, h + 0.42f }, (float[3]){ x, cy, h + 0.56f }, 0.092f, 0.092f, 10, 1, glow, glow, 0, 0);
+    }
+}
+
+/* Sloped flight-deck armored jet-blast deflector with rear gussets & yellow/black hazard trim (Sky-Dock / Crane). */
+static void add_tile_blast_shield(DynVec *dv, float cx, float cy, float h, int ns_axis) {
+    float steel[3] = { 0.34f, 0.38f, 0.44f };
+    float dark[3]  = { 0.20f, 0.22f, 0.26f };
+    float warn[3]  = { 0.90f, 0.72f, 0.16f };
+    float yaw = ns_axis ? 1.5707963f : 0.0f;
+    /* Heavy bolted deck baseplate */
+    add_box_ao(dv, cx, cy, h, 0.86f, 0.86f, 0.10f, dark[0], dark[1], dark[2], 1.05f, 0.66f, 0.62f);
+    /* Sloped armored deflector face + top yellow hazard bar */
+    add_oriented_box(dv, (float[3]){ cx, cy, h + 0.50f }, (float[3]){ 0.14f, 0.88f, 0.86f }, yaw, 0.26f, steel, 1.14f, 0.68f);
+    add_oriented_box(dv, (float[3]){ cx + (ns_axis ? 0.0f : 0.08f), cy + (ns_axis ? 0.08f : 0.0f), h + 0.88f },
+                     (float[3]){ 0.15f, 0.86f, 0.09f }, yaw, 0.26f, warn, 1.10f, 0.80f);
+    /* Twin rear angled structural gusset struts */
+    for (int s = -1; s <= 1; s += 2) {
+        float ox = ns_axis ? (float)s * 0.28f : -0.18f;
+        float oy = ns_axis ? -0.18f : (float)s * 0.28f;
+        add_oriented_box(dv, (float[3]){ cx + ox, cy + oy, h + 0.36f }, (float[3]){ 0.42f, 0.08f, 0.52f },
+                         yaw, -0.35f, dark, 1.08f, 0.68f);
+    }
+}
+
+/* Archive Vault mainframe server cabinet (replaces plain blue brick blocks!). */
+static void add_tile_server_rack(DynVec *dv, float cx, float cy, float h) {
+    float cab[3]  = { 0.14f, 0.18f, 0.24f };
+    float rail[3] = { 0.26f, 0.33f, 0.44f };
+    float led[3]  = { 0.24f, 0.72f, 1.00f };
+    /* Grounded plinth + matte obsidian cabinet chassis */
+    add_box_ao(dv, cx, cy, h, 0.88f, 0.88f, 0.14f, 0.10f, 0.12f, 0.16f, 1.04f, 0.66f, 0.62f);
+    add_box_ao(dv, cx, cy, h + 0.14f, 0.80f, 0.76f, 2.04f, cab[0], cab[1], cab[2], 1.10f, 0.60f, 0.56f);
+    /* Top cooling exhaust plenum */
+    add_box(dv, cx, cy, h + 2.18f, 0.84f, 0.80f, 0.16f, rail[0], rail[1], rail[2], 1.12f, 0.72f);
+    /* 6 horizontal blade server bays + subtle glowing sapphire LED indicator bars on front & back */
+    for (int b = 0; b < 6; ++b) {
+        float z = h + 0.32f + (float)b * 0.30f;
+        add_box(dv, cx, cy, z, 0.83f, 0.68f, 0.05f, rail[0], rail[1], rail[2], 1.08f, 0.72f);
+        add_box(dv, cx, cy, z + 0.10f, 0.84f, 0.46f, 0.045f, led[0], led[1], led[2], 1.06f, 0.90f);
+    }
+}
+
+/* Sculpted Archon Solis mainframe crystal core spire (Vault centerpiece dais!). */
+static void add_tile_archon_core(DynVec *dv, float cx, float cy, float h) {
+    float obs[3]  = { 0.14f, 0.17f, 0.24f };
+    float brnz[3] = { 0.54f, 0.46f, 0.34f };
+    float core[3] = { 0.44f, 0.96f, 1.00f };
+    /* Stepped octagonal obsidian & bronze dais pedestal */
+    add_bevel_plinth(dv, cx, cy, h, h + 0.26f, 0.48f, 0.42f, 8, obs, brnz);
+    add_bevel_plinth(dv, cx, cy, h + 0.26f, h + 0.44f, 0.38f, 0.32f, 8, brnz, obs);
+    /* Radiant central crystal data core column */
+    add_smooth_tube(dv, (float[3]){ cx, cy, h + 0.44f }, (float[3]){ cx, cy, h + 2.38f }, 0.19f, 0.15f, 8, 2, core, core, 1, 1);
+    /* 4 dark vertical structural cooling fins framing the core + upper crown halo */
+    for (int k = 0; k < 4; ++k) {
+        float a = 0.785398f + (float)k * 1.5707963f;
+        float fx = cx + cosf(a) * 0.28f, fy = cy + sinf(a) * 0.28f;
+        add_oriented_box(dv, (float[3]){ fx, fy, h + 1.38f }, (float[3]){ 0.14f, 0.07f, 1.82f }, a, 0.0f, obs, 1.12f, 0.68f);
+    }
+    add_bevel_plinth(dv, cx, cy, h + 2.26f, h + 2.48f, 0.34f, 0.24f, 8, obs, brnz);
+}
+
+/* Industrial reinforced-concrete structural column with recessed steel H-beam flanges & bolted collar. */
+static void add_tile_pillar(DynVec *dv, float cx, float cy, float h, float wr, float wg, float wb) {
+    float steel[3] = { wr * 0.56f, wg * 0.58f, wb * 0.62f };
+    float cap[3]   = { fminf(1.0f, wr * 1.14f), fminf(1.0f, wg * 1.14f), fminf(1.0f, wb * 1.14f) };
+    /* Beveled dark plinth base */
+    add_box_ao(dv, cx, cy, h, 0.94f, 0.94f, 0.22f, steel[0] * 0.85f, steel[1] * 0.85f, steel[2] * 0.88f, 1.05f, 0.66f, 0.60f);
+    /* Core concrete shaft (inset slightly so steel H-flanges read cleanly) */
+    add_box_ao(dv, cx, cy, h + 0.22f, 0.74f, 0.74f, 1.98f, wr, wg, wb, 1.10f, 0.56f, 0.54f);
+    /* 4 corner steel angle flanges + mid-height bolted collar band + flared top capital */
+    for (int sx = -1; sx <= 1; sx += 2) {
+        for (int sy = -1; sy <= 1; sy += 2) {
+            add_box(dv, cx + (float)sx * 0.36f, cy + (float)sy * 0.36f, h + 0.22f,
+                    0.12f, 0.12f, 1.98f, steel[0], steel[1], steel[2], 1.10f, 0.72f);
+        }
+    }
+    add_box(dv, cx, cy, h + 1.12f, 0.86f, 0.86f, 0.14f, steel[0], steel[1], steel[2], 1.12f, 0.74f);
+    add_box(dv, cx, cy, h + 2.20f, 0.92f, 0.92f, 0.20f, cap[0], cap[1], cap[2], 1.08f, 0.76f);
+}
+
+/* Unified corrugated steel ISO shipping container tile (merges seamlessly across contiguous container blocks!). */
+static void add_tile_container(DynVec *dv, float x0, float y0, float x1, float y1, float h, float top_h,
+                               float cr, float cg, float cb, int cn, int cs, int ce, int cw) {
+    float wx0 = cw ? x0 : (x0 + 0.04f), wx1 = ce ? x1 : (x1 - 0.04f);
+    float wy0 = cs ? y0 : (y0 + 0.04f), wy1 = cn ? y1 : (y1 - 0.04f);
+    float frame_r = cr * 0.56f, frame_g = cg * 0.56f, frame_b = cb * 0.58f;
+    float roof_r = fminf(1.0f, cr * 1.10f), roof_g = fminf(1.0f, cg * 1.10f), roof_b = fminf(1.0f, cb * 1.10f);
+    /* Main unified steel box body (interior seams culled!) + top/bottom steel frame rails */
+    add_wall_culled(dv, wx0, wy0, wx1, wy1, h + 0.12f, h + top_h - 0.10f, cr, cg, cb, 1.08f, 0.56f, cn, cs, ce, cw);
+    add_wall_culled(dv, wx0, wy0, wx1, wy1, h, h + 0.12f, frame_r, frame_g, frame_b, 1.02f, 0.66f, cn, cs, ce, cw);
+    add_wall_culled(dv, wx0, wy0, wx1, wy1, h + top_h - 0.10f, h + top_h, roof_r, roof_g, roof_b, 1.06f, 0.76f, cn, cs, ce, cw);
+    /* Corner ISO twist-lock steel posts wherever two exterior sides meet */
+    if (!cn && !cw) add_box(dv, x0 + 0.07f, y1 - 0.07f, h, 0.11f, 0.11f, top_h + 0.03f, frame_r, frame_g, frame_b, 1.08f, 0.70f);
+    if (!cn && !ce) add_box(dv, x1 - 0.07f, y1 - 0.07f, h, 0.11f, 0.11f, top_h + 0.03f, frame_r, frame_g, frame_b, 1.08f, 0.70f);
+    if (!cs && !cw) add_box(dv, x0 + 0.07f, y0 + 0.07f, h, 0.11f, 0.11f, top_h + 0.03f, frame_r, frame_g, frame_b, 1.08f, 0.70f);
+    if (!cs && !ce) add_box(dv, x1 - 0.07f, y0 + 0.07f, h, 0.11f, 0.11f, top_h + 0.03f, frame_r, frame_g, frame_b, 1.08f, 0.70f);
+    /* Vertical corrugated steel ribs along every exposed outer face */
+    if (!cn) {
+        for (int k = 0; k < 3; ++k) {
+            add_box(dv, x0 + 0.20f + (float)k * 0.30f, y1 - 0.03f, h + 0.14f, 0.10f, 0.05f, top_h - 0.26f,
+                    cr * 0.84f, cg * 0.84f, cb * 0.86f, 1.06f, 0.70f);
+        }
+    }
+    if (!cs) {
+        for (int k = 0; k < 3; ++k) {
+            add_box(dv, x0 + 0.20f + (float)k * 0.30f, y0 + 0.03f, h + 0.14f, 0.10f, 0.05f, top_h - 0.26f,
+                    cr * 0.88f, cg * 0.88f, cb * 0.90f, 1.06f, 0.70f);
+        }
+    }
+    if (!ce) {
+        for (int k = 0; k < 3; ++k) {
+            add_box(dv, x1 - 0.03f, y0 + 0.20f + (float)k * 0.30f, h + 0.14f, 0.05f, 0.10f, top_h - 0.26f,
+                    cr * 0.86f, cg * 0.86f, cb * 0.88f, 1.06f, 0.70f);
+        }
+    }
+    if (!cw) {
+        for (int k = 0; k < 3; ++k) {
+            add_box(dv, x0 + 0.03f, y0 + 0.20f + (float)k * 0.30f, h + 0.14f, 0.05f, 0.10f, top_h - 0.26f,
+                    cr * 0.72f, cg * 0.72f, cb * 0.74f, 1.04f, 0.70f);
+        }
+    }
+}
+
+/* Iron prison bars / security rail (works on both HIGH_COVER and LOW_COVER tiles). */
+static void add_tile_bars(DynVec *dv, float cx, float cy, float h, int ns_axis, int tall,
+                          float cr, float cg, float cb) {
+    float ir = cr * 0.85f, ig = cg * 0.88f, ib = cb * 0.94f;
+    float bar_h = tall ? 1.88f : (ns_axis ? 1.44f : 1.02f);
+    if (ns_axis) {
+        add_box_ao(dv, cx, cy, h, 0.26f, 1.00f, 0.16f, cr * 0.52f, cg * 0.52f, cb * 0.55f, 1.05f, 0.65f, 0.60f);
+        add_box(dv, cx, cy, h + bar_h, 0.22f, 1.00f, 0.14f, ir, ig, ib, 1.15f, 0.68f);
+        add_box(dv, cx, cy, h + bar_h * 0.54f, 0.14f, 1.00f, 0.08f, ir * 0.9f, ig * 0.9f, ib * 0.9f, 1.10f, 0.70f);
+        for (int b = -1; b <= 1; ++b) {
+            add_box(dv, cx, cy + (float)b * 0.31f, h + 0.14f, 0.09f, 0.09f, bar_h - 0.10f, ir, ig, ib, 1.12f, 0.65f);
+        }
+    } else {
+        add_box_ao(dv, cx, cy, h, 1.00f, 0.26f, 0.16f, cr * 0.52f, cg * 0.52f, cb * 0.55f, 1.05f, 0.65f, 0.60f);
+        add_box(dv, cx, cy, h + bar_h, 1.00f, 0.20f, 0.12f, ir, ig, ib, 1.15f, 0.68f);
+        if (tall) {
+            add_box(dv, cx, cy, h + bar_h * 0.54f, 1.00f, 0.14f, 0.08f, ir * 0.9f, ig * 0.9f, ib * 0.9f, 1.10f, 0.70f);
+        }
+        for (int b = -1; b <= 1; ++b) {
+            add_box(dv, cx + (float)b * 0.31f, cy, h + 0.14f, 0.09f, 0.09f, bar_h - 0.10f, ir, ig, ib, 1.12f, 0.65f);
+        }
+    }
+}
+
 static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
     DynVec dv;
     uint32_t mw = w->cfg.map_w;
@@ -2259,7 +3088,11 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
             float gr, gg, gb;
             float checker = ((tx + ty) & 1u) ? 0.026f : 0.0f;
             int has_c = (r->tile_colors && idx < r->tile_color_count && (r->tile_colors[idx] >> 24) != 0u);
+            uint8_t style = has_c ? (uint8_t)(r->tile_colors[idx] >> 24) : (uint8_t)MK_TSTYLE_AUTO;
             float raw_r = 0.0f, raw_g = 0.0f, raw_b = 0.0f;
+            int need_floor_under_high = (style == MK_TSTYLE_SERVER_RACK || style == MK_TSTYLE_ARCHON_CORE ||
+                                         style == MK_TSTYLE_PILLAR || style == MK_TSTYLE_CONTAINER ||
+                                         style == MK_TSTYLE_BARS);
 
             if (has_c) {
                 uint32_t tc = r->tile_colors[idx];
@@ -2278,15 +3111,22 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
                 gr = 0.30f + checker; gg = 0.31f + checker; gb = 0.28f + checker;
             }
 
-            /* Floor quad (skipped underneath solid full-tile HIGH_COVER walls to save fillrate) */
-            if (!(tile & MK_TILE_HIGH_COVER)) {
+            /* Floor quad: skip underneath solid full-tile walls; under cover props, inherit surrounding floor! */
+            if (!(tile & MK_TILE_HIGH_COVER) || need_floor_under_high) {
                 float p0[3] = { x0, y0, h }, p1[3] = { x1, y0, h };
                 float p2[3] = { x1, y1, h }, p3[3] = { x0, y1, h };
                 float ao0 = calc_corner_ao(w, (int32_t)tx, (int32_t)ty, -1, -1, h);
                 float ao1 = calc_corner_ao(w, (int32_t)tx, (int32_t)ty,  1, -1, h);
                 float ao2 = calc_corner_ao(w, (int32_t)tx, (int32_t)ty,  1,  1, h);
                 float ao3 = calc_corner_ao(w, (int32_t)tx, (int32_t)ty, -1,  1, h);
-                add_quad_ao(&dv, p0, p1, p2, p3, 0.0f, 0.0f, 1.0f, gr, gg, gb, ao0, ao1, ao2, ao3);
+                float fr = gr, fg = gg, fb = gb;
+                if (tile & (MK_TILE_LOW_COVER | MK_TILE_HIGH_COVER)) {
+                    sample_neighbor_floor_rgb(r, w, (int32_t)tx, (int32_t)ty, h, gr, gg, gb, &fr, &fg, &fb);
+                    fr = fminf(1.0f, fr + checker);
+                    fg = fminf(1.0f, fg + checker);
+                    fb = fminf(1.0f, fb + checker);
+                }
+                add_quad_ao(&dv, p0, p1, p2, p3, 0.0f, 0.0f, 1.0f, fr, fg, fb, ao0, ao1, ao2, ao3);
             }
             {
                 float hn = mk_get_tile_height(w, (int32_t)tx, (int32_t)ty + 1);
@@ -2315,110 +3155,145 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
             }
             if (tile & MK_TILE_HIGH_COVER) {
                 float wr = has_c ? gr : 0.56f, wg = has_c ? gg : 0.55f, wb = has_c ? gb : 0.53f;
-                int cn = is_high_neighbor(w, (int32_t)tx, (int32_t)ty + 1, h);
-                int cs = is_high_neighbor(w, (int32_t)tx, (int32_t)ty - 1, h);
-                int ce = is_high_neighbor(w, (int32_t)tx + 1, (int32_t)ty, h);
-                int cw = is_high_neighbor(w, (int32_t)tx - 1, (int32_t)ty, h);
-                int n_adj = cn + cs + ce + cw;
-                float cap_r = fminf(1.0f, wr * 1.16f), cap_g = fminf(1.0f, wg * 1.16f), cap_b = fminf(1.0f, wb * 1.16f);
-                if (n_adj == 4) {
-                    /* Interior buried bulkhead tile: only top coping slab is ever visible */
-                    float p0[3] = { x0, y0, h + 2.40f }, p1[3] = { x1, y0, h + 2.40f };
-                    float p2[3] = { x1, y1, h + 2.40f }, p3[3] = { x0, y1, h + 2.40f };
-                    add_quad(&dv, p0, p1, p2, p3, 0.0f, 0.0f, 1.0f, cap_r, cap_g, cap_b);
+                float cx = x0 + 0.5f, cy = y0 + 0.5f;
+                if (style == MK_TSTYLE_BARS) {
+                    int bn = is_high_neighbor(w, (int32_t)tx, (int32_t)ty + 1, h);
+                    int bs = is_high_neighbor(w, (int32_t)tx, (int32_t)ty - 1, h);
+                    int be = is_high_neighbor(w, (int32_t)tx + 1, (int32_t)ty, h);
+                    int bw = is_high_neighbor(w, (int32_t)tx - 1, (int32_t)ty, h);
+                    int ns_axis = (bn || bs) && !(be || bw);
+                    add_tile_bars(&dv, cx, cy, h, ns_axis, 1, wr, wg, wb);
+                } else if (style == MK_TSTYLE_SERVER_RACK) {
+                    add_tile_server_rack(&dv, cx, cy, h);
+                } else if (style == MK_TSTYLE_ARCHON_CORE) {
+                    add_tile_archon_core(&dv, cx, cy, h);
+                } else if (style == MK_TSTYLE_PILLAR) {
+                    add_tile_pillar(&dv, cx, cy, h, wr, wg, wb);
+                } else if (style == MK_TSTYLE_CONTAINER) {
+                    int cn = is_style_neighbor(r, w, (int32_t)tx, (int32_t)ty + 1, h, MK_TILE_HIGH_COVER, MK_TSTYLE_CONTAINER);
+                    int cs = is_style_neighbor(r, w, (int32_t)tx, (int32_t)ty - 1, h, MK_TILE_HIGH_COVER, MK_TSTYLE_CONTAINER);
+                    int ce = is_style_neighbor(r, w, (int32_t)tx + 1, (int32_t)ty, h, MK_TILE_HIGH_COVER, MK_TSTYLE_CONTAINER);
+                    int cw = is_style_neighbor(r, w, (int32_t)tx - 1, (int32_t)ty, h, MK_TILE_HIGH_COVER, MK_TSTYLE_CONTAINER);
+                    add_tile_container(&dv, x0, y0, x1, y1, h, 2.30f, wr, wg, wb, cn, cs, ce, cw);
                 } else {
-                    /* Continuous seamless wall body (hidden faces culled!) + coping lip + dark plinth */
-                    float wx0 = cw ? x0 : (x0 + 0.02f), wx1 = ce ? x1 : (x1 - 0.02f);
-                    float wy0 = cs ? y0 : (y0 + 0.02f), wy1 = cn ? y1 : (y1 - 0.02f);
-                    add_wall_culled(&dv, wx0, wy0, wx1, wy1, h + 0.16f, h + 2.22f, wr, wg, wb, 1.10f, 0.54f, cn, cs, ce, cw);
-                    add_wall_culled(&dv, cw ? x0 : (x0 - 0.01f), cs ? y0 : (y0 - 0.01f),
-                                         ce ? x1 : (x1 + 0.01f), cn ? y1 : (y1 + 0.01f),
-                                         h + 2.22f, h + 2.40f, cap_r, cap_g, cap_b, 1.06f, 0.78f, cn, cs, ce, cw);
-                    add_wall_culled(&dv, x0, y0, x1, y1, h, h + 0.18f, wr * 0.42f, wg * 0.42f, wb * 0.45f, 0.95f, 0.70f, cn, cs, ce, cw);
-                    /* Architectural corner / pillar buttress rib on corners, wall ends, and standalone columns */
-                    if (n_adj <= 2 && !((cn && cs) || (ce && cw))) {
-                        add_box_ao(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.18f, 1.02f, 1.02f, 2.02f,
-                                   wr * 0.88f, wg * 0.88f, wb * 0.90f, 1.08f, 0.62f, 0.56f);
+                    int cn = is_high_neighbor(w, (int32_t)tx, (int32_t)ty + 1, h);
+                    int cs = is_high_neighbor(w, (int32_t)tx, (int32_t)ty - 1, h);
+                    int ce = is_high_neighbor(w, (int32_t)tx + 1, (int32_t)ty, h);
+                    int cw = is_high_neighbor(w, (int32_t)tx - 1, (int32_t)ty, h);
+                    int n_adj = cn + cs + ce + cw;
+                    float cap_r = fminf(1.0f, wr * 1.16f), cap_g = fminf(1.0f, wg * 1.16f), cap_b = fminf(1.0f, wb * 1.16f);
+                    if (n_adj == 4) {
+                        float p0[3] = { x0, y0, h + 2.40f }, p1[3] = { x1, y0, h + 2.40f };
+                        float p2[3] = { x1, y1, h + 2.40f }, p3[3] = { x0, y1, h + 2.40f };
+                        add_quad(&dv, p0, p1, p2, p3, 0.0f, 0.0f, 1.0f, cap_r, cap_g, cap_b);
+                    } else if (n_adj == 0) {
+                        /* Standalone untagged column -> automatic industrial steel-flanged pillar */
+                        add_tile_pillar(&dv, cx, cy, h, wr, wg, wb);
+                    } else {
+                        float wx0 = cw ? x0 : (x0 + 0.02f), wx1 = ce ? x1 : (x1 - 0.02f);
+                        float wy0 = cs ? y0 : (y0 + 0.02f), wy1 = cn ? y1 : (y1 - 0.02f);
+                        add_wall_culled(&dv, wx0, wy0, wx1, wy1, h + 0.16f, h + 2.22f, wr, wg, wb, 1.10f, 0.54f, cn, cs, ce, cw);
+                        add_wall_culled(&dv, cw ? x0 : (x0 - 0.01f), cs ? y0 : (y0 - 0.01f),
+                                             ce ? x1 : (x1 + 0.01f), cn ? y1 : (y1 + 0.01f),
+                                             h + 2.22f, h + 2.40f, cap_r, cap_g, cap_b, 1.06f, 0.78f, cn, cs, ce, cw);
+                        add_wall_culled(&dv, x0, y0, x1, y1, h, h + 0.18f, wr * 0.42f, wg * 0.42f, wb * 0.45f, 0.95f, 0.70f, cn, cs, ce, cw);
+                        if (n_adj <= 2 && !((cn && cs) || (ce && cw))) {
+                            add_box_ao(&dv, x0 + 0.5f, y0 + 0.5f, h + 0.18f, 1.02f, 1.02f, 2.02f,
+                                       wr * 0.88f, wg * 0.88f, wb * 0.90f, 1.08f, 0.62f, 0.56f);
+                        }
                     }
                 }
             } else if (tile & MK_TILE_LOW_COVER) {
-                float cr = has_c ? gr : 0.68f, cg = has_c ? gg : 0.48f, cb = has_c ? gb : 0.26f;
+                float cr = has_c ? gr : 0.62f, cg = has_c ? gg : 0.46f, cb = has_c ? gb : 0.30f;
                 float cx = x0 + 0.5f, cy = y0 + 0.5f;
                 uint32_t th = (tx * 73856093u) ^ (ty * 19349663u);
                 int ln = is_cover_neighbor(w, (int32_t)tx, (int32_t)ty + 1, h);
                 int ls = is_cover_neighbor(w, (int32_t)tx, (int32_t)ty - 1, h);
                 int le = is_cover_neighbor(w, (int32_t)tx + 1, (int32_t)ty, h);
                 int lw = is_cover_neighbor(w, (int32_t)tx - 1, (int32_t)ty, h);
-                int is_bars = (has_c && h < 0.12f && raw_b > raw_r + 0.045f && (raw_b - raw_r) < 0.145f &&
-                               raw_b > 0.28f && raw_b < 0.415f && raw_g < 0.375f);
-                int is_term = (has_c && raw_b > raw_r * 1.35f && raw_b > 0.55f);
-                int is_med  = (has_c && raw_g > raw_r * 1.25f && raw_g > raw_b * 1.15f);
-                int is_stall = (has_c && ((raw_r > 0.61f && raw_r > raw_g * 1.75f && raw_b < 0.28f) ||
-                                          (raw_r > 0.62f && raw_g > 0.45f && raw_b < 0.228f)));
+                /* Resolve explicit architectural style (or backward-compatible AUTO inference) */
+                uint8_t st = style;
+                if (st == MK_TSTYLE_AUTO) {
+                    if (has_c && h < 0.12f && raw_b > raw_r + 0.045f && (raw_b - raw_r) < 0.145f &&
+                        raw_b > 0.28f && raw_b < 0.415f && raw_g < 0.375f) {
+                        st = MK_TSTYLE_BARS;
+                    } else if (has_c && raw_b > raw_r * 1.35f && raw_b > 0.55f) {
+                        st = MK_TSTYLE_CONSOLE;
+                    } else if (has_c && raw_g > raw_r * 1.25f && raw_g > raw_b * 1.15f) {
+                        st = MK_TSTYLE_MEDCHEST;
+                    } else if (has_c && ((raw_r > 0.61f && raw_r > raw_g * 1.75f && raw_b < 0.28f) ||
+                                         (raw_r > 0.62f && raw_g > 0.45f && raw_b < 0.228f))) {
+                        st = MK_TSTYLE_STALL;
+                    }
+                }
 
-                if (is_bars) {
-                    /* See-through vertical iron prison bars / security gate aligned along wall axis */
+                if (st == MK_TSTYLE_BARS) {
                     int ns_axis = (ln || ls) && !(le && lw);
-                    float ir = cr * 0.85f, ig = cg * 0.88f, ib = cb * 0.94f;
-                    if (ns_axis) {
-                        add_box_ao(&dv, cx, cy, h, 0.26f, 1.00f, 0.16f, cr * 0.52f, cg * 0.52f, cb * 0.55f, 1.05f, 0.65f, 0.60f);
-                        add_box(&dv, cx, cy, h + 1.44f, 0.22f, 1.00f, 0.14f, ir, ig, ib, 1.15f, 0.68f);
-                        add_box(&dv, cx, cy, h + 0.78f, 0.14f, 1.00f, 0.08f, ir * 0.9f, ig * 0.9f, ib * 0.9f, 1.10f, 0.70f);
-                        for (int b = -1; b <= 1; ++b) {
-                            add_box(&dv, cx, cy + (float)b * 0.31f, h + 0.14f, 0.09f, 0.09f, 1.34f, ir, ig, ib, 1.12f, 0.65f);
-                        }
-                    } else {
-                        add_box_ao(&dv, cx, cy, h, 1.00f, 0.26f, 0.16f, cr * 0.52f, cg * 0.52f, cb * 0.55f, 1.05f, 0.65f, 0.60f);
-                        add_box(&dv, cx, cy, h + 1.02f, 1.00f, 0.20f, 0.12f, ir, ig, ib, 1.15f, 0.68f);
-                        for (int b = -1; b <= 1; ++b) {
-                            add_box(&dv, cx + (float)b * 0.31f, cy, h + 0.14f, 0.09f, 0.09f, 0.92f, ir, ig, ib, 1.12f, 0.65f);
-                        }
-                    }
-                } else if (is_term) {
-                    /* Glowing Wasteland CRT terminal pedestal */
-                    add_box_ao(&dv, cx, cy, h, 0.76f, 0.68f, 0.70f, 0.24f, 0.28f, 0.34f, 1.10f, 0.62f, 0.58f);
-                    add_box(&dv, cx, cy, h + 0.70f, 0.80f, 0.72f, 0.10f, 0.38f, 0.42f, 0.48f, 1.08f, 0.72f);
-                    add_box(&dv, cx, cy - 0.06f, h + 0.80f, 0.64f, 0.44f, 0.42f, 0.16f, 0.20f, 0.26f, 1.08f, 0.66f);
-                    add_box(&dv, cx, cy + 0.17f, h + 0.86f, 0.52f, 0.06f, 0.28f, fminf(1.0f, cr * 1.4f), fminf(1.0f, cg * 1.3f), fminf(1.0f, cb * 1.25f), 1.05f, 0.92f);
-                } else if (is_med) {
-                    /* Green medical supply chest with white cross lid */
-                    add_box_ao(&dv, cx, cy, h, 0.86f, 0.62f, 0.68f, cr * 0.88f, cg * 0.92f, cb * 0.85f, 1.12f, 0.64f, 0.62f);
-                    add_box(&dv, cx, cy, h + 0.68f, 0.90f, 0.66f, 0.12f, cr, cg, cb, 1.10f, 0.74f);
-                    add_box(&dv, cx, cy, h + 0.80f, 0.34f, 0.12f, 0.04f, 0.94f, 0.96f, 0.96f, 1.05f, 0.90f);
-                    add_box(&dv, cx, cy, h + 0.80f, 0.12f, 0.34f, 0.04f, 0.94f, 0.96f, 0.96f, 1.05f, 0.90f);
-                } else if (is_stall) {
-                    /* Covered bazaar stall counter + 4 timber posts + pitched fabric canopy */
-                    add_box_ao(&dv, cx, cy, h, 0.88f, 0.68f, 0.74f, 0.46f, 0.36f, 0.26f, 1.10f, 0.62f, 0.60f);
-                    add_box(&dv, cx, cy, h + 0.74f, 0.94f, 0.74f, 0.08f, 0.56f, 0.44f, 0.30f, 1.08f, 0.72f);
-                    for (int px = -1; px <= 1; px += 2) {
-                        for (int py = -1; py <= 1; py += 2) {
-                            add_box(&dv, cx + (float)px * 0.38f, cy + (float)py * 0.28f, h + 0.78f,
-                                    0.07f, 0.07f, 0.88f, 0.30f, 0.24f, 0.18f, 1.05f, 0.70f);
-                        }
-                    }
-                    add_box(&dv, cx, cy, h + 1.64f, 0.98f, 0.82f, 0.14f, cr, cg, cb, 1.15f, 0.68f);
-                    add_box(&dv, cx, cy, h + 1.76f, 0.68f, 0.56f, 0.08f, fminf(1.0f, cr * 1.12f), fminf(1.0f, cg * 1.12f), fminf(1.0f, cb * 1.12f), 1.08f, 0.75f);
+                    add_tile_bars(&dv, cx, cy, h, ns_axis, 0, cr, cg, cb);
+                } else if (st == MK_TSTYLE_CONSOLE) {
+                    /* Sloped industrial CRT workstation desk + keyboard deck + glowing display hood */
+                    add_box_ao(&dv, cx, cy, h, 0.78f, 0.64f, 0.66f, 0.20f, 0.24f, 0.30f, 1.10f, 0.62f, 0.58f);
+                    add_box(&dv, cx, cy + 0.04f, h + 0.66f, 0.84f, 0.70f, 0.08f, 0.34f, 0.39f, 0.46f, 1.08f, 0.72f);
+                    add_box(&dv, cx, cy + 0.22f, h + 0.74f, 0.62f, 0.20f, 0.05f, 0.16f, 0.19f, 0.24f, 1.08f, 0.76f);
+                    add_box(&dv, cx, cy - 0.10f, h + 0.74f, 0.62f, 0.36f, 0.42f, 0.16f, 0.20f, 0.26f, 1.08f, 0.66f);
+                    add_box(&dv, cx, cy + 0.09f, h + 0.82f, 0.50f, 0.05f, 0.26f,
+                            fminf(1.0f, cr * 1.4f), fminf(1.0f, cg * 1.3f), fminf(1.0f, cb * 1.25f), 1.05f, 0.92f);
+                } else if (st == MK_TSTYLE_MEDCHEST) {
+                    add_box_ao(&dv, cx, cy, h, 0.84f, 0.58f, 0.60f, cr * 0.84f, cg * 0.88f, cb * 0.82f, 1.10f, 0.64f, 0.62f);
+                    add_box(&dv, cx, cy, h + 0.60f, 0.88f, 0.62f, 0.11f, cr, cg, cb, 1.10f, 0.74f);
+                    add_box(&dv, cx, cy, h + 0.71f, 0.34f, 0.12f, 0.04f, 0.94f, 0.96f, 0.96f, 1.05f, 0.90f);
+                    add_box(&dv, cx, cy, h + 0.71f, 0.12f, 0.34f, 0.04f, 0.94f, 0.96f, 0.96f, 1.05f, 0.90f);
+                } else if (st == MK_TSTYLE_BUNK) {
+                    add_tile_bunk(&dv, cx, cy, h, (lw || le) ? 0 : 1);
+                } else if (st == MK_TSTYLE_DRAIN_STASH) {
+                    add_tile_drain_stash(&dv, cx, cy, h);
+                } else if (st == MK_TSTYLE_PUMP) {
+                    add_tile_pump(&dv, cx, cy, h, (th & 1u) ? 1 : 0);
+                } else if (st == MK_TSTYLE_SANDBAG_WALL) {
+                    int ew = (le || lw) ? 1 : ((ln || ls) ? 0 : ((th & 1u) ? 1 : 0));
+                    add_tile_sandbag_wall(&dv, cx, cy, h, ew);
+                } else if (st == MK_TSTYLE_PALLET) {
+                    add_tile_pallet(&dv, cx, cy, h, th, cr, cg, cb);
+                } else if (st == MK_TSTYLE_STEAM_VALVE) {
+                    add_tile_steam_valve(&dv, cx, cy, h);
+                } else if (st == MK_TSTYLE_FORGE_MACH) {
+                    add_tile_forge_mach(&dv, cx, cy, h, th);
+                } else if (st == MK_TSTYLE_STALL) {
+                    int sn = is_style_neighbor(r, w, (int32_t)tx, (int32_t)ty + 1, h, MK_TILE_LOW_COVER, MK_TSTYLE_STALL);
+                    int ss = is_style_neighbor(r, w, (int32_t)tx, (int32_t)ty - 1, h, MK_TILE_LOW_COVER, MK_TSTYLE_STALL);
+                    int se = is_style_neighbor(r, w, (int32_t)tx + 1, (int32_t)ty, h, MK_TILE_LOW_COVER, MK_TSTYLE_STALL);
+                    int sw = is_style_neighbor(r, w, (int32_t)tx - 1, (int32_t)ty, h, MK_TILE_LOW_COVER, MK_TSTYLE_STALL);
+                    add_tile_stall(&dv, cx, cy, h, sn, ss, se, sw, cr, cg, cb);
+                } else if (st == MK_TSTYLE_SALVAGE) {
+                    add_tile_salvage(&dv, cx, cy, h);
+                } else if (st == MK_TSTYLE_BLAST_SHIELD) {
+                    add_tile_blast_shield(&dv, cx, cy, h, (ln || ls) ? 1 : 0);
+                } else if (st == MK_TSTYLE_CONTAINER) {
+                    int cn = is_style_neighbor(r, w, (int32_t)tx, (int32_t)ty + 1, h, MK_TILE_LOW_COVER, MK_TSTYLE_CONTAINER);
+                    int cs = is_style_neighbor(r, w, (int32_t)tx, (int32_t)ty - 1, h, MK_TILE_LOW_COVER, MK_TSTYLE_CONTAINER);
+                    int ce = is_style_neighbor(r, w, (int32_t)tx + 1, (int32_t)ty, h, MK_TILE_LOW_COVER, MK_TSTYLE_CONTAINER);
+                    int cw = is_style_neighbor(r, w, (int32_t)tx - 1, (int32_t)ty, h, MK_TILE_LOW_COVER, MK_TSTYLE_CONTAINER);
+                    add_tile_container(&dv, x0, y0, x1, y1, h, 1.12f, cr, cg, cb, cn, cs, ce, cw);
+                } else if ((le || lw) && (ln || ls)) {
+                    /* AUTO multi-tile 2D low-cover cluster -> unified corrugated cargo container (no mini-cubicle grid!) */
+                    int cn = (mk_get_tile(w, (int32_t)tx, (int32_t)ty + 1) & MK_TILE_LOW_COVER) != 0u;
+                    int cs = (mk_get_tile(w, (int32_t)tx, (int32_t)ty - 1) & MK_TILE_LOW_COVER) != 0u;
+                    int ce = (mk_get_tile(w, (int32_t)tx + 1, (int32_t)ty) & MK_TILE_LOW_COVER) != 0u;
+                    int cw = (mk_get_tile(w, (int32_t)tx - 1, (int32_t)ty) & MK_TILE_LOW_COVER) != 0u;
+                    add_tile_container(&dv, x0, y0, x1, y1, h, 0.96f, cr, cg, cb, cn, cs, ce, cw);
                 } else if ((le || lw) && !(ln || ls)) {
-                    /* Linked E/W concrete/steel jersey barricade */
+                    /* Linked E/W concrete/steel tactical jersey barricade */
                     add_box_ao(&dv, cx, cy, h, 1.00f, 0.56f, 0.78f, cr, cg, cb, 1.12f, 0.62f, 0.60f);
                     add_box(&dv, cx, cy, h + 0.78f, 1.00f, 0.44f, 0.14f, fminf(1.0f, cr * 1.14f), fminf(1.0f, cg * 1.14f), fminf(1.0f, cb * 1.14f), 1.06f, 0.72f);
                     add_box(&dv, cx, cy, h, 1.00f, 0.68f, 0.16f, cr * 0.50f, cg * 0.50f, cb * 0.52f, 1.0f, 0.78f);
                 } else if ((ln || ls) && !(le || lw)) {
-                    /* Linked N/S concrete/steel jersey barricade */
+                    /* Linked N/S concrete/steel tactical jersey barricade */
                     add_box_ao(&dv, cx, cy, h, 0.56f, 1.00f, 0.78f, cr, cg, cb, 1.12f, 0.62f, 0.60f);
                     add_box(&dv, cx, cy, h + 0.78f, 0.44f, 1.00f, 0.14f, fminf(1.0f, cr * 1.14f), fminf(1.0f, cg * 1.14f), fminf(1.0f, cb * 1.14f), 1.06f, 0.72f);
                     add_box(&dv, cx, cy, h, 0.68f, 1.00f, 0.16f, cr * 0.50f, cg * 0.50f, cb * 0.52f, 1.0f, 0.78f);
                 } else {
-                    /* Varied industrial shipping crate (alternating orientation, pallet base, iron straps) */
-                    float sx = (th & 1u) ? 0.66f : 0.88f;
-                    float sy = (th & 1u) ? 0.88f : 0.66f;
-                    float sz = (th & 2u) ? 0.86f : 0.74f;
-                    add_box(&dv, cx, cy, h, sx + 0.06f, sy + 0.06f, 0.10f, cr * 0.42f, cg * 0.40f, cb * 0.38f, 1.0f, 0.76f);
-                    add_box_ao(&dv, cx, cy, h + 0.10f, sx, sy, sz - 0.10f, cr, cg, cb, 1.14f, 0.64f, 0.64f);
-                    add_box(&dv, cx, cy, h + sz, sx + 0.04f, sy + 0.04f, 0.11f,
-                            fminf(1.0f, cr * 1.15f), fminf(1.0f, cg * 1.15f), fminf(1.0f, cb * 1.15f), 1.08f, 0.72f);
-                    add_box(&dv, cx, cy, h + sz * 0.44f, sx + 0.03f, sy + 0.03f, 0.10f,
-                            cr * 0.38f, cg * 0.40f, cb * 0.44f, 1.02f, 0.78f);
+                    /* Default AUTO single low-cover -> realistic slatted cargo pallet instead of beehive cubicle */
+                    add_tile_pallet(&dv, cx, cy, h, th, cr, cg, cb);
                 }
             }
         }
@@ -2511,11 +3386,11 @@ static const char *MK_INST_ANIM_GLSL_A =
 " vec3 A=mix(idleA, walkA, walkW);\n"
 " float P=mix(0.0, fp*uDir.x, walkW);\n"
 " if(crW>0.01){\n"
-"  vec3 crA=(side>0.0)?vec3(0.165,yH+0.025,0.080):vec3(-0.245,-yH-0.015,0.105);\n"
-"  A=mix(A,crA,crW); P=mix(P,(side>0.0)?0.0:0.72,crW);\n"
+"  vec3 crA=(side>0.0)?vec3(0.185,yH+0.024,0.080):vec3(-0.275,-yH-0.015,0.105);\n"
+"  A=mix(A,crA,crW); P=mix(P,(side>0.0)?0.0:0.74,crW);\n"
 " }\n"
 " if(dshW>0.01){\n"
-"  vec3 daA=(side>0.0)?vec3(0.24,yH,0.11):vec3(-0.28,-yH,0.13);\n"
+"  vec3 daA=(side>0.0)?vec3(0.26,yH,0.11):vec3(-0.30,-yH,0.13);\n"
 "  A=mix(A,daA,dshW); P=mix(P,(side>0.0)?-0.18:0.42,dshW);\n"
 " }\n"
 " return vec4(A,P);\n"
@@ -2523,8 +3398,8 @@ static const char *MK_INST_ANIM_GLSL_A =
 "void mkLegIK(int sub, float side, float yH, vec3 H, vec4 At, float strfW, float crW, inout vec3 p, inout vec3 n){\n"
 " vec3 A=At.xyz; float fP=At.w;\n"
 " vec3 v=A-H; float vl=max(length(v),1e-4); vec3 dir=v/vl;\n"
-" float d=clamp(vl,0.10,0.634); vec3 Ae=H+dir*d;\n"
-" float h=sqrt(max(0.1024-0.25*d*d,0.0));\n"
+" float d=clamp(vl,0.12,0.752); vec3 Ae=H+dir*d;\n"
+" float h=sqrt(max(0.1444-0.25*d*d,0.0));\n"
 " vec3 pole=normalize(vec3(1.0, side*(0.13+0.12*strfW+0.10*crW), 0.05));\n"
 " vec3 pp=pole-dir*dot(pole,dir); float pl=length(pp);\n"
 " pp=(pl>1e-4)?(pp/pl):vec3(1.0,0.0,0.0);\n"
@@ -2535,7 +3410,7 @@ static const char *MK_INST_ANIM_GLSL_A =
 "  p.z=max(p.z,0.002);\n"
 " }else{\n"
 "  vec3 P0=(sub==0)?H:K; vec3 P1=(sub==0)?K:Ae;\n"
-"  vec3 Pb=(sub==0)?vec3(0.0,side*yH,0.720):vec3(0.0,side*yH,0.400);\n"
+"  vec3 Pb=(sub==0)?vec3(0.0,side*yH,0.840):vec3(0.0,side*yH,0.460);\n"
 "  vec3 ez=normalize(P0-P1); vec3 ey=normalize(cross(ez,pp)); vec3 ex=cross(ey,ez);\n"
 "  vec3 rel=p-Pb;\n"
 "  p=P0+ex*rel.x+ey*rel.y+ez*rel.z;\n"
@@ -2543,22 +3418,23 @@ static const char *MK_INST_ANIM_GLSL_A =
 " }\n"
 "}\n";
 
-/* Detail-preserving character palette: armor takes the team hue while dark
- * suits, natural heads, weapons, visors and bright trim keep their own color. */
+/* Detail-preserving character palette: armor/jackets take the team hue while skin,
+ * hair, leather gear, boots, hats, weapons, and visors preserve natural material color. */
 static const char *MK_INST_PALETTE_GLSL =
 "vec3 mkDetailTint(vec3 base, vec3 tint, int mid, vec3 localPos, vec4 joint){\n"
 " float peak=max(tint.r,max(tint.g,tint.b));\n"
 " vec3 hue=tint/max(peak,0.001);\n"
-" vec3 accent=mix(vec3(1.0)-hue,vec3(0.62,0.64,0.68),0.28);\n"
+" vec3 accent=mix(hue*0.72,vec3(0.54,0.56,0.60),0.68);\n"
 " float lum=dot(base,vec3(0.299,0.587,0.114));\n"
-" float secondary=smoothstep(0.24,0.34,lum)*(1.0-smoothstep(0.42,0.58,lum));\n"
+" float secondary=smoothstep(0.24,0.34,lum)*(1.0-smoothstep(0.42,0.56,lum));\n"
 " if(mid==7||mid==8)secondary=0.0;\n"
-" vec3 paint=mix(hue,accent,secondary*0.72);\n"
-" float w=mix(0.16,0.78,smoothstep(0.20,0.60,lum));\n"
+" vec3 paint=mix(hue,accent,secondary*0.42);\n"
+" float w=mix(0.14,0.76,smoothstep(0.20,0.58,lum));\n"
 " w*=1.0-0.94*smoothstep(0.66,0.80,lum);\n"
-" if(mid==13||mid==14||mid==15){if(localPos.z>1.18)w=0.035;}\n"
 " int bone=int(joint.x*255.0+0.5);\n"
-" if(bone==14)w=0.045;\n"
+" int jFlg=int(joint.w*255.0+0.5);\n"
+" int keepNat=(jFlg/4)-(jFlg/8)*2;\n"
+" if(bone==14||keepNat==1||((mid==13||mid==14||mid==15)&&(bone==3||localPos.z>1.36)))w=0.03;\n"
 " return base*mix(vec3(1.0),paint,clamp(w,0.0,1.0));\n"
 "}\n";
 
@@ -2567,6 +3443,7 @@ static const char *MK_INST_ANIM_GLSL_B =
 " int bone=int(aJoint.x*255.0+0.5);\n"
 " if(bone==0)return;\n"
 " float segT=aJoint.y; int jFlg=int(aJoint.w*255.0+0.5);\n"
+" int isArm=jFlg-(jFlg/2)*2;\n"
 " float twist=(aInstAnim2.x*255.0-128.0)*0.012368475;\n"
 " float mAng=(aInstAnim2.y*255.0-128.0)*0.024736950;\n"
 " highp float b2=floor(aInstAnim2.z*255.0+0.5);\n"
@@ -2592,8 +3469,8 @@ static const char *MK_INST_ANIM_GLSL_B =
 " float Lc=0.76+strideQ*0.04; float duty=0.56-strideQ*0.0106667;\n"
 " vec2 uDir=vec2(cos(mAng),sin(mAng));\n"
 " float sPh=sin(ph), cPh=cos(ph), c2Ph=cos(ph*2.0);\n"
-" float yH=(mid==2)?0.155:0.130;\n"
-" float pelZ=-0.024-0.032*walkW-0.022*runW+mix(-0.025,0.038,runW)*c2Ph*walkW-0.26*crW-0.16*dshW;\n"
+" float yH=(mid==2)?0.130:0.116;\n"
+" float pelZ=-0.024-0.032*walkW-0.024*runW+mix(-0.026,0.040,runW)*c2Ph*walkW-0.31*crW-0.18*dshW;\n"
 " float pelY=sPh*(0.026*walkW*(1.0-0.55*runW)*(1.0-0.6*strfW))+sPh*0.010*(1.0-walkW)*(1.0-crW);\n"
 " float pelX=0.02*walkW+0.04*runW+0.05*crW+0.12*dshW;\n"
 " float fwdF=clamp(abs(uDir.x),0.2,1.0);\n"
@@ -2605,9 +3482,7 @@ static const char *MK_INST_ANIM_GLSL_B =
 " float wPitch=0.30*(1.0-cbtW)*(1.0-walkW)+0.05*cbtW*(1.0-walkW)+(0.22-0.11*runW)*walkW*(1.0-aimLock);\n"
 " float wYaw=0.26*(1.0-cbtW)*(1.0-walkW)+0.11*cbtW*(1.0-walkW)+(0.22+0.24*runW+0.10*cPh*runW)*walkW*(1.0-aimLock);\n"
 " vec3 wOff=vec3(-0.02*(1.0-cbtW)+0.02*aimLock, 0.04*(1.0-cbtW)*(1.0-aimLock)+0.04*runW*(1.0-aimLock), -0.06*(1.0-cbtW)*(1.0-aimLock)+0.02*crW);\n"
-" float thrArm=0.0, thrRel=0.0, healK=0.0, melK=0.0;\n";
-
-static const char *MK_INST_ANIM_GLSL_B2 =
+" float thrArm=0.0, thrRel=0.0, healK=0.0, melK=0.0;\n"
 " if(clip==0&&walkW<0.1){hYaw=sin(ph*0.5)*0.15; clipYaw=cPh*0.03;}\n"
 " else if(clip==6){uPitch=-0.07; hPitch=0.12; wPitch=0.0; wYaw=0.0; wOff=vec3(0.02,0.0,0.03);}\n"
 " else if(clip==8){uPitch=0.14; hRoll=-0.09; hPitch=0.07; wPitch=0.0; wYaw=0.0; wOff=vec3(0.03,0.01,0.05);}\n"
@@ -2617,7 +3492,9 @@ static const char *MK_INST_ANIM_GLSL_B2 =
 "  uPitch=0.15-0.09*k; clipYaw=-0.06*k; wPitch=-0.13*k; wYaw=0.0; wOff=vec3(0.03-0.07*k,0.01,0.05+0.02*k);}\n"
 " else if(clip==11){float t=actT;\n"
 "  float w=(t<0.30)?(-t/0.30):((t<0.58)?mix(-1.0,1.0,(t-0.30)/0.28):mix(1.0,0.0,(t-0.58)/0.42));\n"
-"  melK=w; clipYaw=0.78*w; uPitch+=0.22*w; wOff.x+=max(0.0,w)*0.18;}\n"
+"  melK=w; clipYaw=0.78*w; uPitch+=0.22*w; wOff.x+=max(0.0,w)*0.18;}\n";
+
+static const char *MK_INST_ANIM_GLSL_B2 =
 " else if(clip==12){float t=actT;\n"
 "  if(t<0.38){float u=t/0.38; thrArm=2.25*u; thrRel=-1.10*u; clipYaw=-0.52*u; uPitch-=0.14*u;}\n"
 "  else if(t<0.62){float u=(t-0.38)/0.24; thrArm=mix(2.25,4.95,u); thrRel=mix(-1.10,-0.25,u); clipYaw=mix(-0.52,0.58,u); uPitch+=mix(-0.14,0.24,u);}\n"
@@ -2632,18 +3509,18 @@ static const char *MK_INST_ANIM_GLSL_B2 =
 " if(bone>=4&&bone<=9){\n"
 "  float side=(bone<=6)?1.0:-1.0; int sub=(bone<=6)?(bone-4):(bone-7);\n"
 "  float uLeg=fract(g01+((side>0.0)?0.0:0.5));\n"
-"  vec3 H=vec3(0.0,0.0,0.72)+pelOff+mkRVZ(mkRVX(vec3(0.0,side*yH,0.0),pelRoll),pelYaw);\n"
+"  vec3 H=vec3(0.0,0.0,0.840)+pelOff+mkRVZ(mkRVX(vec3(0.0,side*yH,0.0),pelRoll),pelYaw);\n"
 "  vec4 At=mkFootTgt(uLeg,side,yH,Lc,duty,uDir,walkW,runW,strfW,crW,cbtW,dshW);\n"
 "  mkLegIK(sub,side,yH,H,At,strfW,crW,p,n);\n"
 "  return;\n"
 " }\n"
 " if(bone==1){\n"
-"  mkRotX(p,n,vec3(0.0,0.0,0.72),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.72),pelYaw); p+=pelOff; return;\n"
+"  mkRotX(p,n,vec3(0.0,0.0,0.840),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.840),pelYaw); p+=pelOff; return;\n"
 " }\n"
 " if(bone==15){\n"
 "  float hem=segT*segT; float sd=(p.y>=0.0)?1.0:-1.0;\n"
-"  mkRotX(p,n,vec3(0.0,0.0,0.72),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.72),pelYaw); p+=pelOff;\n"
-"  p.x+=(cPh*0.11*sd*uDir.x-0.05*uDir.x)*walkW*hem-0.14*crW*hem;\n"
+"  mkRotX(p,n,vec3(0.0,0.0,0.840),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.840),pelYaw); p+=pelOff;\n"
+"  p.x+=(cPh*0.12*sd*uDir.x-0.06*uDir.x)*walkW*hem-0.16*crW*hem;\n"
 "  p.y+=(cPh*0.08*sd*uDir.y-0.03*uDir.y)*walkW*hem;\n"
 "  p.z=max(p.z,0.05+0.04*walkW*hem);\n"
 "  return;\n"
@@ -2655,31 +3532,31 @@ static const char *MK_INST_ANIM_GLSL_B2 =
 " }\n"
 " if(bone==3){\n"
 "  float hw=smoothstep(0.05,0.65,segT);\n"
-"  mkRotX(p,n,vec3(0.015,0.0,1.22),hRoll*hw);\n"
-"  mkRotY(p,n,vec3(0.015,0.0,1.22),(hPitch-uPitch*0.42)*hw);\n"
-"  mkRotZ(p,n,vec3(0.015,0.0,1.22),hYaw*hw);\n"
+"  mkRotX(p,n,vec3(0.012,0.0,1.390),hRoll*hw);\n"
+"  mkRotY(p,n,vec3(0.012,0.0,1.390),(hPitch-uPitch*0.42)*hw);\n"
+"  mkRotZ(p,n,vec3(0.012,0.0,1.390),hYaw*hw);\n"
 " }else if(bone>=10&&bone<=14){\n"
 "  float side=(bone==10||bone==11)?1.0:-1.0;\n"
-"  if(jFlg==1&&!(clip==12&&side<0.0)){\n"
+"  if(isArm==1&&!(clip==12&&side<0.0)){\n"
 "   float mS=(mid==14)?0.25:1.0;\n"
 "   float aw=(bone==10||bone==12)?smoothstep(0.05,0.95,segT):1.0;\n"
-"   vec3 wPiv=(mid==14)?vec3(0.05,0.08,1.04):vec3(0.05,-0.07,1.04);\n"
+"   vec3 wPiv=(mid==14)?vec3(0.04,0.07,1.220):vec3(0.04,-0.06,1.220);\n"
 "   mkRotY(p,n,wPiv,wPitch*mS*aw); mkRotZ(p,n,wPiv,wYaw*mS*aw); p+=wOff*(mS*aw);\n"
 "  }else if(bone!=14){\n"
-"   float ySh=(mid==15)?0.265:((mid==2)?0.295:((mid==1)?0.255:0.215));\n"
-"   vec3 shP=vec3(0.015,side*ySh,1.080); vec3 elP=vec3(0.010,side*(ySh+0.020),0.845);\n"
+"   float ySh=(mid==15)?0.214:((mid==2)?0.236:((mid==1)?0.206:((mid==14)?0.175:0.184)));\n"
+"   vec3 shP=vec3(0.012,side*ySh,1.260); vec3 elP=vec3(0.008,side*(ySh+0.022),1.012);\n"
 "   float shA=side*cPh*(0.42+0.56*runW)*walkW*(1.0-0.6*strfW)+0.06*sPh*(1.0-walkW);\n"
 "   float elA=-(0.16+max(0.0,-shA)*0.68+0.78*runW)*walkW-0.12*(1.0-walkW);\n"
-"   if(clip==12&&side<0.0){shA=thrArm; elA=thrRel*((jFlg==1)?0.35:1.0);}\n"
+"   if(clip==12&&side<0.0){shA=thrArm; elA=thrRel*((isArm==1)?0.35:1.0);}\n"
 "   else if(clip==11&&side<0.0){shA=-1.15*max(0.0,melK)+0.65*max(0.0,-melK); elA=-0.65;}\n"
 "   else if(clip==14){shA=-0.82*healK; elA=-0.58*healK;}\n"
 "   if(bone==11||bone==13){mkRotY(p,n,elP,elA);}\n"
 "   mkRotY(p,n,shP,shA);\n"
 "  }\n"
 " }\n"
-" vec3 wP=vec3(0.0,0.0,0.755);\n"
+" vec3 wP=vec3(0.0,0.0,0.890);\n"
 " mkRotX(p,n,wP,uRoll*spT); mkRotY(p,n,wP,uPitch*spT); mkRotZ(p,n,wP,uYaw*spT);\n"
-" mkRotX(p,n,vec3(0.0,0.0,0.72),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.72),pelYaw); p+=pelOff;\n"
+" mkRotX(p,n,vec3(0.0,0.0,0.840),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.840),pelYaw); p+=pelOff;\n"
 "}\n";
 
 static const char *MK_INST_ANIM_GLSL_C =

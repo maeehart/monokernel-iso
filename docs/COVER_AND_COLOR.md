@@ -31,14 +31,30 @@ A long or surrounding wall therefore remains blocked. The successful candidate i
 The old shader computed `aColor * aInstTint.rgb`, which multiplied every material by one saturated color and made characters look monochrome. The shared `mkDetailTint()` vertex helper now:
 
 - Normalizes the requested character hue without darkening the whole mesh.
-- Applies the strongest hue to armor regions.
-- Keeps dark suits, boots, and weapons mostly neutral.
-- Adds a restrained complementary accent to secondary humanoid armor panels.
-- Preserves natural head/skin/hair colors for civilian, medic, and trader meshes.
+- Applies the strongest hue to primary armor plates, jackets, and coats.
+- Uses a harmonious desaturated slate-trim accent on secondary panels instead of complementary color bands.
+- Preserves natural material color on any vertex tagged with `aJoint.w` bit 2 (`flags |= 4u`), including skin, hair, bare hands, boots, leather belts/holsters/satchels, hats, and packs.
 - Preserves weapon/datapad colors and bright visor/trim/emissive details.
 - Leaves creature accent behavior more restrained than humanoid armor.
 
 The helper is shared by generic, Mali G57, Intel UHD, and AMD iGPU vertex paths, so Maskward, Astral Breach, Snowball, and the engine demo all retain material contrast instead of receiving a game-specific color hack.
+
+## Realistic 7.3-head humanoid models
+
+All five humanoid meshes (`MK_MESH_RANGER`, `MK_MESH_ENEMY`, `MK_MESH_CIVILIAN`, `MK_MESH_MEDIC`, `MK_MESH_TRADER`) share an anatomical ~1.68 m adult skeleton (`hip=0.840`, `knee=0.460`, `ankle=0.080`, `L1=L2=0.380 m`, `waist=0.890`, `shoulder=1.260`, `neck=1.390`, `head=1.42..1.66`):
+
+- Sculpted human heads with tapered jaw, chin, nose bridge, brow, eyebrows, recessed eyes, mouth, ears, and layered hair/bun/beard (`add_sculpted_head`).
+- Multi-part combat/work boots with lugged soles and laces, anatomical tapered calf/thigh trousers with strapped kneepads/holsters, and seamless tucked shoulders with no detached ball-joint spheres.
+- Open-front split field trenchcoats and harbor dusters (`add_open_coat_loft`) on Medic and Trader so striding legs and boots remain visible during motion.
+- FAST ballistic helmet + SAPI plate carrier + mag pouches + modern carbine (Ranger) and faceted riot helmet + respirator canisters + ceramic cuirass + breaching pulse rifle (Enemy).
+
+## Architectural cover styles (`MK_TSTYLE_*`)
+
+Games can encode an explicit architectural cover style in the upper alpha byte of `tile_colors[]` using `MK_TILE_RGBA_STYLE(r, g, b, MK_TSTYLE_*)` while remaining 100% backward-compatible (`0xFF = MK_TSTYLE_AUTO`):
+
+- `MK_TSTYLE_BUNK`, `MK_TSTYLE_DRAIN_STASH`, `MK_TSTYLE_PUMP`, `MK_TSTYLE_SANDBAG_WALL`, `MK_TSTYLE_PALLET`, `MK_TSTYLE_STEAM_VALVE`, `MK_TSTYLE_FORGE_MACH`, `MK_TSTYLE_STALL` (paired bazaar awning or standalone wheeled merchant handcart), `MK_TSTYLE_SALVAGE`, `MK_TSTYLE_BLAST_SHIELD`, `MK_TSTYLE_SERVER_RACK`, `MK_TSTYLE_ARCHON_CORE`, `MK_TSTYLE_CONTAINER` (multi-tile unified corrugated steel ISO container), `MK_TSTYLE_PILLAR`, `MK_TSTYLE_BARS`, `MK_TSTYLE_CONSOLE`, `MK_TSTYLE_MEDCHEST`.
+- Under every cover prop, `sample_neighbor_floor_rgb()` inherits the surrounding walkable floor color so props sit naturally on stone/deck instead of glowing colored squares.
+- Even untagged `MK_TSTYLE_AUTO` maps automatically upgrade standalone low-cover tiles to slatted cargo pallets, 2D low-cover clusters to unified corrugated containers, and isolated full-cover columns to steel-flanged pillars.
 
 ## Verification
 

@@ -74,6 +74,33 @@ enum {
     MK_COVER_SOUTH = 1u << 3
 };
 
+/* Architectural cover/tile style encoded in the upper byte (alpha) of tile_colors[].
+ * 0x00 = unset/default; 0xFF = AUTO (100% backward-compatible for existing games). */
+enum {
+    MK_TSTYLE_AUTO         = 0xFF,
+    MK_TSTYLE_BARS         = 0xFE, /* Iron prison bars / security rail */
+    MK_TSTYLE_CONSOLE      = 0xFD, /* Angled industrial CRT terminal workstation */
+    MK_TSTYLE_MEDCHEST     = 0xFC, /* Medical supply trauma chest with white cross */
+    MK_TSTYLE_BUNK         = 0xFB, /* Steel-framed detention bunk / cot */
+    MK_TSTYLE_DRAIN_STASH  = 0xFA, /* Recessed iron floor drain grate + damp breaker box */
+    MK_TSTYLE_PUMP         = 0xF9, /* Horizontal cistern water pump / pressure tank */
+    MK_TSTYLE_SANDBAG_WALL = 0xF8, /* Concrete jersey barrier topped with stacked sandbags */
+    MK_TSTYLE_PALLET       = 0xF7, /* Slatted timber harbor pallet with strapped cargo */
+    MK_TSTYLE_STEAM_VALVE  = 0xF6, /* Vertical riveted steam pipe manifold & spoked red valve */
+    MK_TSTYLE_FORGE_MACH   = 0xF5, /* Riveted foundry furnace / transformer cooling housing */
+    MK_TSTYLE_STALL        = 0xF4, /* Connected bazaar counter/canopy or merchant handcart */
+    MK_TSTYLE_SALVAGE      = 0xF3, /* Open steel salvage battery-cell rack */
+    MK_TSTYLE_BLAST_SHIELD = 0xF2, /* Sloped flight-deck armored jet-blast deflector */
+    MK_TSTYLE_SERVER_RACK  = 0xF1, /* Archive mainframe server cabinet with glowing blade bays */
+    MK_TSTYLE_ARCHON_CORE  = 0xF0, /* Sculpted octagonal Archon mainframe crystal spire */
+    MK_TSTYLE_CONTAINER    = 0xEF, /* Unified corrugated steel ISO shipping container */
+    MK_TSTYLE_PILLAR       = 0xEE  /* Structural concrete column with recessed steel H-beams */
+};
+
+#define MK_TILE_RGBA_STYLE(r, g, b, style) \
+    (((uint32_t)(style) << 24) | ((uint32_t)((b) & 0xFFu) << 16) | \
+     ((uint32_t)((g) & 0xFFu) << 8) | (uint32_t)((r) & 0xFFu))
+
 /* ---- Procedural 3D mesh IDs (unified mega VBO/IBO) ---- */
 enum {
     MK_MESH_BOX         = 0,
