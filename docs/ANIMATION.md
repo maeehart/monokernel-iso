@@ -4,12 +4,17 @@ The engine has one procedural animation controller for both `MK_World` entities 
 
 ## Capabilities
 
-- Two-bone analytical leg IK with grounded feet and scale-aware stride length.
+- Two-bone analytical leg IK (`mkLegIK`) with grounded feet and scale-aware stride length.
+- Two-bone analytical arm IK (`mkArmIK`) keeping shoulders rigidly anchored to the clavicle while hands stay locked on weapon grips/tablets across idle, aim, fire, crouch, and vault poses.
+- Dense lumbar-to-thorax spine lofting with rigid upper-thorax bone weighting so ribcages, armor plates, backpacks, pauldrons, and arms rotate as one inseparable unit even under large aim twists.
 - Distance-locked gait phase: `gait_phase += distance / (stride_cycle * visual_scale)`.
 - Walk, jog, sprint, strafe, and backpedal selection from actual displacement and aim direction.
 - Independent lower-body heading and upper-body aim, including a standing aim deadzone and step-pivot outside it.
-- Smooth crouch/cover blending and automatic damage flinch.
-- Sixteen clips: calm idle, combat idle, walk, jog, sprint, strafe, backpedal, crouch, aim, snap fire, burst fire, melee, throw, flinch, heal/use, and dash.
+- Deep cover crouch (`MK_ANIM_CROUCH`), crouched combat locomotion (`action2 == 1` on walk/jog/sprint/strafe/backpedal/aim/fire clips so units move low while tracking threats), and automatic damage flinch.
+- Eighteen clips: calm idle, combat idle, walk, jog, sprint, strafe, backpedal, crouch, aim, snap fire, burst fire, melee, throw, flinch, heal/use, plus three acrobatic clips sharing wire `clip == 15` via `action2`:
+  - `MK_ANIM_DASH` (`action2 == 3`): headfirst flying dive -> 360° diagonal judo ukemi shoulder roll -> crouched recovery.
+  - `MK_ANIM_DIVE_COVER` (`16`, `action2 == 1`): headfirst leap straight into a deep cover crouch.
+  - `MK_ANIM_VAULT` (`17`, `action2 == 2`): one-hand athletic parkour vault over waist-high `MK_TILE_VAULTABLE` cover (`mk_can_vault_between()` / `mk_find_path()`).
 - Explicit one-shot triggers for game actions and clean pose reset for teleports, save loads, and entity-pool reuse.
 - Standalone `MK_AnimState` API for games whose characters are rendered through `mk_renderer_set_overlay()` rather than emitted by `MK_World`.
 
@@ -23,7 +28,13 @@ This is procedural low-poly animation, not motion capture. “Zero slip” refer
 mk_anim_set_aim(&world, unit_id, target_yaw);
 mk_anim_set_stance(&world, unit_id, MK_STANCE_COMBAT);
 mk_anim_trigger(&world, unit_id, MK_ANIM_FIRE_SNAP, 0.24f);
+/* Acrobatic transitions: */
+mk_anim_trigger(&world, unit_id, MK_ANIM_DASH, 0.46f);       /* headfirst ukemi roll */
+mk_anim_trigger(&world, unit_id, MK_ANIM_DIVE_COVER, 0.40f); /* headfirst dive into cover */
+mk_anim_trigger(&world, unit_id, MK_ANIM_VAULT, 0.44f);      /* parkour vault over MK_TILE_VAULTABLE cover */
 ```
+
+Mark waist-high obstacles that characters may climb/vault over with `MK_TILE_VAULTABLE | MK_TILE_LOW_COVER` (leaving prison bars, railings, and walls without `MK_TILE_VAULTABLE` so pathfinding never vaults through bars). `mk_find_path()` emits 2-tile cardinal vault edges wherever `mk_can_vault_between()` succeeds.
 
 Use `mk_anim_set_scale()` whenever a game changes a rigged mesh's visual scale. The same scale must be used by the CPU stride calculation and the GPU instance or feet will slide. Use `mk_anim_snap_pose()` after a teleport, save restore, or recycled entity-slot reuse; intentional scale and stance are preserved while transient action, crouch, speed, and gait history are cleared.
 

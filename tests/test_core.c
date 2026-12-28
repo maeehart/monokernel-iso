@@ -680,6 +680,85 @@ static int test_standalone_animation_state(void) {
     return 0;
 }
 
+static int test_crouch_combat_dive_and_vault(void) {
+    MK_Config cfg = { 16u, 16u, 16u, 8u, 8u, 2.0f, 32u, MK_MODE_TACTICAL };
+    size_t req = mk_required_bytes(&cfg, 0);
+    void *mem = malloc(req);
+    MK_World w;
+    uint32_t u;
+    int32_t path[64];
+    float cost = 0.0f;
+    uint32_t steps;
+    CHECK(mem != NULL, "alloc failed");
+    CHECK(mk_world_init(&w, &cfg, mem, req, 0) != 0, "world init failed");
+
+    /* 1. Deep cover crouch when in MK_STANCE_COMBAT behind low cover */
+    u = mk_spawn_entity(&w, 4.5f, 4.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.35f, 100.0f, 20.0f,
+                        MK_TEAM_SQUAD, MK_ENT_HAS_VISION | MK_ENT_IN_COVER, MK_MESH_RANGER, 0u);
+    mk_anim_set_stance(&w, u, MK_STANCE_COMBAT);
+    for (int i = 0; i < 20; ++i) mk_anim_update_all(&w, 0.05f);
+    CHECK(w.anim[u].active_clip == MK_ANIM_CROUCH && w.anim[u].crouch_w > 0.85f,
+          "combat unit behind low cover must hunker into deep cover crouch");
+
+    /* 2. Crouched combat movement while minding enemies (aim perpendicular to travel) */
+    w.flags[u] &= (uint8_t)~MK_ENT_IN_COVER;
+    for (int i = 0; i < 16; ++i) {
+        w.px[u] += 0.14f; /* Move east at 2.8 m/s while aiming north */
+        mk_anim_set_aim(&w, u, MK_PI_F * 0.5f);
+        mk_anim_update_all(&w, 0.05f);
+    }
+    CHECK(w.anim[u].active_clip == MK_ANIM_STRAFE && w.anim[u].crouch_w > 0.60f,
+          "moving in combat stance must stay crouched while tracking enemy aim");
+    CHECK(((w.anim[u].packed_h >> 14) & 3u) == 1u,
+          "crouched combat movement must pack crouch bit (act=1) into height_q8");
+
+    /* 3. Acrobatic clip packing: Ukemi dive (act=3), Dive-to-cover (act=1), Vault (act=2) */
+    mk_anim_trigger(&w, u, MK_ANIM_DASH, 0.45f);
+    mk_anim_update_all(&w, 0.05f);
+    CHECK(w.anim[u].active_clip == MK_ANIM_DASH && ((w.anim[u].packed_h >> 14) & 3u) == 3u &&
+          ((w.anim[u].packed_ext >> 16) & 15u) == MK_ANIM_DASH,
+          "MK_ANIM_DASH must pack as full headfirst dive + ukemi roll (wire clip=15, act=3)");
+
+    w.flags[u] |= MK_ENT_IN_COVER;
+    mk_anim_trigger(&w, u, MK_ANIM_DIVE_COVER, 0.40f);
+    mk_anim_update_all(&w, 0.05f);
+    CHECK(w.anim[u].active_clip == MK_ANIM_DIVE_COVER && ((w.anim[u].packed_h >> 14) & 3u) == 1u &&
+          ((w.anim[u].packed_ext >> 16) & 15u) == MK_ANIM_DASH,
+          "MK_ANIM_DIVE_COVER must pack as dive-into-cover (wire clip=15, act=1)");
+    for (int i = 0; i < 10; ++i) mk_anim_update_all(&w, 0.05f);
+    CHECK(w.anim[u].active_clip == MK_ANIM_CROUCH && w.anim[u].crouch_w >= 0.90f,
+          "finishing MK_ANIM_DIVE_COVER must land seamlessly in deep cover crouch");
+
+    mk_anim_trigger(&w, u, MK_ANIM_VAULT, 0.42f);
+    mk_anim_update_all(&w, 0.05f);
+    CHECK(w.anim[u].active_clip == MK_ANIM_VAULT && ((w.anim[u].packed_h >> 14) & 3u) == 2u &&
+          ((w.anim[u].packed_ext >> 16) & 15u) == MK_ANIM_DASH,
+          "MK_ANIM_VAULT must pack as low-cover vault (wire clip=15, act=2)");
+
+    /* 4. Vault-over-low-cover pathfinding vs non-vaultable prison bars & full walls */
+    for (uint32_t y = 0u; y < 16u; ++y) {
+        mk_set_tile(&w, 8u, y, MK_TILE_HIGH_COVER);
+    }
+    /* Non-vaultable low cover (e.g. locked cell bars) MUST block pathfinding */
+    mk_set_tile(&w, 8u, 6u, MK_TILE_LOW_COVER);
+    CHECK(mk_can_vault_between(&w, 7, 6, 9, 6) == 0, "non-vaultable low cover must not be vaultable");
+    steps = mk_find_path(&w, 6, 6, 10, 6, path, 32u, &cost);
+    CHECK(steps == 0u, "path must stay blocked by non-vaultable cell bars");
+
+    /* Vaultable waist-high cover (sandbags/pallets/crates) permits a 2-tile cardinal vault! */
+    mk_set_tile(&w, 8u, 6u, (uint8_t)(MK_TILE_LOW_COVER | MK_TILE_VAULTABLE));
+    CHECK(mk_can_vault_between(&w, 7, 6, 9, 6) == 1, "MK_TILE_VAULTABLE low cover must allow cardinal vault");
+    CHECK(mk_can_vault_between(&w, 7, 5, 9, 5) == 0, "high cover wall must never be vaultable");
+    steps = mk_find_path(&w, 6, 6, 10, 6, path, 32u, &cost);
+    CHECK(steps == 3u && path[0] == 7 && path[1] == 6 && path[2] == 9 && path[3] == 6 &&
+          path[4] == 10 && path[5] == 6,
+          "mk_find_path must step to cover edge, vault 2 tiles directly over it, and continue");
+    CHECK(cost > 4.0f && cost < 4.3f, "vault path cost must be 1.0 + 2.15 + 1.0 = 4.15");
+
+    free(mem);
+    return 0;
+}
+
 int main(void) {
     if (test_struct_packing_and_arena() != 0) return 1;
     if (test_3d_camera_orbit_frustum_and_pick() != 0) return 1;
@@ -692,6 +771,7 @@ int main(void) {
     if (test_projectile_ownership_and_reveal() != 0) return 1;
     if (test_biomechanical_animation() != 0) return 1;
     if (test_standalone_animation_state() != 0) return 1;
-    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay, projectile ownership/reveal, biomechanical zero-slip animation, standalone overlay rig)\n");
+    if (test_crouch_combat_dive_and_vault() != 0) return 1;
+    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay, projectile ownership/reveal, biomechanical zero-slip animation, standalone overlay rig, cover crouch, ukemi dive & vault)\n");
     return 0;
 }

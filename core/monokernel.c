@@ -761,9 +761,10 @@ void mk_anim_state_set_scale(MK_AnimState *a, float scale) {
 
 void mk_anim_state_trigger(MK_AnimState *a, uint8_t clip_id, float duration_sec) {
     if (!a || duration_sec <= 0.0f) return;
-    /* Do not let minor flinch overwrite active melee/dash/fire/throw. */
+    /* Do not let minor flinch overwrite active melee/dash/dive/vault/fire/throw. */
     if (clip_id == MK_ANIM_FLINCH &&
-        (a->action_clip == MK_ANIM_DASH || a->action_clip == MK_ANIM_MELEE ||
+        (a->action_clip == MK_ANIM_DASH || a->action_clip == MK_ANIM_DIVE_COVER ||
+         a->action_clip == MK_ANIM_VAULT || a->action_clip == MK_ANIM_MELEE ||
          a->action_clip == MK_ANIM_FIRE_SNAP || a->action_clip == MK_ANIM_FIRE_BURST ||
          a->action_clip == MK_ANIM_THROW)) {
         return;
@@ -823,7 +824,7 @@ void mk_anim_snap_pose(MK_World *w, uint32_t id) {
 
 void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t fl,
                           float px, float py, float hp, float yaw_rad, float dt) {
-        int is_hum, is_cre;
+        int is_hum, is_cre, is_acrobatic;
         float dx, dy, ds, inst_spd, prev_spd, aim, sc;
         float pivot_w = 0.0f, act_t01 = 0.0f;
         uint8_t clip = MK_ANIM_IDLE_CALM;
@@ -903,6 +904,7 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
         if (a->action_clip != 0u) {
             a->action_t += dt;
             if (a->action_t >= a->action_dur) {
+                if (a->action_clip == MK_ANIM_DIVE_COVER) a->crouch_w = 1.0f;
                 a->action_clip = 0u;
                 a->action_t    = 0.0f;
                 a->action_dur  = 0.0f;
@@ -936,8 +938,20 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             return;
         }
 
+        is_acrobatic = (a->action_clip == MK_ANIM_DASH ||
+                        a->action_clip == MK_ANIM_DIVE_COVER ||
+                        a->action_clip == MK_ANIM_VAULT) ? 1 : 0;
+
         /* ---- Humanoid Biomechanics: Independent Lower-Body Gait + Upper-Body Aim ---- */
-        if (a->move_speed > 0.16f) {
+        if (is_acrobatic) {
+            /* Headfirst dive, ukemi roll, and vault ALWAYS orient body headfirst along travel vector! */
+            float travel_yaw = (ds > 0.001f || a->move_speed > 0.15f) ? a->move_yaw : yaw_rad;
+            a->legs_yaw    = mk_wrap_pi(a->legs_yaw + mk_wrap_pi(travel_yaw - a->legs_yaw) * clampf(dt * 28.0f, 0.0f, 1.0f));
+            a->move_angle  = 0.0f;
+            a->torso_twist = (act_t01 > 0.72f)
+                ? clampf(mk_wrap_pi(aim - a->legs_yaw) * ((act_t01 - 0.72f) / 0.28f), -1.45f, 1.45f)
+                : 0.0f;
+        } else if (a->move_speed > 0.16f) {
             float diff = mk_wrap_pi(a->move_yaw - aim);
             float adiff = fabsf(diff);
             float legs_tgt, legs_rate;
@@ -954,8 +968,9 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
                 legs_tgt  = aim;
                 legs_rate = 12.0f;
             }
-            a->legs_yaw   = mk_wrap_pi(a->legs_yaw + mk_wrap_pi(legs_tgt - a->legs_yaw) * clampf(dt * legs_rate, 0.0f, 1.0f));
-            a->move_angle = mk_wrap_pi(a->move_yaw - a->legs_yaw);
+            a->legs_yaw    = mk_wrap_pi(a->legs_yaw + mk_wrap_pi(legs_tgt - a->legs_yaw) * clampf(dt * legs_rate, 0.0f, 1.0f));
+            a->move_angle  = mk_wrap_pi(a->move_yaw - a->legs_yaw);
+            a->torso_twist = clampf(mk_wrap_pi(aim - a->legs_yaw), -1.45f, 1.45f);
         } else {
             /* Standing idle: torso tracks aim within +/-41 deg deadzone; beyond that, boots step-pivot! */
             float tw = mk_wrap_pi(aim - a->legs_yaw);
@@ -966,9 +981,9 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
                 a->gait_phase = fmodf(a->gait_phase + fabsf(step_a) * 0.24f, 1.0f);
                 pivot_w       = clampf((atw - 0.65f) / 0.55f, 0.0f, 1.0f);
             }
-            a->move_angle = 0.0f;
+            a->move_angle  = 0.0f;
+            a->torso_twist = clampf(mk_wrap_pi(aim - a->legs_yaw), -1.45f, 1.45f);
         }
-        a->torso_twist = clampf(mk_wrap_pi(aim - a->legs_yaw), -1.45f, 1.45f);
 
         /* Distance-locked zero-slip stride quantization: CPU & GPU use the EXACT same L_cycle! */
         {
@@ -981,25 +996,37 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             if (sq < 0) sq = 0; else if (sq > 15) sq = 15;
             a->stride_q = (uint8_t)sq;
             L_cycle = mk_anim_stride_cycle(a->stride_q) * sc;
-            if (ds > 1e-5f) {
+            if (ds > 1e-5f && !is_acrobatic) {
                 a->gait_phase = fmodf(a->gait_phase + ds / L_cycle, 1.0f);
                 if (a->gait_phase < 0.0f) a->gait_phase += 1.0f;
             }
         }
 
-        /* Smooth crouch / cover blend */
+        /* Smooth tactical crouch / cover blend (deep under cover AND crouched during battle movement!) */
         {
             float c_goal = 0.0f;
-            if (a->stance == MK_STANCE_CROUCH && a->move_speed < 0.35f) c_goal = 1.0f;
-            else if (a->stance == MK_STANCE_COMBAT && (fl & MK_ENT_IN_COVER) && a->move_speed < 0.25f) c_goal = 0.42f;
-            a->crouch_w += (c_goal - a->crouch_w) * clampf(dt * 10.0f, 0.0f, 1.0f);
+            int in_cov = (fl & MK_ENT_IN_COVER) ? 1 : 0;
+            int full_cov = (fl & MK_ENT_FULL_COVER) ? 1 : 0;
+            if (a->stance == MK_STANCE_CROUCH) {
+                c_goal = (a->move_speed < 0.35f) ? 1.0f : 0.86f;
+            } else if (a->stance == MK_STANCE_COMBAT) {
+                if (a->move_speed >= 0.16f) {
+                    c_goal = 0.76f; /* Crouched combat stalk during firefights */
+                } else if (in_cov) {
+                    c_goal = full_cov ? 0.78f : 0.98f; /* Deep hunker beneath low cover */
+                }
+            } else if (a->stance == MK_STANCE_AIM) {
+                if (in_cov) c_goal = full_cov ? 0.52f : 0.72f; /* Crouched cover peek-aim */
+                else if (a->move_speed >= 0.16f) c_goal = 0.62f;
+            }
+            a->crouch_w += (c_goal - a->crouch_w) * clampf(dt * 12.0f, 0.0f, 1.0f);
             if (a->crouch_w < 0.01f && c_goal == 0.0f) a->crouch_w = 0.0f;
         }
 
         /* Resolve active clip */
         if (a->action_clip != 0u) {
             clip = a->action_clip;
-        } else if (a->crouch_w > 0.32f && a->move_speed < 0.30f) {
+        } else if (a->crouch_w > 0.32f && a->move_speed < 0.25f && a->stance != MK_STANCE_AIM) {
             clip = MK_ANIM_CROUCH;
             act_t01 = a->crouch_w;
         } else if (a->move_speed > 0.16f) {
@@ -1023,17 +1050,35 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             float amp01;
             float ph_use;
             uint8_t ph8, amp6;
+            uint8_t wire_clip = clip;
 
             if (clip == MK_ANIM_CROUCH) {
                 legacy_act = 1u;
                 amp01 = a->crouch_w;
                 ph_use = a->idle_phase;
             } else if (clip == MK_ANIM_DASH) {
-                legacy_act = 3u;
+                wire_clip  = MK_ANIM_DASH;
+                legacy_act = 3u; /* Full headfirst dive + 360 diagonal ukemi roll + recovery */
+                amp01 = 1.0f;
+                ph_use = a->gait_phase;
+            } else if (clip == MK_ANIM_DIVE_COVER) {
+                wire_clip  = MK_ANIM_DASH;
+                legacy_act = 1u; /* Headfirst dive straight into deep cover crouch */
+                amp01 = 1.0f;
+                ph_use = a->gait_phase;
+            } else if (clip == MK_ANIM_VAULT) {
+                wire_clip  = MK_ANIM_DASH;
+                legacy_act = 2u; /* Athletic one-hand parkour vault over low cover */
                 amp01 = 1.0f;
                 ph_use = a->gait_phase;
             } else {
-                legacy_act = (clip == MK_ANIM_FIRE_SNAP || clip == MK_ANIM_FIRE_BURST) ? 2u : 0u;
+                int crouched_active = (a->crouch_w > 0.34f &&
+                                       (clip == MK_ANIM_WALK || clip == MK_ANIM_JOG ||
+                                        clip == MK_ANIM_SPRINT || clip == MK_ANIM_STRAFE ||
+                                        clip == MK_ANIM_BACKPEDAL || clip == MK_ANIM_AIM ||
+                                        clip == MK_ANIM_FIRE_SNAP || clip == MK_ANIM_FIRE_BURST));
+                legacy_act = crouched_active ? 1u :
+                             ((clip == MK_ANIM_FIRE_SNAP || clip == MK_ANIM_FIRE_BURST) ? 2u : 0u);
                 if (move_amp > 0.08f) {
                     amp01 = clampf(move_amp, 0.24f, 1.0f);
                     ph_use = a->gait_phase;
@@ -1050,7 +1095,7 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             amp6 = (uint8_t)(clampf(amp01, 0.0f, 1.0f) * 63.0f + 0.5f);
             if (amp6 > 63u) amp6 = 63u;
             a->packed_h   = mk_pack_anim(ph8, amp6, legacy_act);
-            a->packed_ext = mk_pack_anim2(a->torso_twist, a->move_angle, clip, a->stride_q, act_t01);
+            a->packed_ext = mk_pack_anim2(a->torso_twist, a->move_angle, wire_clip, a->stride_q, act_t01);
         }
 }
 
@@ -1739,6 +1784,32 @@ static float pf_octile_h(int32_t x, int32_t y, int32_t gx, int32_t gy) {
     return (mx - mn) + mn * 1.41421356f;
 }
 
+int mk_can_vault_between(const MK_World *w, int32_t ax, int32_t ay, int32_t bx, int32_t by) {
+    int32_t dx, dy, mx, my;
+    uint8_t mid;
+    float ha, hm, hb;
+    if (!w) return 0;
+    dx = bx - ax; dy = by - ay;
+    if (!((dx == 2 && dy == 0) || (dx == -2 && dy == 0) ||
+          (dx == 0 && dy == 2) || (dx == 0 && dy == -2))) {
+        return 0;
+    }
+    if (!is_tile_walkable(w, ax, ay) || !is_tile_walkable(w, bx, by)) return 0;
+    mx = ax + dx / 2; my = ay + dy / 2;
+    mid = mk_get_tile(w, mx, my);
+    if (!(mid & MK_TILE_VAULTABLE) || !(mid & MK_TILE_LOW_COVER) || (mid & MK_TILE_HIGH_COVER)) {
+        return 0;
+    }
+    ha = mk_get_tile_height(w, ax, ay);
+    hm = mk_get_tile_height(w, mx, my);
+    hb = mk_get_tile_height(w, bx, by);
+    if (fabsf(hm - ha) > MK_MAX_STEP_HEIGHT || fabsf(hb - hm) > MK_MAX_STEP_HEIGHT ||
+        fabsf(hb - ha) > MK_MAX_STEP_HEIGHT) {
+        return 0;
+    }
+    return 1;
+}
+
 uint32_t mk_find_path(MK_World *w, int32_t sx, int32_t sy, int32_t gx, int32_t gy,
                       int32_t *out_xy, uint32_t max_steps, float *out_cost) {
     static const int8_t DX[8] = {  1, -1,  0,  0,  1, -1,  1, -1 };
@@ -1785,7 +1856,28 @@ uint32_t mk_find_path(MK_World *w, int32_t sx, int32_t sy, int32_t gx, int32_t g
             uint32_t nid;
             float nh, step_len, move_mul, ng;
             if (nx < 0 || ny < 0 || nx >= (int32_t)mw || ny >= (int32_t)mh) continue;
-            if (!is_tile_walkable(w, nx, ny)) continue;
+            if (!is_tile_walkable(w, nx, ny)) {
+                /* Cardinal 2-tile athletic vault over waist-high MK_TILE_VAULTABLE low cover */
+                if (d < 4) {
+                    int32_t vx = cx + DX[d] * 2;
+                    int32_t vy = cy + DY[d] * 2;
+                    if (vx >= 0 && vy >= 0 && vx < (int32_t)mw && vy < (int32_t)mh &&
+                        mk_can_vault_between(w, cx, cy, vx, vy)) {
+                        uint32_t vid = (uint32_t)vy * mw + (uint32_t)vx;
+                        if (w->pf_closed[vid] != gen) {
+                            float v_mul = (w->tiles[vid] & MK_TILE_DIFFICULT) ? 1.5f : 1.0f;
+                            float vng = cur_g + 2.15f * v_mul;
+                            if (w->pf_seen[vid] != gen || vng < w->pf_g[vid]) {
+                                w->pf_seen[vid]   = gen;
+                                w->pf_g[vid]      = vng;
+                                w->pf_parent[vid] = cur;
+                                pf_heap_push(w, &heap_len, vid, vng + pf_octile_h(vx, vy, gx, gy));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             if (d >= 4) {
                 /* Forbid diagonal corner-cutting across cover/walls */
                 if (!is_tile_walkable(w, cx + DX[d], cy) || !is_tile_walkable(w, cx, cy + DY[d])) {

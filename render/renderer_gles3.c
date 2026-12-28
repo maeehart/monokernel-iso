@@ -1165,6 +1165,8 @@ static void add_realistic_leg(DynVec *dv, int side, float yh, int heavy, int has
             { 0.485f,  0.006f, 0.060f * sc, 0.058f * sc, 0.85f, c_pant[0],    c_pant[1],    c_pant[2]    }
         };
         add_loft_y(dv, yh, shin, 6, 10, 1, 1);
+        /* Rounded knee-cap overlap sphere centered at kne (zero shin/thigh split during deep crouch/ukemi) */
+        add_ellipsoid(dv, kne[0], yh, kne[2], 0.062f * sc, 0.059f * sc, 0.064f * sc, 0.0f, 0.0f, 8, 5, c_pant, c_pant_hi);
     }
     dv_tag_bone_range(dv, vs, b_shin, kne, ank, 0u);
 
@@ -1184,20 +1186,22 @@ static void add_realistic_leg(DynVec *dv, int side, float yh, int heavy, int has
         dv_tag_bone_range(dv, vs, b_shin, kne, ank, heavy ? 0u : 4u);
     }
 
-    /* Sculpted anatomical thigh loft */
+    /* Sculpted anatomical thigh loft + rounded hip-socket sphere tucked seamlessly into pelvis */
     vs = dv->vcount;
     {
-        LoftRing thigh[5] = {
+        LoftRing thigh[6] = {
             { 0.455f,  0.006f, 0.062f * sc, 0.060f * sc, 0.86f, c_pant[0],    c_pant[1],    c_pant[2]    },
-            { 0.560f,  0.008f, 0.074f * sc, 0.070f * sc, 0.84f, c_pant_hi[0], c_pant_hi[1], c_pant_hi[2] },
-            { 0.675f,  0.006f, 0.083f * sc, 0.078f * sc, 0.82f, c_pant_hi[0], c_pant_hi[1], c_pant_hi[2] },
-            { 0.775f,  0.002f, 0.087f * sc, 0.082f * sc, 0.82f, c_pant[0],    c_pant[1],    c_pant[2]    },
-            { 0.855f,  0.000f, 0.084f * sc, 0.080f * sc, 0.84f, c_pant[0],    c_pant[1],    c_pant[2]    }
+            { 0.560f,  0.008f, 0.075f * sc, 0.072f * sc, 0.84f, c_pant_hi[0], c_pant_hi[1], c_pant_hi[2] },
+            { 0.675f,  0.006f, 0.085f * sc, 0.080f * sc, 0.82f, c_pant_hi[0], c_pant_hi[1], c_pant_hi[2] },
+            { 0.775f,  0.002f, 0.090f * sc, 0.085f * sc, 0.82f, c_pant[0],    c_pant[1],    c_pant[2]    },
+            { 0.840f,  0.000f, 0.090f * sc, 0.086f * sc, 0.84f, c_pant[0],    c_pant[1],    c_pant[2]    },
+            { 0.885f,  0.000f, 0.072f * sc, 0.070f * sc, 0.88f, c_pant[0],    c_pant[1],    c_pant[2]    }
         };
-        add_loft_y(dv, yh, thigh, 5, 10, 1, 1);
+        add_loft_y(dv, yh, thigh, 6, 10, 1, 1);
+        add_ellipsoid(dv, hip[0], yh, hip[2], 0.088f * sc, 0.084f * sc, 0.088f * sc, 0.0f, 0.0f, 8, 5, c_pant, c_pant_hi);
         /* Side cargo pocket */
         {
-            float pk_c[3] = { 0.006f, yh + sy * 0.076f * sc, 0.635f };
+            float pk_c[3] = { 0.006f, yh + sy * 0.078f * sc, 0.635f };
             float pk_s[3] = { 0.095f, 0.028f, 0.115f };
             add_oriented_box(dv, pk_c, pk_s, 0.0f, 0.04f, c_pant, 1.08f, 0.72f);
         }
@@ -1351,27 +1355,29 @@ static void build_ranger_mesh(DynVec *dv) {
                           c_suit, c_suit_hi, c_strap, c_strap, c_sole, c_boot);
     }
 
-    /* 2. Tapered anatomical torso + tactical combat shirt & collar (pelvis < 0.89 -> spine to 1.37) */
+    /* 2. Dense anatomical torso loft (full pelvis saddle + smooth lumbar waist + solid ribcage/shoulders) */
     vs = dv->vcount;
     {
-        LoftRing torso[8] = {
-            { 0.760f,  0.000f, 0.104f, 0.164f, 0.82f, c_suit[0],    c_suit[1],    c_suit[2]    },
-            { 0.835f,  0.004f, 0.118f, 0.178f, 0.78f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] },
-            { 0.910f,  0.008f, 0.108f, 0.162f, 0.78f, c_suit[0],    c_suit[1],    c_suit[2]    },
-            { 1.020f,  0.014f, 0.124f, 0.184f, 0.74f, c_armor2[0],  c_armor2[1],  c_armor2[2]  },
-            { 1.150f,  0.020f, 0.140f, 0.208f, 0.68f, c_armor[0],   c_armor[1],   c_armor[2]   },
-            { 1.275f,  0.016f, 0.136f, 0.214f, 0.70f, c_armor[0],   c_armor[1],   c_armor[2]   },
-            { 1.345f,  0.010f, 0.098f, 0.150f, 0.82f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] },
-            { 1.385f,  0.008f, 0.072f, 0.086f, 0.92f, c_gaiter[0],  c_gaiter[1],  c_gaiter[2]  }
+        LoftRing torso[10] = {
+            { 0.725f,  0.000f, 0.106f, 0.168f, 0.84f, c_suit[0],    c_suit[1],    c_suit[2]    },
+            { 0.790f,  0.002f, 0.118f, 0.184f, 0.80f, c_suit[0],    c_suit[1],    c_suit[2]    },
+            { 0.845f,  0.004f, 0.120f, 0.186f, 0.78f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] },
+            { 0.895f,  0.006f, 0.114f, 0.174f, 0.78f, c_suit[0],    c_suit[1],    c_suit[2]    },
+            { 0.955f,  0.010f, 0.118f, 0.180f, 0.76f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] },
+            { 1.030f,  0.014f, 0.128f, 0.194f, 0.74f, c_armor2[0],  c_armor2[1],  c_armor2[2]  },
+            { 1.150f,  0.020f, 0.142f, 0.214f, 0.68f, c_armor[0],   c_armor[1],   c_armor[2]   },
+            { 1.275f,  0.016f, 0.138f, 0.220f, 0.70f, c_armor[0],   c_armor[1],   c_armor[2]   },
+            { 1.340f,  0.010f, 0.102f, 0.162f, 0.80f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] },
+            { 1.385f,  0.008f, 0.072f, 0.088f, 0.92f, c_gaiter[0],  c_gaiter[1],  c_gaiter[2]  }
         };
-        add_loft(dv, torso, 8, 16, 1, 1);
+        add_loft(dv, torso, 10, 16, 1, 1);
     }
-    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.760f, MK_BONE_TORSO, 1.350f, 0u);
+    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.725f, MK_BONE_TORSO, 1.350f, 0u);
 
     /* Tactical duty belt + dump pouches -> Pelvis (natural leather/nylon) */
     vs = dv->vcount;
     {
-        float belt[3] = { 0.006f, 0.0f, 0.865f }, bs[3] = { 0.240f, 0.358f, 0.056f };
+        float belt[3] = { 0.006f, 0.0f, 0.865f }, bs[3] = { 0.244f, 0.368f, 0.058f };
         float p1[3] = { 0.122f,  0.118f, 0.860f }, ps1[3] = { 0.058f, 0.082f, 0.088f };
         float p2[3] = { 0.122f, -0.105f, 0.860f }, ps2[3] = { 0.058f, 0.078f, 0.088f };
         float p3[3] = { -0.128f, 0.000f, 0.862f }, ps3[3] = { 0.068f, 0.165f, 0.096f };
@@ -1380,9 +1386,9 @@ static void build_ranger_mesh(DynVec *dv) {
         add_oriented_box(dv, p2, ps2,  0.32f, 0.0f, c_strap, 1.08f, 0.70f);
         add_oriented_box(dv, p3, ps3,  0.00f, 0.0f, c_strap, 1.08f, 0.70f);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.79f, 0.90f, 4u);
+    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.76f, 0.90f, 4u);
 
-    /* Layered SAPI ballistic plate carrier + shoulder straps -> Upper Torso */
+    /* Layered SAPI ballistic plate carrier + shoulder straps -> Rigid Upper Thorax (segT=1.0) */
     vs = dv->vcount;
     {
         float fp[3] = { 0.144f, 0.0f, 1.155f }, fps[3] = { 0.044f, 0.236f, 0.240f };
@@ -1394,9 +1400,9 @@ static void build_ranger_mesh(DynVec *dv) {
         add_oriented_box(dv, s1, ss,  0.0f,  0.08f, c_trim,  1.08f, 0.72f);
         add_oriented_box(dv, s2, ss,  0.0f,  0.08f, c_trim,  1.08f, 0.72f);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.32f, 0u);
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 0.96f, 0u);
 
-    /* Admin chest pouch, 3 rifle mag pouches, slim assault pack, bedroll, radio + whip antenna -> Torso (natural gear) */
+    /* Admin chest pouch, 3 rifle mag pouches, slim assault pack, bedroll, radio + whip antenna -> Rigid Upper Thorax */
     vs = dv->vcount;
     {
         add_oriented_box(dv, (float[3]){ 0.172f, 0.0f, 1.222f }, (float[3]){ 0.026f, 0.148f, 0.072f }, 0.0f, 0.08f, c_strap, 1.08f, 0.70f);
@@ -1413,7 +1419,7 @@ static void build_ranger_mesh(DynVec *dv) {
         add_oriented_box(dv, rd, rds, 0.0f, 0.0f, c_gun2, 1.08f, 0.72f);
         add_smooth_tube(dv, an0, an1, 0.008f, 0.004f, 6, 1, c_gun2, c_gun2, 1, 1);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.32f, 4u);
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 0.96f, 4u);
 
     /* 3. Sculpted realistic head + neck gaiter + matte FAST ballistic helmet + dark ballistic goggles */
     vs = dv->vcount;
@@ -1450,28 +1456,32 @@ static void build_ranger_mesh(DynVec *dv) {
     }
     dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.38f, 1.52f, 0u);
 
-    /* 4. Realistic sloped shoulders & two-handed arms gripping tactical carbine (flags bit 0 = 1) */
+    /* 4. 2-bone IK arms locked onto shoulder sockets & carbine grips (deltoid + elbow overlap spheres!) */
     {
-        float r_sh[3] = { 0.016f, -0.206f, 1.265f }, r_el[3] = { 0.075f, -0.232f, 1.035f }, r_hd[3] = { 0.245f, -0.115f, 1.115f };
-        float l_sh[3] = { 0.022f,  0.206f, 1.265f }, l_el[3] = { 0.185f,  0.165f, 1.035f }, l_hd[3] = { 0.435f, -0.085f, 1.125f };
+        float r_sh[3] = { 0.016f, -0.200f, 1.265f }, r_el[3] = { 0.075f, -0.230f, 1.035f }, r_hd[3] = { 0.245f, -0.115f, 1.115f };
+        float l_sh[3] = { 0.022f,  0.200f, 1.265f }, l_el[3] = { 0.185f,  0.165f, 1.035f }, l_hd[3] = { 0.435f, -0.085f, 1.125f };
 
         vs = dv->vcount;
-        add_oriented_box(dv, (float[3]){ 0.016f, -0.214f, 1.272f }, (float[3]){ 0.108f, 0.058f, 0.090f }, 0.0f, 0.0f, c_armor2, 1.12f, 0.70f);
-        add_capsule_seg(dv, r_sh, r_el, 0.056f, 0.046f, 8, c_suit_hi, c_suit);
+        add_ellipsoid(dv, r_sh[0], r_sh[1], r_sh[2], 0.074f, 0.068f, 0.072f, 0.0f, 0.0f, 8, 5, c_suit_hi, c_armor2);
+        add_oriented_box(dv, (float[3]){ 0.016f, -0.214f, 1.262f }, (float[3]){ 0.106f, 0.056f, 0.092f }, 0.0f, 0.0f, c_armor2, 1.12f, 0.70f);
+        add_capsule_seg(dv, r_sh, r_el, 0.058f, 0.048f, 8, c_suit_hi, c_suit);
         dv_tag_bone_range(dv, vs, MK_BONE_R_UPPER_ARM, r_sh, r_el, 1u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, r_el, r_hd, 0.045f, 0.036f, 8, c_suit_hi, c_boot);
+        add_ellipsoid(dv, r_el[0], r_el[1], r_el[2], 0.052f, 0.050f, 0.052f, 0.0f, 0.0f, 8, 5, c_suit, c_strap);
+        add_capsule_seg(dv, r_el, r_hd, 0.046f, 0.038f, 8, c_suit_hi, c_boot);
         add_oriented_box(dv, (float[3]){ 0.078f, -0.242f, 1.032f }, (float[3]){ 0.056f, 0.046f, 0.060f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
         dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 1u);
 
         vs = dv->vcount;
-        add_oriented_box(dv, (float[3]){ 0.020f,  0.214f, 1.272f }, (float[3]){ 0.108f, 0.058f, 0.090f }, 0.0f, 0.0f, c_armor2, 1.12f, 0.70f);
-        add_capsule_seg(dv, l_sh, l_el, 0.056f, 0.046f, 8, c_suit_hi, c_suit);
+        add_ellipsoid(dv, l_sh[0], l_sh[1], l_sh[2], 0.074f, 0.068f, 0.072f, 0.0f, 0.0f, 8, 5, c_suit_hi, c_armor2);
+        add_oriented_box(dv, (float[3]){ 0.020f,  0.214f, 1.262f }, (float[3]){ 0.106f, 0.056f, 0.092f }, 0.0f, 0.0f, c_armor2, 1.12f, 0.70f);
+        add_capsule_seg(dv, l_sh, l_el, 0.058f, 0.048f, 8, c_suit_hi, c_suit);
         dv_tag_bone_range(dv, vs, MK_BONE_L_UPPER_ARM, l_sh, l_el, 1u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, l_el, l_hd, 0.045f, 0.036f, 8, c_suit_hi, c_boot);
+        add_ellipsoid(dv, l_el[0], l_el[1], l_el[2], 0.052f, 0.050f, 0.052f, 0.0f, 0.0f, 8, 5, c_suit, c_strap);
+        add_capsule_seg(dv, l_el, l_hd, 0.046f, 0.038f, 8, c_suit_hi, c_boot);
         add_oriented_box(dv, (float[3]){ 0.188f,  0.175f, 1.032f }, (float[3]){ 0.056f, 0.046f, 0.060f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
         dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 1u);
     }
@@ -1505,27 +1515,29 @@ static void build_enemy_mesh(DynVec *dv) {
                           c_suit, c_suit_hi, c_armor2, c_strap, c_sole, c_boot);
     }
 
-    /* 2. Heavy athletic torso under-suit + armored groin tasset */
+    /* 2. Heavy athletic torso under-suit with dense lumbar transition & broad shoulder saddle */
     vs = dv->vcount;
     {
-        LoftRing torso[8] = {
-            { 0.745f,  0.000f, 0.126f, 0.200f, 0.76f, c_suit[0],    c_suit[1],    c_suit[2]    },
-            { 0.840f,  0.004f, 0.138f, 0.212f, 0.74f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] },
-            { 0.915f,  0.008f, 0.128f, 0.198f, 0.74f, c_suit[0],    c_suit[1],    c_suit[2]    },
-            { 1.035f,  0.016f, 0.148f, 0.222f, 0.68f, c_armor2[0],  c_armor2[1],  c_armor2[2]  },
-            { 1.170f,  0.022f, 0.164f, 0.244f, 0.62f, c_armor[0],   c_armor[1],   c_armor[2]   },
-            { 1.290f,  0.018f, 0.156f, 0.244f, 0.64f, c_armor[0],   c_armor[1],   c_armor[2]   },
-            { 1.365f,  0.010f, 0.118f, 0.178f, 0.76f, c_armor2[0],  c_armor2[1],  c_armor2[2]  },
-            { 1.405f,  0.006f, 0.088f, 0.112f, 0.86f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] }
+        LoftRing torso[10] = {
+            { 0.720f,  0.000f, 0.126f, 0.204f, 0.78f, c_suit[0],    c_suit[1],    c_suit[2]    },
+            { 0.785f,  0.002f, 0.136f, 0.214f, 0.76f, c_suit[0],    c_suit[1],    c_suit[2]    },
+            { 0.845f,  0.004f, 0.140f, 0.216f, 0.74f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] },
+            { 0.895f,  0.006f, 0.132f, 0.204f, 0.74f, c_suit[0],    c_suit[1],    c_suit[2]    },
+            { 0.960f,  0.012f, 0.138f, 0.212f, 0.72f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] },
+            { 1.040f,  0.016f, 0.150f, 0.226f, 0.68f, c_armor2[0],  c_armor2[1],  c_armor2[2]  },
+            { 1.170f,  0.022f, 0.166f, 0.246f, 0.62f, c_armor[0],   c_armor[1],   c_armor[2]   },
+            { 1.290f,  0.018f, 0.158f, 0.248f, 0.64f, c_armor[0],   c_armor[1],   c_armor[2]   },
+            { 1.360f,  0.010f, 0.122f, 0.184f, 0.76f, c_armor2[0],  c_armor2[1],  c_armor2[2]  },
+            { 1.405f,  0.006f, 0.088f, 0.114f, 0.86f, c_suit_hi[0], c_suit_hi[1], c_suit_hi[2] }
         };
-        add_loft(dv, torso, 8, 16, 1, 1);
+        add_loft(dv, torso, 10, 16, 1, 1);
     }
-    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.745f, MK_BONE_TORSO, 1.365f, 0u);
+    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.720f, MK_BONE_TORSO, 1.365f, 0u);
 
     /* Heavy utility belt + broad groin armor tasset -> Pelvis */
     vs = dv->vcount;
     {
-        float belt[3] = { 0.008f, 0.0f, 0.868f }, bs[3] = { 0.282f, 0.422f, 0.068f };
+        float belt[3] = { 0.008f, 0.0f, 0.868f }, bs[3] = { 0.284f, 0.426f, 0.068f };
         float gr[3]   = { 0.130f, 0.0f, 0.778f }, gs[3] = { 0.048f, 0.188f, 0.138f };
         float p1[3]   = { 0.148f,  0.134f, 0.865f }, ps[3] = { 0.068f, 0.088f, 0.098f };
         float p2[3]   = { 0.148f, -0.134f, 0.865f };
@@ -1536,7 +1548,7 @@ static void build_enemy_mesh(DynVec *dv) {
     }
     dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.74f, 0.90f, 4u);
 
-    /* Modular angled ceramic cuirass + center sternum ridge + gorget blast collar -> Upper Torso */
+    /* Modular angled ceramic cuirass + center sternum ridge + gorget blast collar -> Rigid Upper Thorax */
     vs = dv->vcount;
     {
         float cp[3] = { 0.162f, 0.0f, 1.185f }, cps[3] = { 0.060f, 0.292f, 0.235f };
@@ -1548,9 +1560,9 @@ static void build_enemy_mesh(DynVec *dv) {
         add_oriented_box(dv, ab, abs_, 0.0f, 0.04f, c_armor2, 1.10f, 0.70f);
         add_oriented_box(dv, yk, yks, 0.0f, 0.04f, c_armor, 1.12f, 0.70f);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.35f, 0u);
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 0.96f, 0u);
 
-    /* Chest breach pouches + back industrial breather / power pack + cooling fins (natural dark metal) */
+    /* Chest breach pouches + back industrial breather / power pack + cooling fins -> Rigid Upper Thorax */
     vs = dv->vcount;
     {
         add_oriented_box(dv, (float[3]){ 0.186f,  0.078f, 1.038f }, (float[3]){ 0.036f, 0.072f, 0.104f }, 0.0f, 0.05f, c_strap, 1.08f, 0.70f);
@@ -1563,7 +1575,7 @@ static void build_enemy_mesh(DynVec *dv) {
         add_smooth_tube(dv, v1a, v1b, 0.034f, 0.028f, 8, 1, c_gun2, c_gun, 1, 1);
         add_oriented_box(dv, (float[3]){ -0.246f, 0.0f, 1.180f }, (float[3]){ 0.016f, 0.084f, 0.024f }, 0.0f, 0.0f, c_visor, 1.05f, 0.90f);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.35f, 4u);
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 0.96f, 4u);
 
     /* 3. Angular faceted riot/breacher helmet + respirator jaw + armored collar -> Head */
     vs = dv->vcount;
@@ -1596,27 +1608,31 @@ static void build_enemy_mesh(DynVec *dv) {
     }
     dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.38f, 1.54f, 4u);
 
-    /* 4. Chamfered tight-fitted angular pauldrons & armored arms gripping heavy rifle */
+    /* 4. 2-bone IK armored arms + integrated deltoid/elbow spheres + pauldrons locked to shoulder roots */
     {
-        float r_sh[3] = { 0.018f, -0.236f, 1.280f }, r_el[3] = { 0.085f, -0.258f, 1.045f }, r_hd[3] = { 0.258f, -0.128f, 1.120f };
-        float l_sh[3] = { 0.022f,  0.236f, 1.280f }, l_el[3] = { 0.195f,  0.190f, 1.040f }, l_hd[3] = { 0.450f, -0.098f, 1.132f };
+        float r_sh[3] = { 0.018f, -0.228f, 1.280f }, r_el[3] = { 0.085f, -0.256f, 1.045f }, r_hd[3] = { 0.258f, -0.128f, 1.120f };
+        float l_sh[3] = { 0.022f,  0.228f, 1.280f }, l_el[3] = { 0.195f,  0.190f, 1.040f }, l_hd[3] = { 0.450f, -0.098f, 1.132f };
 
         vs = dv->vcount;
-        add_oriented_box(dv, (float[3]){ 0.018f, -0.244f, 1.292f }, (float[3]){ 0.142f, 0.078f, 0.116f }, 0.0f, 0.0f, c_armor, 1.14f, 0.68f);
-        add_capsule_seg(dv, r_sh, r_el, 0.068f, 0.056f, 8, c_armor2, c_suit_hi);
+        add_ellipsoid(dv, r_sh[0], r_sh[1], r_sh[2], 0.084f, 0.078f, 0.082f, 0.0f, 0.0f, 8, 5, c_suit_hi, c_armor2);
+        add_oriented_box(dv, (float[3]){ 0.018f, -0.232f, 1.278f }, (float[3]){ 0.136f, 0.072f, 0.110f }, 0.0f, 0.0f, c_armor, 1.14f, 0.68f);
+        add_capsule_seg(dv, r_sh, r_el, 0.070f, 0.058f, 8, c_armor2, c_suit_hi);
         dv_tag_bone_range(dv, vs, MK_BONE_R_UPPER_ARM, r_sh, r_el, 1u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, r_el, r_hd, 0.055f, 0.044f, 8, c_armor2, c_boot);
+        add_ellipsoid(dv, r_el[0], r_el[1], r_el[2], 0.060f, 0.058f, 0.060f, 0.0f, 0.0f, 8, 5, c_suit_hi, c_armor2);
+        add_capsule_seg(dv, r_el, r_hd, 0.056f, 0.045f, 8, c_armor2, c_boot);
         dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 1u);
 
         vs = dv->vcount;
-        add_oriented_box(dv, (float[3]){ 0.022f,  0.244f, 1.292f }, (float[3]){ 0.142f, 0.078f, 0.116f }, 0.0f, 0.0f, c_armor, 1.14f, 0.68f);
-        add_capsule_seg(dv, l_sh, l_el, 0.068f, 0.056f, 8, c_armor2, c_suit_hi);
+        add_ellipsoid(dv, l_sh[0], l_sh[1], l_sh[2], 0.084f, 0.078f, 0.082f, 0.0f, 0.0f, 8, 5, c_suit_hi, c_armor2);
+        add_oriented_box(dv, (float[3]){ 0.022f,  0.232f, 1.278f }, (float[3]){ 0.136f, 0.072f, 0.110f }, 0.0f, 0.0f, c_armor, 1.14f, 0.68f);
+        add_capsule_seg(dv, l_sh, l_el, 0.070f, 0.058f, 8, c_armor2, c_suit_hi);
         dv_tag_bone_range(dv, vs, MK_BONE_L_UPPER_ARM, l_sh, l_el, 1u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, l_el, l_hd, 0.055f, 0.044f, 8, c_armor2, c_boot);
+        add_ellipsoid(dv, l_el[0], l_el[1], l_el[2], 0.060f, 0.058f, 0.060f, 0.0f, 0.0f, 8, 5, c_suit_hi, c_armor2);
+        add_capsule_seg(dv, l_el, l_hd, 0.056f, 0.045f, 8, c_armor2, c_boot);
         dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 1u);
     }
 
@@ -1963,57 +1979,66 @@ static void build_civilian_mesh(DynVec *dv) {
                           c_pant, c_pant_hi, c_trim, c_strap, c_sole, c_boot);
     }
 
-    /* 2. Tapered canvas work jacket over dark undershirt (pelvis < 0.89 -> spine to 1.37) */
+    /* 2. Dense anatomical torso loft (full pelvis saddle + smooth lumbar waist + solid shoulders) */
     vs = dv->vcount;
     {
-        LoftRing torso[8] = {
-            { 0.765f, 0.000f, 0.098f, 0.156f, 0.84f, c_pant[0],   c_pant[1],   c_pant[2]   },
-            { 0.840f, 0.004f, 0.106f, 0.166f, 0.82f, c_pant[0],   c_pant[1],   c_pant[2]   },
-            { 0.905f, 0.006f, 0.104f, 0.160f, 0.82f, c_jacket[0], c_jacket[1], c_jacket[2] },
-            { 1.025f, 0.010f, 0.118f, 0.178f, 0.78f, c_jacket[0], c_jacket[1], c_jacket[2] },
-            { 1.155f, 0.014f, 0.130f, 0.196f, 0.74f, c_jacket[0], c_jacket[1], c_jacket[2] },
-            { 1.265f, 0.010f, 0.124f, 0.198f, 0.76f, c_jacket[0], c_jacket[1], c_jacket[2] },
-            { 1.335f, 0.006f, 0.088f, 0.138f, 0.84f, c_jacket[0], c_jacket[1], c_jacket[2] },
+        LoftRing torso[10] = {
+            { 0.725f, 0.000f, 0.102f, 0.162f, 0.84f, c_pant[0],   c_pant[1],   c_pant[2]   },
+            { 0.785f, 0.002f, 0.108f, 0.172f, 0.82f, c_pant[0],   c_pant[1],   c_pant[2]   },
+            { 0.845f, 0.004f, 0.110f, 0.172f, 0.82f, c_pant[0],   c_pant[1],   c_pant[2]   },
+            { 0.895f, 0.006f, 0.108f, 0.166f, 0.82f, c_jacket[0], c_jacket[1], c_jacket[2] },
+            { 0.960f, 0.008f, 0.114f, 0.174f, 0.80f, c_jacket[0], c_jacket[1], c_jacket[2] },
+            { 1.040f, 0.012f, 0.122f, 0.184f, 0.78f, c_jacket[0], c_jacket[1], c_jacket[2] },
+            { 1.160f, 0.014f, 0.132f, 0.200f, 0.74f, c_jacket[0], c_jacket[1], c_jacket[2] },
+            { 1.265f, 0.010f, 0.126f, 0.204f, 0.76f, c_jacket[0], c_jacket[1], c_jacket[2] },
+            { 1.335f, 0.006f, 0.092f, 0.148f, 0.84f, c_jacket[0], c_jacket[1], c_jacket[2] },
             { 1.382f, 0.004f, 0.068f, 0.082f, 0.92f, c_trim[0],   c_trim[1],   c_trim[2]   }
         };
-        add_loft(dv, torso, 8, 14, 1, 1);
-        /* Flush contoured center placket + subtle twin chest pockets */
-        add_oriented_box(dv, (float[3]){ 0.132f,  0.000f, 1.130f }, (float[3]){ 0.014f, 0.024f, 0.360f }, 0.0f, -0.05f, c_trim, 1.06f, 0.76f);
-        add_oriented_box(dv, (float[3]){ 0.132f,  0.070f, 1.155f }, (float[3]){ 0.014f, 0.056f, 0.066f }, -0.18f, -0.04f, c_trim, 1.06f, 0.76f);
-        add_oriented_box(dv, (float[3]){ 0.132f, -0.070f, 1.155f }, (float[3]){ 0.014f, 0.056f, 0.066f },  0.18f, -0.04f, c_trim, 1.06f, 0.76f);
+        add_loft(dv, torso, 10, 14, 1, 1);
     }
-    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.765f, MK_BONE_TORSO, 1.345f, 0u);
+    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.725f, MK_BONE_TORSO, 1.345f, 0u);
 
-    /* Subtle dark collar notch at throat -> Torso; snug leather belt + brass buckle -> Pelvis */
+    /* Flush contoured jacket placket & chest pockets -> Rigid Upper Thorax */
+    vs = dv->vcount;
+    {
+        add_oriented_box(dv, (float[3]){ 0.134f,  0.000f, 1.145f }, (float[3]){ 0.014f, 0.024f, 0.300f }, 0.0f, -0.05f, c_trim, 1.06f, 0.76f);
+        add_oriented_box(dv, (float[3]){ 0.134f,  0.070f, 1.155f }, (float[3]){ 0.014f, 0.056f, 0.066f }, -0.18f, -0.04f, c_trim, 1.06f, 0.76f);
+        add_oriented_box(dv, (float[3]){ 0.134f, -0.070f, 1.155f }, (float[3]){ 0.014f, 0.056f, 0.066f },  0.18f, -0.04f, c_trim, 1.06f, 0.76f);
+    }
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 0.96f, 0u);
+
+    /* Subtle dark collar notch at throat -> Rigid Upper Thorax; snug leather belt + brass buckle -> Pelvis */
     vs = dv->vcount;
     add_oriented_box(dv, (float[3]){ 0.098f, 0.0f, 1.320f }, (float[3]){ 0.018f, 0.052f, 0.078f }, 0.0f, -0.32f, c_shirt, 1.04f, 0.80f);
-    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.35f, 4u);
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 0.96f, 4u);
 
     vs = dv->vcount;
-    add_oriented_box(dv, (float[3]){ 0.004f, 0.0f, 0.870f }, (float[3]){ 0.214f, 0.332f, 0.046f }, 0.0f, 0.0f, c_boot, 1.05f, 0.70f);
-    add_oriented_box(dv, (float[3]){ 0.114f, 0.0f, 0.870f }, (float[3]){ 0.016f, 0.046f, 0.040f }, 0.0f, 0.0f, c_brass, 1.14f, 0.78f);
-    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.80f, 0.90f, 4u);
+    add_oriented_box(dv, (float[3]){ 0.004f, 0.0f, 0.870f }, (float[3]){ 0.220f, 0.342f, 0.048f }, 0.0f, 0.0f, c_boot, 1.05f, 0.70f);
+    add_oriented_box(dv, (float[3]){ 0.116f, 0.0f, 0.870f }, (float[3]){ 0.016f, 0.046f, 0.040f }, 0.0f, 0.0f, c_brass, 1.14f, 0.78f);
+    dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.78f, 0.90f, 4u);
 
     /* 3. Realistic sculpted human head + cropped layered hair (natural skin & hair preserved!) */
     vs = dv->vcount;
     add_sculpted_head(dv, 1.375f, c_skin, c_skin_sh, c_hair, 1);
     dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.37f, 1.52f, 4u);
 
-    /* 4. Natural sloped sleeves & sculpted warm-skin hands (tucked smoothly into shoulder socket!) */
+    /* 4. Natural sloped sleeves with deltoid & elbow overlap spheres + sculpted warm-skin hands */
     for (int side = -1; side <= 1; side += 2) {
         float sy = (float)side;
-        float sh[3] = { 0.010f, sy * 0.184f, 1.258f };
-        float el[3] = { 0.004f, sy * 0.208f, 1.010f };
-        float wr[3] = { 0.036f, sy * 0.194f, 0.785f };
+        float sh[3] = { 0.010f, sy * 0.178f, 1.258f };
+        float el[3] = { 0.004f, sy * 0.204f, 1.010f };
+        float wr[3] = { 0.036f, sy * 0.192f, 0.785f };
         uint8_t b_ua = (side > 0) ? MK_BONE_L_UPPER_ARM : MK_BONE_R_UPPER_ARM;
         uint8_t b_fa = (side > 0) ? MK_BONE_L_FOREARM   : MK_BONE_R_FOREARM;
 
         vs = dv->vcount;
+        add_ellipsoid(dv, sh[0], sh[1], sh[2], 0.068f, 0.062f, 0.066f, 0.0f, 0.0f, 8, 5, c_jacket, c_jacket);
         add_capsule_seg(dv, sh, el, 0.056f, 0.046f, 8, c_jacket, c_jacket);
         dv_tag_bone_range(dv, vs, b_ua, sh, el, 0u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, el, wr, 0.044f, 0.034f, 8, c_jacket, c_trim);
+        add_ellipsoid(dv, el[0], el[1], el[2], 0.048f, 0.046f, 0.048f, 0.0f, 0.0f, 8, 5, c_jacket, c_jacket);
+        add_capsule_seg(dv, el, wr, 0.044f, 0.035f, 8, c_jacket, c_trim);
         dv_tag_bone_range(dv, vs, b_fa, el, wr, 0u);
 
         /* Sculpted natural skin hand (palm + thumb, flags=4u -> preserves natural skin!) */
@@ -2052,29 +2077,34 @@ static void build_medic_mesh(DynVec *dv) {
                           c_pant, c_pant_hi, c_coat2, c_strap, c_sole, c_boot);
     }
 
-    /* 2. Inner dark fitted tunic & belted waist (pelvis < 0.89 -> torso to 1.37) */
+    /* 2. Dense anatomical fitted coat torso & pelvis saddle */
     vs = dv->vcount;
     {
-        LoftRing body[7] = {
-            { 0.770f, 0.000f, 0.095f, 0.152f, 0.84f, c_pant[0],  c_pant[1],  c_pant[2]  },
-            { 0.855f, 0.004f, 0.102f, 0.158f, 0.82f, c_tunic[0], c_tunic[1], c_tunic[2] },
-            { 0.925f, 0.006f, 0.098f, 0.148f, 0.82f, c_coat[0],  c_coat[1],  c_coat[2]  },
-            { 1.050f, 0.012f, 0.114f, 0.170f, 0.78f, c_coat[0],  c_coat[1],  c_coat[2]  },
-            { 1.185f, 0.014f, 0.124f, 0.186f, 0.76f, c_coat[0],  c_coat[1],  c_coat[2]  },
-            { 1.300f, 0.010f, 0.108f, 0.168f, 0.80f, c_coat[0],  c_coat[1],  c_coat[2]  },
+        LoftRing body[9] = {
+            { 0.725f, 0.000f, 0.098f, 0.158f, 0.84f, c_pant[0],  c_pant[1],  c_pant[2]  },
+            { 0.790f, 0.002f, 0.104f, 0.164f, 0.82f, c_pant[0],  c_pant[1],  c_pant[2]  },
+            { 0.855f, 0.004f, 0.104f, 0.162f, 0.82f, c_tunic[0], c_tunic[1], c_tunic[2] },
+            { 0.905f, 0.006f, 0.102f, 0.154f, 0.82f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 0.975f, 0.009f, 0.108f, 0.164f, 0.80f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.070f, 0.012f, 0.118f, 0.176f, 0.78f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.195f, 0.014f, 0.126f, 0.192f, 0.76f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.300f, 0.010f, 0.110f, 0.174f, 0.80f, c_coat[0],  c_coat[1],  c_coat[2]  },
             { 1.380f, 0.005f, 0.072f, 0.088f, 0.90f, c_coat2[0], c_coat2[1], c_coat2[2] }
         };
-        add_loft(dv, body, 7, 14, 1, 1);
-        /* Sleek flush coat double-breasted seam & collar fold */
-        add_oriented_box(dv, (float[3]){ 0.126f, 0.014f, 1.135f }, (float[3]){ 0.014f, 0.022f, 0.340f }, 0.0f, -0.06f, c_coat2, 1.06f, 0.76f);
+        add_loft(dv, body, 9, 14, 1, 1);
     }
-    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.770f, MK_BONE_TORSO, 1.345f, 0u);
+    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.725f, MK_BONE_TORSO, 1.345f, 0u);
 
-    /* Subtle dark collar notch at throat + slim chest clinic ID badge (natural dark slate) */
+    /* Sleek flush coat double-breasted seam -> Rigid Upper Thorax */
+    vs = dv->vcount;
+    add_oriented_box(dv, (float[3]){ 0.128f, 0.014f, 1.150f }, (float[3]){ 0.014f, 0.022f, 0.285f }, 0.0f, -0.06f, c_coat2, 1.06f, 0.76f);
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 0.96f, 0u);
+
+    /* Subtle dark collar notch at throat + slim chest clinic ID badge -> Rigid Upper Thorax */
     vs = dv->vcount;
     add_oriented_box(dv, (float[3]){ 0.096f, 0.0f, 1.326f }, (float[3]){ 0.018f, 0.048f, 0.072f }, 0.0f, -0.32f, c_tunic, 1.04f, 0.80f);
-    add_oriented_box(dv, (float[3]){ 0.130f, 0.072f, 1.195f }, (float[3]){ 0.012f, 0.044f, 0.028f }, -0.18f, -0.04f, c_cross, 1.04f, 0.90f);
-    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.35f, 4u);
+    add_oriented_box(dv, (float[3]){ 0.132f, 0.072f, 1.195f }, (float[3]){ 0.012f, 0.044f, 0.028f }, -0.18f, -0.04f, c_cross, 1.04f, 0.90f);
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 0.96f, 4u);
 
     /* Open-front split field trenchcoat skirt (<0.89 -> Coat Hem cloth bone, open in front!) */
     vs = dv->vcount;
@@ -2083,7 +2113,7 @@ static void build_medic_mesh(DynVec *dv) {
             { 0.360f, -0.014f, 0.185f, 0.220f, 0.78f, c_coat2[0], c_coat2[1], c_coat2[2] },
             { 0.540f, -0.008f, 0.160f, 0.198f, 0.80f, c_coat[0],  c_coat[1],  c_coat[2]  },
             { 0.720f, -0.002f, 0.135f, 0.178f, 0.80f, c_coat[0],  c_coat[1],  c_coat[2]  },
-            { 0.900f,  0.004f, 0.110f, 0.158f, 0.82f, c_coat[0],  c_coat[1],  c_coat[2]  }
+            { 0.900f,  0.004f, 0.110f, 0.160f, 0.82f, c_coat[0],  c_coat[1],  c_coat[2]  }
         };
         add_open_coat_loft(dv, skirt, 4, 14, 0.56f, 0.022f);
     }
@@ -2092,7 +2122,7 @@ static void build_medic_mesh(DynVec *dv) {
     /* Cinched leather belt hugging waist + leather medical trauma satchel with white cross (flags=4u natural!) */
     vs = dv->vcount;
     {
-        add_oriented_box(dv, (float[3]){ 0.004f, 0.0f, 0.895f }, (float[3]){ 0.212f, 0.314f, 0.042f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
+        add_oriented_box(dv, (float[3]){ 0.004f, 0.0f, 0.895f }, (float[3]){ 0.218f, 0.322f, 0.044f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
         add_oriented_box(dv, (float[3]){ -0.025f, -0.196f, 0.790f }, (float[3]){ 0.175f, 0.095f, 0.195f }, 0.10f, -0.04f, c_bag, 1.08f, 0.68f);
         add_oriented_box(dv, (float[3]){ -0.025f, -0.248f, 0.800f }, (float[3]){ 0.078f, 0.014f, 0.024f }, 0.10f, 0.0f, c_cross, 1.04f, 0.92f);
         add_oriented_box(dv, (float[3]){ -0.025f, -0.248f, 0.800f }, (float[3]){ 0.024f, 0.014f, 0.078f }, 0.10f, 0.0f, c_cross, 1.04f, 0.92f);
@@ -2107,17 +2137,19 @@ static void build_medic_mesh(DynVec *dv) {
     add_oriented_box(dv, (float[3]){ 0.112f, -0.036f, 1.530f }, (float[3]){ 0.010f, 0.036f, 0.022f }, 0.16f, 0.0f, c_lens, 1.05f, 0.90f);
     dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.37f, 1.52f, 4u);
 
-    /* 4. Left arm holding angled aluminum field tablet (flags=1); right arm free-swinging (flags=0 + skin hand 4u) */
+    /* 4. Left arm (2-bone IK holding tablet) & right arm (FK) with deltoid/elbow spheres */
     {
-        float l_sh[3] = { 0.012f,  0.175f, 1.258f }, l_el[3] = { 0.095f,  0.198f, 1.040f }, l_hd[3] = { 0.230f,  0.105f, 1.125f };
-        float r_sh[3] = { 0.008f, -0.175f, 1.258f }, r_el[3] = { 0.002f, -0.200f, 1.015f }, r_hd[3] = { 0.042f, -0.186f, 0.795f };
+        float l_sh[3] = { 0.012f,  0.172f, 1.258f }, l_el[3] = { 0.095f,  0.196f, 1.040f }, l_hd[3] = { 0.230f,  0.105f, 1.125f };
+        float r_sh[3] = { 0.008f, -0.172f, 1.258f }, r_el[3] = { 0.002f, -0.198f, 1.015f }, r_hd[3] = { 0.042f, -0.186f, 0.795f };
 
         vs = dv->vcount;
+        add_ellipsoid(dv, l_sh[0], l_sh[1], l_sh[2], 0.062f, 0.058f, 0.062f, 0.0f, 0.0f, 8, 5, c_coat, c_coat);
         add_capsule_seg(dv, l_sh, l_el, 0.050f, 0.042f, 8, c_coat, c_coat);
         dv_tag_bone_range(dv, vs, MK_BONE_L_UPPER_ARM, l_sh, l_el, 1u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, l_el, l_hd, 0.040f, 0.032f, 8, c_coat, c_coat2);
+        add_ellipsoid(dv, l_el[0], l_el[1], l_el[2], 0.044f, 0.042f, 0.044f, 0.0f, 0.0f, 8, 5, c_coat, c_coat);
+        add_capsule_seg(dv, l_el, l_hd, 0.040f, 0.033f, 8, c_coat, c_coat2);
         dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 1u);
 
         vs = dv->vcount;
@@ -2126,11 +2158,13 @@ static void build_medic_mesh(DynVec *dv) {
         dv_tag_bone_z(dv, vs, MK_BONE_WEAPON, 1.08f, 1.24f, 1u);
 
         vs = dv->vcount;
+        add_ellipsoid(dv, r_sh[0], r_sh[1], r_sh[2], 0.062f, 0.058f, 0.062f, 0.0f, 0.0f, 8, 5, c_coat, c_coat);
         add_capsule_seg(dv, r_sh, r_el, 0.050f, 0.042f, 8, c_coat, c_coat);
         dv_tag_bone_range(dv, vs, MK_BONE_R_UPPER_ARM, r_sh, r_el, 0u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, r_el, r_hd, 0.040f, 0.032f, 8, c_coat, c_coat2);
+        add_ellipsoid(dv, r_el[0], r_el[1], r_el[2], 0.044f, 0.042f, 0.044f, 0.0f, 0.0f, 8, 5, c_coat, c_coat);
+        add_capsule_seg(dv, r_el, r_hd, 0.040f, 0.033f, 8, c_coat, c_coat2);
         dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 0u);
 
         vs = dv->vcount;
@@ -2165,21 +2199,23 @@ static void build_trader_mesh(DynVec *dv) {
                           c_pant, c_pant_hi, c_coat2, c_strap, c_sole, c_boot);
     }
 
-    /* 2. Heavy waxed duster torso + layered storm capelet over shoulders */
+    /* 2. Heavy waxed duster torso with dense lumbar transition & layered storm capelet */
     vs = dv->vcount;
     {
-        LoftRing torso[7] = {
-            { 0.770f, 0.000f, 0.112f, 0.170f, 0.82f, c_pant[0],  c_pant[1],  c_pant[2]  },
-            { 0.865f, 0.004f, 0.128f, 0.192f, 0.78f, c_coat2[0], c_coat2[1], c_coat2[2] },
-            { 0.990f, 0.010f, 0.142f, 0.206f, 0.74f, c_coat[0],  c_coat[1],  c_coat[2]  },
-            { 1.135f, 0.014f, 0.156f, 0.222f, 0.72f, c_coat[0],  c_coat[1],  c_coat[2]  },
-            { 1.265f, 0.012f, 0.168f, 0.238f, 0.72f, c_coat2[0], c_coat2[1], c_coat2[2] }, /* rain capelet edge */
-            { 1.345f, 0.008f, 0.125f, 0.180f, 0.78f, c_coat[0],  c_coat[1],  c_coat[2]  },
+        LoftRing torso[9] = {
+            { 0.725f, 0.000f, 0.112f, 0.174f, 0.82f, c_pant[0],  c_pant[1],  c_pant[2]  },
+            { 0.790f, 0.002f, 0.122f, 0.186f, 0.80f, c_coat2[0], c_coat2[1], c_coat2[2] },
+            { 0.860f, 0.004f, 0.128f, 0.194f, 0.78f, c_coat2[0], c_coat2[1], c_coat2[2] },
+            { 0.920f, 0.007f, 0.134f, 0.198f, 0.76f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.005f, 0.010f, 0.144f, 0.208f, 0.74f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.135f, 0.014f, 0.156f, 0.224f, 0.72f, c_coat[0],  c_coat[1],  c_coat[2]  },
+            { 1.265f, 0.012f, 0.168f, 0.240f, 0.72f, c_coat2[0], c_coat2[1], c_coat2[2] }, /* rain capelet edge */
+            { 1.345f, 0.008f, 0.125f, 0.182f, 0.78f, c_coat[0],  c_coat[1],  c_coat[2]  },
             { 1.400f, 0.005f, 0.095f, 0.115f, 0.86f, c_coat2[0], c_coat2[1], c_coat2[2] }  /* turned storm collar */
         };
-        add_loft(dv, torso, 7, 14, 1, 1);
+        add_loft(dv, torso, 9, 14, 1, 1);
     }
-    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.770f, MK_BONE_TORSO, 1.360f, 0u);
+    dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.725f, MK_BONE_TORSO, 1.360f, 0u);
 
     /* Open-front split heavy harbor duster coat tails -> Coat Hem cloth bone */
     vs = dv->vcount;
@@ -2194,7 +2230,7 @@ static void build_trader_mesh(DynVec *dv) {
     }
     dv_tag_bone_z(dv, vs, MK_BONE_COAT_HEM, 0.900f, 0.300f, 2u);
 
-    /* Strapped canvas smuggler rucksack + rolled oilskin tarp -> Torso (natural canvas/leather) */
+    /* Strapped canvas smuggler rucksack + rolled oilskin tarp -> Rigid Upper Thorax */
     vs = dv->vcount;
     {
         float pk[3] = { -0.215f, 0.0f, 1.135f }, ps[3] = { 0.165f, 0.275f, 0.365f };
@@ -2202,12 +2238,12 @@ static void build_trader_mesh(DynVec *dv) {
         add_smooth_tube(dv, (float[3]){ -0.225f, -0.165f, 1.350f }, (float[3]){ -0.225f, 0.165f, 1.350f },
                         0.062f, 0.062f, 10, 2, c_strap, c_pack, 1, 1);
     }
-    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 1.34f, 4u);
+    dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 0.96f, 4u);
 
     /* Leather waist belt + warm brass cage lantern at left hip -> Pelvis (natural) */
     vs = dv->vcount;
     {
-        add_oriented_box(dv, (float[3]){ 0.005f, 0.0f, 0.885f }, (float[3]){ 0.262f, 0.386f, 0.050f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
+        add_oriented_box(dv, (float[3]){ 0.005f, 0.0f, 0.885f }, (float[3]){ 0.264f, 0.390f, 0.050f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
         add_smooth_tube(dv, (float[3]){ 0.120f, 0.210f, 0.765f }, (float[3]){ 0.120f, 0.210f, 0.885f }, 0.044f, 0.040f, 8, 1, c_glow, c_glow, 1, 1);
         add_oriented_box(dv, (float[3]){ 0.120f, 0.210f, 0.892f }, (float[3]){ 0.092f, 0.092f, 0.020f }, 0.0f, 0.0f, c_strap, 1.08f, 0.70f);
         add_oriented_box(dv, (float[3]){ 0.120f, 0.210f, 0.758f }, (float[3]){ 0.092f, 0.092f, 0.020f }, 0.0f, 0.0f, c_strap, 1.08f, 0.70f);
@@ -2232,20 +2268,22 @@ static void build_trader_mesh(DynVec *dv) {
     }
     dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.38f, 1.56f, 4u);
 
-    /* 4. Heavy waxed-canvas coat sleeves + gloved harbor hands */
+    /* 4. Heavy waxed-canvas coat sleeves with deltoid/elbow spheres + gloved harbor hands */
     for (int side = -1; side <= 1; side += 2) {
         float sy = (float)side;
-        float sh[3] = { 0.016f, sy * 0.214f, 1.262f };
-        float el[3] = { 0.018f, sy * 0.236f, 1.015f };
-        float wr[3] = { 0.064f, sy * 0.208f, 0.805f };
+        float sh[3] = { 0.016f, sy * 0.206f, 1.262f };
+        float el[3] = { 0.018f, sy * 0.232f, 1.015f };
+        float wr[3] = { 0.064f, sy * 0.206f, 0.805f };
         uint8_t b_ua = (side > 0) ? MK_BONE_L_UPPER_ARM : MK_BONE_R_UPPER_ARM;
         uint8_t b_fa = (side > 0) ? MK_BONE_L_FOREARM   : MK_BONE_R_FOREARM;
 
         vs = dv->vcount;
+        add_ellipsoid(dv, sh[0], sh[1], sh[2], 0.078f, 0.072f, 0.076f, 0.0f, 0.0f, 8, 5, c_coat, c_coat);
         add_capsule_seg(dv, sh, el, 0.064f, 0.056f, 8, c_coat, c_coat);
         dv_tag_bone_range(dv, vs, b_ua, sh, el, 0u);
 
         vs = dv->vcount;
+        add_ellipsoid(dv, el[0], el[1], el[2], 0.056f, 0.054f, 0.056f, 0.0f, 0.0f, 8, 5, c_coat, c_coat);
         add_capsule_seg(dv, el, wr, 0.052f, 0.042f, 8, c_coat, c_coat2);
         dv_tag_bone_range(dv, vs, b_fa, el, wr, 0u);
 
@@ -3365,7 +3403,7 @@ static const char *MK_INST_ANIM_GLSL_A =
 "vec3 mkRVZ(vec3 q, float a){float c=cos(a),s=sin(a);return vec3(c*q.x-s*q.y,s*q.x+c*q.y,q.z);}\n"
 "vec3 mkRVX(vec3 q, float a){float c=cos(a),s=sin(a);return vec3(q.x,c*q.y-s*q.z,s*q.y+c*q.z);}\n"
 "vec4 mkFootTgt(float u, float side, float yH, float Lc, float duty, vec2 uDir,\n"
-"               float walkW, float runW, float strfW, float crW, float cbtW, float dshW){\n"
+"               float walkW, float runW, float strfW, float crStand, float cbtW){\n"
 " vec3 idleA=vec3(side*(0.095*cbtW+0.025*(1.0-cbtW)), side*(yH+0.018*cbtW), 0.080);\n"
 " float halfS=0.5*duty*Lc, d, lift=0.0, fp=0.0;\n"
 " if(u<duty){\n"
@@ -3385,29 +3423,27 @@ static const char *MK_INST_ANIM_GLSL_A =
 " vec3 walkA=vec3(uDir.x*d+swClr, side*yH+latPad+uDir.y*d, 0.080+lift);\n"
 " vec3 A=mix(idleA, walkA, walkW);\n"
 " float P=mix(0.0, fp*uDir.x, walkW);\n"
-" if(crW>0.01){\n"
-"  vec3 crA=(side>0.0)?vec3(0.185,yH+0.024,0.080):vec3(-0.275,-yH-0.015,0.105);\n"
-"  A=mix(A,crA,crW); P=mix(P,(side>0.0)?0.0:0.74,crW);\n"
-" }\n"
-" if(dshW>0.01){\n"
-"  vec3 daA=(side>0.0)?vec3(0.26,yH,0.11):vec3(-0.30,-yH,0.13);\n"
-"  A=mix(A,daA,dshW); P=mix(P,(side>0.0)?-0.18:0.42,dshW);\n"
+" if(crStand>0.01){\n"
+"  vec3 crA=(side>0.0)?vec3(0.195,yH+0.026,0.080):vec3(-0.275,-yH-0.016,0.105);\n"
+"  A=mix(A,crA,crStand); P=mix(P,(side>0.0)?0.0:0.78,crStand);\n"
 " }\n"
 " return vec4(A,P);\n"
-"}\n"
-"void mkLegIK(int sub, float side, float yH, vec3 H, vec4 At, float strfW, float crW, inout vec3 p, inout vec3 n){\n"
+"}\n";
+
+static const char *MK_INST_ANIM_GLSL_A2 =
+"void mkLegIK(int sub, float side, float yH, vec3 H, vec4 At, float strfW, float crW, int clampZ, inout vec3 p, inout vec3 n){\n"
 " vec3 A=At.xyz; float fP=At.w;\n"
 " vec3 v=A-H; float vl=max(length(v),1e-4); vec3 dir=v/vl;\n"
 " float d=clamp(vl,0.12,0.752); vec3 Ae=H+dir*d;\n"
 " float h=sqrt(max(0.1444-0.25*d*d,0.0));\n"
-" vec3 pole=normalize(vec3(1.0, side*(0.13+0.12*strfW+0.10*crW), 0.05));\n"
+" vec3 pole=normalize(vec3(1.0, side*(0.13+0.12*strfW+0.12*crW), 0.05));\n"
 " vec3 pp=pole-dir*dot(pole,dir); float pl=length(pp);\n"
 " pp=(pl>1e-4)?(pp/pl):vec3(1.0,0.0,0.0);\n"
 " vec3 K=H+dir*(0.5*d)+pp*h;\n"
 " if(sub==2){\n"
 "  p=p-vec3(0.0,side*yH,0.080)+Ae;\n"
 "  mkRotY(p,n,Ae,fP);\n"
-"  p.z=max(p.z,0.002);\n"
+"  if(clampZ==1)p.z=max(p.z,0.002);\n"
 " }else{\n"
 "  vec3 P0=(sub==0)?H:K; vec3 P1=(sub==0)?K:Ae;\n"
 "  vec3 Pb=(sub==0)?vec3(0.0,side*yH,0.840):vec3(0.0,side*yH,0.460);\n"
@@ -3416,6 +3452,32 @@ static const char *MK_INST_ANIM_GLSL_A =
 "  p=P0+ex*rel.x+ey*rel.y+ez*rel.z;\n"
 "  n=ex*n.x+ey*n.y+ez*n.z;\n"
 " }\n"
+"}\n"
+"void mkArmIK(int sub, vec3 Sb, vec3 Eb, vec3 Wb, vec3 Wt, vec3 pole, inout vec3 p, inout vec3 n){\n"
+" float Lu=length(Eb-Sb), Lf=length(Wb-Eb);\n"
+" vec3 v=Wt-Sb; float vl=max(length(v),1e-4); vec3 dir=v/vl;\n"
+" float d=clamp(vl, abs(Lu-Lf)+0.025, (Lu+Lf)*0.992);\n"
+" float cosA=clamp((d*d+Lu*Lu-Lf*Lf)/(2.0*d*Lu), -0.999, 0.999);\n"
+" float sinA=sqrt(max(1.0-cosA*cosA, 0.0));\n"
+" vec3 pp=pole-dir*dot(pole,dir); float pl=length(pp);\n"
+" pp=(pl>1e-4)?(pp/pl):vec3(0.0,0.0,-1.0);\n"
+" vec3 E=Sb+dir*(Lu*cosA)+pp*(Lu*sinA);\n"
+" vec3 We=Sb+dir*d;\n"
+" vec3 P0b=(sub==0)?Sb:Eb, P1b=(sub==0)?Eb:Wb;\n"
+" vec3 P0 =(sub==0)?Sb:E,  P1 =(sub==0)?E :We;\n"
+" vec3 ez0=normalize(P0b-P1b);\n"
+" vec3 v0=pole-ez0*dot(pole,ez0); float l0=length(v0);\n"
+" v0=(l0>1e-4)?(v0/l0):vec3(0.0,0.0,-1.0);\n"
+" vec3 ey0=normalize(cross(ez0,v0)); vec3 ex0=cross(ey0,ez0);\n"
+" vec3 ez1=normalize(P0-P1);\n"
+" vec3 v1=pole-ez1*dot(pole,ez1); float l1=length(v1);\n"
+" v1=(l1>1e-4)?(v1/l1):vec3(0.0,0.0,-1.0);\n"
+" vec3 ey1=normalize(cross(ez1,v1)); vec3 ex1=cross(ey1,ez1);\n"
+" vec3 rel=p-P0b;\n"
+" vec3 loc=vec3(dot(rel,ex0), dot(rel,ey0), dot(rel,ez0));\n"
+" p=P0+ex1*loc.x+ey1*loc.y+ez1*loc.z;\n"
+" vec3 nloc=vec3(dot(n,ex0), dot(n,ey0), dot(n,ez0));\n"
+" n=ex1*nloc.x+ey1*nloc.y+ez1*nloc.z;\n"
 "}\n";
 
 /* Detail-preserving character palette: armor/jackets take the team hue while skin,
@@ -3457,106 +3519,179 @@ static const char *MK_INST_ANIM_GLSL_B =
 " float amp=mod(hi,64.0)*0.015873016;\n"
 " float act=floor(hi*0.015625);\n"
 " if(clip==0&&amp>0.14){clip=(act>0.5&&act<1.5)?7:((act>1.5&&act<2.5)?9:((act>2.5)?15:(amp>0.75?3:2)));}\n"
-" float crW=(clip==7)?max(actT,max(amp,0.45)):((act>0.5&&act<1.5)?amp:0.0);\n"
-" float dshW=(clip==15)?sin(clamp(actT,0.0,1.0)*3.14159265):((act>2.5)?amp:0.0);\n"
-" float walkW=smoothstep(0.11,0.25,amp)*(1.0-crW)*(1.0-dshW);\n"
+" int acroMode=(clip==15)?((act>0.5&&act<1.5)?1:((act>1.5&&act<2.5)?2:3)):0;\n"
+" float crStand=(clip==7)?max(actT,max(amp,0.68)):0.0;\n"
+" float crMove=(acroMode==0&&clip>=2&&clip<=10&&clip!=7&&act>0.5&&act<1.5)?1.0:0.0;\n"
+" float crW=max(crStand, crMove*0.78);\n"
+" float walkW=(acroMode==0)?(smoothstep(0.11,0.25,amp)*(1.0-crStand)):0.0;\n"
 " float runW=clamp((strideQ-4.0)*0.10,0.0,1.0)*walkW;\n"
 " if(clip==3)runW=max(runW,0.55*walkW); else if(clip==4)runW=walkW;\n"
 " float strfW=smoothstep(0.50,0.85,abs(sin(mAng)))*step(abs(mAng),2.25)*walkW;\n"
 " if(clip==5)strfW=walkW;\n"
-" float cbtW=(clip==1||clip==5||clip==6||clip==8||clip==9||clip==10)?1.0:0.0;\n"
-" float aimLock=(clip==5||clip==6||clip==8||clip==9||clip==10)?1.0:0.0;\n"
+" float cbtW=(clip==1||clip==5||clip==6||clip==8||clip==9||clip==10||crW>0.2)?1.0:0.0;\n"
+" float aimLock=(clip==5||clip==6||clip==8||clip==9||clip==10||crMove>0.5)?1.0:0.0;\n"
 " float Lc=0.76+strideQ*0.04; float duty=0.56-strideQ*0.0106667;\n"
 " vec2 uDir=vec2(cos(mAng),sin(mAng));\n"
 " float sPh=sin(ph), cPh=cos(ph), c2Ph=cos(ph*2.0);\n"
 " float yH=(mid==2)?0.130:0.116;\n"
-" float pelZ=-0.024-0.032*walkW-0.024*runW+mix(-0.026,0.040,runW)*c2Ph*walkW-0.31*crW-0.18*dshW;\n"
-" float pelY=sPh*(0.026*walkW*(1.0-0.55*runW)*(1.0-0.6*strfW))+sPh*0.010*(1.0-walkW)*(1.0-crW);\n"
-" float pelX=0.02*walkW+0.04*runW+0.05*crW+0.12*dshW;\n"
+" float pelZ=-0.024-0.032*walkW-0.024*runW+mix(-0.026,0.040,runW)*c2Ph*walkW-0.43*crStand-0.22*crMove;\n"
+" float pelY=sPh*(0.024*walkW*(1.0-0.55*runW)*(1.0-0.6*strfW))+sPh*0.010*(1.0-walkW)*(1.0-crStand);\n"
+" float pelX=0.02*walkW+0.04*runW+0.06*crStand+0.04*crMove;\n"
 " float fwdF=clamp(abs(uDir.x),0.2,1.0);\n"
-" float pelYaw=-0.135*cPh*walkW*fwdF*(1.0-0.5*strfW)-0.14*cbtW*(1.0-walkW)-0.18*crW;\n"
+" float pelYaw=-0.135*cPh*walkW*fwdF*(1.0-0.5*strfW)-0.14*cbtW*(1.0-walkW)-0.20*crStand;\n"
 " float pelRoll=0.052*sPh*walkW*(1.0-0.4*strfW);\n"
-" float uPitch=0.02+0.08*cbtW*(1.0-walkW)+(0.08+0.16*runW+0.12*float(clip==4))*walkW+0.26*crW+0.44*dshW;\n"
+" float uPitch=0.02+0.08*cbtW*(1.0-walkW)+(0.08+0.15*runW+0.12*float(clip==4))*walkW+0.36*crStand+0.34*crMove;\n"
 " float uRoll=-0.060*sPh*walkW-uDir.y*0.14*strfW;\n"
-" float clipYaw=0.0, hYaw=0.0, hPitch=-0.16*crW, hRoll=0.0;\n"
-" float wPitch=0.30*(1.0-cbtW)*(1.0-walkW)+0.05*cbtW*(1.0-walkW)+(0.22-0.11*runW)*walkW*(1.0-aimLock);\n"
-" float wYaw=0.26*(1.0-cbtW)*(1.0-walkW)+0.11*cbtW*(1.0-walkW)+(0.22+0.24*runW+0.10*cPh*runW)*walkW*(1.0-aimLock);\n"
-" vec3 wOff=vec3(-0.02*(1.0-cbtW)+0.02*aimLock, 0.04*(1.0-cbtW)*(1.0-aimLock)+0.04*runW*(1.0-aimLock), -0.06*(1.0-cbtW)*(1.0-aimLock)+0.02*crW);\n"
+" float clipYaw=0.0, hYaw=0.0, hPitch=-0.22*crStand-0.16*crMove, hRoll=0.0;\n"
+" float wPitch=0.28*(1.0-cbtW)*(1.0-walkW)+0.04*cbtW*(1.0-walkW)+(0.18-0.08*runW)*walkW*(1.0-aimLock)+0.08*crStand;\n"
+" float wYaw=0.24*(1.0-cbtW)*(1.0-walkW)+0.09*cbtW*(1.0-walkW)+(0.18+0.18*runW+0.08*cPh*runW)*walkW*(1.0-aimLock);\n"
+" vec3 wOff=vec3(-0.02*(1.0-cbtW)+0.02*aimLock+0.02*crStand, 0.03*(1.0-cbtW)*(1.0-aimLock)+0.03*runW*(1.0-aimLock), -0.04*(1.0-cbtW)*(1.0-aimLock)-0.02*crStand);\n"
 " float thrArm=0.0, thrRel=0.0, healK=0.0, melK=0.0;\n"
 " if(clip==0&&walkW<0.1){hYaw=sin(ph*0.5)*0.15; clipYaw=cPh*0.03;}\n"
-" else if(clip==6){uPitch=-0.07; hPitch=0.12; wPitch=0.0; wYaw=0.0; wOff=vec3(0.02,0.0,0.03);}\n"
-" else if(clip==8){uPitch=0.14; hRoll=-0.09; hPitch=0.07; wPitch=0.0; wYaw=0.0; wOff=vec3(0.03,0.01,0.05);}\n"
+" else if(clip==6){uPitch=-0.05+0.26*crMove; hPitch=0.10-0.12*crMove; wPitch=0.0; wYaw=0.0; wOff=vec3(0.02,0.0,0.03);}\n"
+" else if(clip==8){uPitch=0.14+0.18*crMove; hRoll=-0.09; hPitch=0.06-0.10*crMove; wPitch=0.0; wYaw=0.0; wOff=vec3(0.03,0.01,0.04);}\n"
 " else if(clip==9){float k=sin(min(actT*4.5,1.0)*1.5708)*exp(-actT*3.8);\n"
-"  uPitch=0.13-0.12*k; clipYaw=-0.08*k; wPitch=-0.18*k; wYaw=0.0; wOff=vec3(0.03-0.085*k,0.01,0.05+0.028*k);}\n"
+"  uPitch=0.13+0.16*crMove-0.12*k; clipYaw=-0.08*k; wPitch=-0.16*k; wYaw=0.0; wOff=vec3(0.03-0.07*k,0.01,0.04+0.02*k);}\n"
 " else if(clip==10){float k=(0.55+0.45*sin(actT*28.0))*(1.0-0.25*actT);\n"
-"  uPitch=0.15-0.09*k; clipYaw=-0.06*k; wPitch=-0.13*k; wYaw=0.0; wOff=vec3(0.03-0.07*k,0.01,0.05+0.02*k);}\n"
+"  uPitch=0.15+0.16*crMove-0.09*k; clipYaw=-0.06*k; wPitch=-0.12*k; wYaw=0.0; wOff=vec3(0.03-0.06*k,0.01,0.04+0.02*k);}\n"
 " else if(clip==11){float t=actT;\n"
 "  float w=(t<0.30)?(-t/0.30):((t<0.58)?mix(-1.0,1.0,(t-0.30)/0.28):mix(1.0,0.0,(t-0.58)/0.42));\n"
-"  melK=w; clipYaw=0.78*w; uPitch+=0.22*w; wOff.x+=max(0.0,w)*0.18;}\n";
+"  melK=w; clipYaw=0.78*w; uPitch+=0.22*w; wOff.x+=max(0.0,w)*0.16;}\n";
 
 static const char *MK_INST_ANIM_GLSL_B2 =
 " else if(clip==12){float t=actT;\n"
 "  if(t<0.38){float u=t/0.38; thrArm=2.25*u; thrRel=-1.10*u; clipYaw=-0.52*u; uPitch-=0.14*u;}\n"
 "  else if(t<0.62){float u=(t-0.38)/0.24; thrArm=mix(2.25,4.95,u); thrRel=mix(-1.10,-0.25,u); clipYaw=mix(-0.52,0.58,u); uPitch+=mix(-0.14,0.24,u);}\n"
 "  else{float u=(t-0.62)/0.38; thrArm=mix(-1.33,0.0,u); thrRel=-0.25*(1.0-u); clipYaw=0.58*(1.0-u); uPitch+=0.24*(1.0-u);}\n"
-"  wPitch=0.34; wYaw=0.24; wOff=vec3(-0.02,0.05,-0.07);}\n"
+"  wPitch=0.28; wYaw=0.20; wOff=vec3(-0.02,0.04,-0.05);}\n"
 " else if(clip==13){float k=sin(min(actT*3.8,1.0)*1.5708)*(1.0-actT);\n"
-"  pelZ-=0.07*k; uPitch-=0.28*k; clipYaw+=0.26*k; uRoll+=0.12*k; hPitch-=0.22*k; wPitch-=0.20*k;}\n"
+"  pelZ-=0.07*k; uPitch-=0.26*k; clipYaw+=0.24*k; uRoll+=0.12*k; hPitch-=0.20*k; wPitch-=0.18*k;}\n"
 " else if(clip==14){healK=sin(actT*3.14159265);\n"
-"  pelZ-=0.08*healK; uPitch+=0.34*healK; hPitch+=0.18*healK; wPitch=0.46*healK; wOff=vec3(0.10*healK,0.03*healK,-0.12*healK);}\n"
+"  pelZ-=0.08*healK; uPitch+=0.34*healK; hPitch+=0.18*healK; wPitch=0.40*healK; wOff=vec3(0.08*healK,0.02*healK,-0.10*healK);}\n"
+" float acroPitch=0.0, acroRoll=0.0, acroTuck=0.0, acroVaultL=0.0;\n"
+" vec3 acroOff=vec3(0.0);\n"
+" if(acroMode!=0){\n"
+"  float t=clamp(actT,0.0,1.0);\n"
+"  pelX=0.0; pelY=0.0; pelZ=0.0; pelYaw=0.0; pelRoll=0.0; uRoll=0.0;\n"
+"  if(acroMode==3){\n"
+"   if(t<0.30){float u=t/0.30; float e=u*u*(3.0-2.0*u);\n"
+"    acroPitch=1.42*e; acroRoll=0.22*e; acroOff=vec3(0.08*u,0.0,0.16*sin(u*3.14159)-0.36*u);\n"
+"    uPitch=0.18*e; hPitch=-0.35*e; wPitch=0.45*e; wYaw=0.35*e; wOff=vec3(-0.04*e,0.05*e,-0.08*e);}\n"
+"   else if(t<0.72){float u=(t-0.30)/0.42;\n"
+"    acroPitch=mix(1.42,6.283185,u); acroRoll=0.36*sin(u*3.14159);\n"
+"    acroOff=vec3(0.08*(1.0-u),0.0,-0.42+0.06*sin(u*3.14159));\n"
+"    acroTuck=sin(u*3.14159); uPitch=0.68; hPitch=0.42; wPitch=0.52; wYaw=0.42; wOff=vec3(-0.08,0.06,-0.10);}\n"
+"   else{float u=(t-0.72)/0.28; float e=u*u*(3.0-2.0*u);\n"
+"    acroOff=vec3(0.0,0.0,mix(-0.36,-0.06,e)); crStand=mix(0.85,0.10,e);\n"
+"    uPitch=mix(0.36,0.10,e); hPitch=mix(-0.20,0.0,e); wPitch=mix(0.18,0.04,e); wYaw=0.08*(1.0-e); wOff=vec3(0.02,0.0,0.01);}\n"
+"  }else if(acroMode==1){\n"
+"   if(t<0.50){float u=t/0.50; float s=sin(u*1.5708);\n"
+"    acroPitch=1.28*s; acroRoll=0.16*u; acroOff=vec3(0.10*sin(u*3.14159),0.0,0.18*sin(u*3.14159)-0.34*u);\n"
+"    uPitch=0.22*s; hPitch=-0.30*s; wPitch=0.36*s; wYaw=0.25*s; wOff=vec3(-0.04*s,0.04*s,-0.06*s);}\n"
+"   else{float u=(t-0.50)/0.50; float e=u*u*(3.0-2.0*u);\n"
+"    acroPitch=mix(1.28,0.0,e); acroRoll=mix(0.16,0.0,e); acroOff=vec3(0.0,0.0,mix(-0.34,-0.43,e));\n"
+"    crStand=e; uPitch=mix(0.24,0.36,e); hPitch=-0.22; wPitch=mix(0.32,0.12,e); wYaw=mix(0.22,0.08,e); wOff=vec3(0.02*e,0.0,-0.02*e);}\n"
+"  }else{\n"
+"   float arc=sin(t*3.14159265); float pk=pow(max(arc,0.0),0.72);\n"
+"   float landC=smoothstep(0.72,0.92,t)*(1.0-smoothstep(0.92,1.0,t));\n"
+"   acroOff=vec3(0.0,0.0,0.80*pk-0.24*landC); acroPitch=0.50*pk; acroRoll=0.42*pk;\n"
+"   acroTuck=smoothstep(0.10,0.30,t)*(1.0-smoothstep(0.72,0.92,t));\n"
+"   acroVaultL=smoothstep(0.12,0.28,t)*(1.0-smoothstep(0.58,0.78,t));\n"
+"   uPitch=0.42*pk+0.26*landC; hPitch=-0.25*pk; wPitch=0.32*pk; wYaw=-0.24*pk; wOff=vec3(-0.02,-0.06*pk,-0.04*pk);\n"
+"  }\n"
+" }\n";
+
+static const char *MK_INST_ANIM_GLSL_B3 =
 " vec3 pelOff=vec3(pelX,pelY,pelZ);\n"
-" float uYaw=(twist-pelYaw)+cPh*(0.17*walkW+0.14*runW)*fwdF*(1.0-0.75*aimLock)+clipYaw;\n"
+" float uYaw=(acroMode!=0)?0.0:((twist-pelYaw)+cPh*(0.17*walkW+0.14*runW)*fwdF*(1.0-0.75*aimLock)+clipYaw);\n"
 " if(bone>=4&&bone<=9){\n"
 "  float side=(bone<=6)?1.0:-1.0; int sub=(bone<=6)?(bone-4):(bone-7);\n"
 "  float uLeg=fract(g01+((side>0.0)?0.0:0.5));\n"
 "  vec3 H=vec3(0.0,0.0,0.840)+pelOff+mkRVZ(mkRVX(vec3(0.0,side*yH,0.0),pelRoll),pelYaw);\n"
-"  vec4 At=mkFootTgt(uLeg,side,yH,Lc,duty,uDir,walkW,runW,strfW,crW,cbtW,dshW);\n"
-"  mkLegIK(sub,side,yH,H,At,strfW,crW,p,n);\n"
-"  return;\n"
-" }\n"
-" if(bone==1){\n"
-"  mkRotX(p,n,vec3(0.0,0.0,0.840),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.840),pelYaw); p+=pelOff; return;\n"
-" }\n"
-" if(bone==15){\n"
+"  vec4 At=mkFootTgt(uLeg,side,yH,Lc,duty,uDir,walkW,runW,strfW,crStand,cbtW);\n"
+"  if(acroMode!=0){\n"
+"   float t=clamp(actT,0.0,1.0);\n"
+"   if(acroMode==3&&t<0.72){\n"
+"    vec3 flyA=vec3(-0.24+side*0.07,side*yH,0.16); vec3 tuckA=vec3(-0.08,side*(yH+0.03),0.38);\n"
+"    float tk=(t<0.30)?0.0:smoothstep(0.30,0.44,t);\n"
+"    At=vec4(mix(flyA,tuckA,tk), mix(0.68,0.48,tk));\n"
+"   }else if(acroMode==1&&t<0.65){\n"
+"    vec3 flyA=vec3(-0.26+side*0.06,side*yH,0.18);\n"
+"    float b=smoothstep(0.38,0.65,t); At=mix(vec4(flyA,0.68),At,b);\n"
+"   }else if(acroMode==2){\n"
+"    vec3 vA=vec3(-0.16+side*0.10,side*(yH+0.07),0.38);\n"
+"    At=mix(At,vec4(vA,0.52),acroTuck);\n"
+"   }\n"
+"  }\n"
+"  mkLegIK(sub,side,yH,H,At,strfW,crW,acroMode==0?1:0,p,n);\n"
+" }else if(bone==1){\n"
+"  mkRotX(p,n,vec3(0.0,0.0,0.840),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.840),pelYaw); p+=pelOff;\n"
+" }else if(bone==15){\n"
 "  float hem=segT*segT; float sd=(p.y>=0.0)?1.0:-1.0;\n"
 "  mkRotX(p,n,vec3(0.0,0.0,0.840),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.840),pelYaw); p+=pelOff;\n"
 "  p.x+=(cPh*0.12*sd*uDir.x-0.06*uDir.x)*walkW*hem-0.16*crW*hem;\n"
 "  p.y+=(cPh*0.08*sd*uDir.y-0.03*uDir.y)*walkW*hem;\n"
-"  p.z=max(p.z,0.05+0.04*walkW*hem);\n"
-"  return;\n"
-" }\n"
-" float spT=(bone==2)?smoothstep(0.0,0.88,segT):1.0;\n"
-" if(bone==2||bone==3){\n"
-"  float br=sPh*(0.011+0.008*cbtW)*(1.0-walkW);\n"
-"  p.z+=br*spT; p.x+=br*0.35*spT;\n"
-" }\n"
-" if(bone==3){\n"
-"  float hw=smoothstep(0.05,0.65,segT);\n"
-"  mkRotX(p,n,vec3(0.012,0.0,1.390),hRoll*hw);\n"
-"  mkRotY(p,n,vec3(0.012,0.0,1.390),(hPitch-uPitch*0.42)*hw);\n"
-"  mkRotZ(p,n,vec3(0.012,0.0,1.390),hYaw*hw);\n"
-" }else if(bone>=10&&bone<=14){\n"
-"  float side=(bone==10||bone==11)?1.0:-1.0;\n"
-"  if(isArm==1&&!(clip==12&&side<0.0)){\n"
-"   float mS=(mid==14)?0.25:1.0;\n"
-"   float aw=(bone==10||bone==12)?smoothstep(0.05,0.95,segT):1.0;\n"
-"   vec3 wPiv=(mid==14)?vec3(0.04,0.07,1.220):vec3(0.04,-0.06,1.220);\n"
-"   mkRotY(p,n,wPiv,wPitch*mS*aw); mkRotZ(p,n,wPiv,wYaw*mS*aw); p+=wOff*(mS*aw);\n"
-"  }else if(bone!=14){\n"
-"   float ySh=(mid==15)?0.214:((mid==2)?0.236:((mid==1)?0.206:((mid==14)?0.175:0.184)));\n"
-"   vec3 shP=vec3(0.012,side*ySh,1.260); vec3 elP=vec3(0.008,side*(ySh+0.022),1.012);\n"
-"   float shA=side*cPh*(0.42+0.56*runW)*walkW*(1.0-0.6*strfW)+0.06*sPh*(1.0-walkW);\n"
-"   float elA=-(0.16+max(0.0,-shA)*0.68+0.78*runW)*walkW-0.12*(1.0-walkW);\n"
-"   if(clip==12&&side<0.0){shA=thrArm; elA=thrRel*((isArm==1)?0.35:1.0);}\n"
-"   else if(clip==11&&side<0.0){shA=-1.15*max(0.0,melK)+0.65*max(0.0,-melK); elA=-0.65;}\n"
-"   else if(clip==14){shA=-0.82*healK; elA=-0.58*healK;}\n"
-"   if(bone==11||bone==13){mkRotY(p,n,elP,elA);}\n"
-"   mkRotY(p,n,shP,shA);\n"
+"  if(acroMode==0)p.z=max(p.z,0.05+0.04*walkW*hem);\n"
+" }else{\n"
+"  float spT=(bone==2)?smoothstep(0.0,0.36,segT):1.0;\n"
+"  if(bone==2||bone==3){\n"
+"   float br=sPh*(0.011+0.008*cbtW)*(1.0-walkW)*(acroMode==0?1.0:0.0);\n"
+"   p.z+=br*spT; p.x+=br*0.35*spT;\n"
 "  }\n"
+"  if(bone==3){\n"
+"   float hw=smoothstep(0.05,0.65,segT);\n"
+"   mkRotX(p,n,vec3(0.012,0.0,1.390),hRoll*hw);\n"
+"   mkRotY(p,n,vec3(0.012,0.0,1.390),(hPitch-uPitch*0.42)*hw);\n"
+"   mkRotZ(p,n,vec3(0.012,0.0,1.390),hYaw*hw);\n"
+"  }else if(bone==14){\n"
+"   float mS=(mid==14)?0.25:1.0;\n"
+"   vec3 wPiv=(mid==14)?vec3(0.04,0.07,1.220):vec3(0.04,-0.06,1.220);\n"
+"   mkRotY(p,n,wPiv,wPitch*mS); mkRotZ(p,n,wPiv,wYaw*mS); p+=wOff*mS;\n";
+
+static const char *MK_INST_ANIM_GLSL_B4 =
+"  }else if(bone>=10&&bone<=13){\n"
+"   float side=(bone==10||bone==11)?1.0:-1.0; int sub=(bone==10||bone==12)?0:1;\n"
+"   if(isArm==1&&!(clip==12&&side<0.0)){\n"
+"    float mS=(mid==14)?0.25:1.0;\n"
+"    vec3 wPiv=(mid==14)?vec3(0.04,0.07,1.220):vec3(0.04,-0.06,1.220);\n"
+"    vec3 Sb,Eb,Wb;\n"
+"    if(mid==2){\n"
+"     Sb=(side>0.0)?vec3(0.022,0.228,1.280):vec3(0.018,-0.228,1.280);\n"
+"     Eb=(side>0.0)?vec3(0.195,0.190,1.040):vec3(0.085,-0.256,1.045);\n"
+"     Wb=(side>0.0)?vec3(0.450,-0.098,1.132):vec3(0.258,-0.128,1.120);\n"
+"    }else if(mid==14){\n"
+"     Sb=vec3(0.012,0.172,1.258); Eb=vec3(0.095,0.196,1.040); Wb=vec3(0.230,0.105,1.125);\n"
+"    }else{\n"
+"     Sb=(side>0.0)?vec3(0.022,0.200,1.265):vec3(0.016,-0.200,1.265);\n"
+"     Eb=(side>0.0)?vec3(0.185,0.165,1.035):vec3(0.075,-0.230,1.035);\n"
+"     Wb=(side>0.0)?vec3(0.435,-0.085,1.125):vec3(0.245,-0.115,1.115);\n"
+"    }\n"
+"    vec3 Wt=Wb, dn=vec3(0.0,0.0,1.0);\n"
+"    mkRotY(Wt,dn,wPiv,wPitch*mS); mkRotZ(Wt,dn,wPiv,wYaw*mS); Wt+=wOff*mS;\n"
+"    if(acroVaultL>0.05&&side>0.0){Wt=mix(Wt,vec3(0.16,0.25,0.94),acroVaultL);}\n"
+"    vec3 pole=normalize(vec3(-0.14,side*0.76,-0.62));\n"
+"    mkArmIK(sub,Sb,Eb,Wb,Wt,pole,p,n);\n"
+"   }else{\n"
+"    float ySh=(mid==15)?0.206:((mid==2)?0.228:((mid==1)?0.200:((mid==14)?0.172:0.178)));\n"
+"    vec3 shP=vec3(0.012,side*ySh,1.260); vec3 elP=vec3(0.008,side*(ySh+0.026),1.012);\n"
+"    float shA=side*cPh*(0.42+0.56*runW)*walkW*(1.0-0.6*strfW)+0.06*sPh*(1.0-walkW);\n"
+"    float elA=-(0.16+max(0.0,-shA)*0.68+0.78*runW)*walkW-0.12*(1.0-walkW);\n"
+"    if(acroMode!=0){shA=(acroMode==2&&side>0.0)?-0.95*acroVaultL:-0.78; elA=-0.95;}\n"
+"    else if(clip==12&&side<0.0){shA=thrArm; elA=thrRel*((isArm==1)?0.35:1.0);}\n"
+"    else if(clip==11&&side<0.0){shA=-1.15*max(0.0,melK)+0.65*max(0.0,-melK); elA=-0.65;}\n"
+"    else if(clip==14){shA=-0.82*healK; elA=-0.58*healK;}\n"
+"    if(sub==1){mkRotY(p,n,elP,elA);}\n"
+"    mkRotY(p,n,shP,shA);\n"
+"   }\n"
+"  }\n"
+"  vec3 wP=vec3(0.0,0.0,0.890);\n"
+"  mkRotX(p,n,wP,uRoll*spT); mkRotY(p,n,wP,uPitch*spT); mkRotZ(p,n,wP,uYaw*spT);\n"
+"  mkRotX(p,n,vec3(0.0,0.0,0.840),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.840),pelYaw); p+=pelOff;\n"
 " }\n"
-" vec3 wP=vec3(0.0,0.0,0.890);\n"
-" mkRotX(p,n,wP,uRoll*spT); mkRotY(p,n,wP,uPitch*spT); mkRotZ(p,n,wP,uYaw*spT);\n"
-" mkRotX(p,n,vec3(0.0,0.0,0.840),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.840),pelYaw); p+=pelOff;\n"
+" if(acroMode!=0){\n"
+"  vec3 com=vec3(0.0,0.0,0.880);\n"
+"  mkRotX(p,n,com,acroRoll); mkRotY(p,n,com,acroPitch); p+=acroOff; p.z=max(p.z,0.004);\n"
+" }\n"
 "}\n";
 
 static const char *MK_INST_ANIM_GLSL_C =
@@ -3814,10 +3949,10 @@ static const char *ZONLY_FS =
 
 static GLuint compile_shader_vec(GLenum type, const char *const *parts, GLsizei count, int quiet) {
     GLuint s = glCreateShader(type);
-    const char *non_null[8];
+    const char *non_null[16];
     GLsizei n = 0;
     GLint ok = 0;
-    for (GLsizei i = 0; i < count && n < 8; ++i) {
+    for (GLsizei i = 0; i < count && n < 16; ++i) {
         if (parts[i]) non_null[n++] = parts[i];
     }
     glShaderSource(s, n, non_null, NULL);
@@ -3865,10 +4000,11 @@ static GLuint link_program_shaders(GLuint vs, GLuint fs, int quiet) {
 
 static GLuint link_inst_program(const char *vs_hdr, const char *vs_body,
                                 const char *fs_hdr, const char *fs_src, int quiet) {
-    const char *vp[7] = { vs_hdr, MK_INST_ANIM_GLSL_A, MK_INST_PALETTE_GLSL, MK_INST_ANIM_GLSL_B,
-                          MK_INST_ANIM_GLSL_B2, MK_INST_ANIM_GLSL_C, vs_body };
+    const char *vp[10] = { vs_hdr, MK_INST_ANIM_GLSL_A, MK_INST_ANIM_GLSL_A2, MK_INST_PALETTE_GLSL,
+                           MK_INST_ANIM_GLSL_B, MK_INST_ANIM_GLSL_B2, MK_INST_ANIM_GLSL_B3,
+                           MK_INST_ANIM_GLSL_B4, MK_INST_ANIM_GLSL_C, vs_body };
     const char *fp[2] = { fs_hdr, fs_src };
-    GLuint vs = compile_shader_vec(GL_VERTEX_SHADER, vp, 7, quiet);
+    GLuint vs = compile_shader_vec(GL_VERTEX_SHADER, vp, 10, quiet);
     GLuint fs = compile_shader_vec(GL_FRAGMENT_SHADER, fp, 2, quiet);
     return link_program_shaders(vs, fs, quiet);
 }

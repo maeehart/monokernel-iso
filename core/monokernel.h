@@ -63,7 +63,8 @@ enum {
     MK_TILE_LOW_COVER     = 1u << 1, /* Half-height cover: blocks walk, allows sight over it */
     MK_TILE_HIGH_COVER    = 1u << 2, /* Full-height wall: blocks walk & sight */
     MK_TILE_DIFFICULT     = 1u << 3, /* Slows movement (rubble/mud) */
-    MK_TILE_DIRTY_ATLAS   = 1u << 4  /* Needs re-bake into cached static 3D terrain mesh */
+    MK_TILE_DIRTY_ATLAS   = 1u << 4, /* Needs re-bake into cached static 3D terrain mesh */
+    MK_TILE_VAULTABLE     = 1u << 5  /* Waist-high cover obstacle units can vault/climb over */
 };
 
 /* Cardinal cover directions, used by simulation and UI (bit position == direction index). */
@@ -157,7 +158,9 @@ typedef enum MK_AnimClip {
     MK_ANIM_THROW       = 12, /* Overhand shoulder pullback -> arc snap release */
     MK_ANIM_FLINCH      = 13, /* Snappy upper-body stagger reaction on taking damage */
     MK_ANIM_HEAL_USE    = 14, /* Forward lean + reaching hands (med-patch, console, loot) */
-    MK_ANIM_DASH        = 15  /* Explosive low-center athletic dodge/lunge */
+    MK_ANIM_DASH        = 15, /* Headfirst dive -> diagonal ukemi shoulder roll -> crouched recovery */
+    MK_ANIM_DIVE_COVER  = 16, /* Headfirst leap into deep low cover crouch (wire: clip 15, act 1) */
+    MK_ANIM_VAULT       = 17  /* One-hand athletic parkour vault over low cover (wire: clip 15, act 2) */
 } MK_AnimClip;
 
 typedef enum MK_AnimStance {
@@ -529,6 +532,7 @@ int      mk_cover_tier_toward(const MK_World *w, float target_x, float target_y,
 int      mk_shot_los(const MK_World *w, float ax, float ay, float az,
                      float tx, float ty, float tz, float *out_muzzle_x, float *out_muzzle_y,
                      int *out_lean_dir);
+int      mk_can_vault_between(const MK_World *w, int32_t ax, int32_t ay, int32_t bx, int32_t by);
 uint32_t mk_find_path(MK_World *w, int32_t sx, int32_t sy, int32_t gx, int32_t gy,
                       int32_t *out_xy, uint32_t max_steps, float *out_cost);
 int      mk_calc_shot_preview(const MK_World *w, uint32_t attacker_id, uint32_t target_id, MK_ShotPreview *out);
