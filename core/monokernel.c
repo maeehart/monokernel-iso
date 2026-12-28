@@ -722,9 +722,15 @@ static int mk_mesh_is_creature(uint16_t mid) {
     return (mid == MK_MESH_ALIEN_BUG || mid == MK_MESH_ALIEN_BRUTE);
 }
 
+static inline float mk_frac01(float x) {
+    return x - floorf(x);
+}
+
 static float mk_wrap_pi(float a) {
-    while (a >  MK_PI_F) a -= 2.0f * MK_PI_F;
-    while (a < -MK_PI_F) a += 2.0f * MK_PI_F;
+    if (a > MK_PI_F || a < -MK_PI_F) {
+        const float two_pi = 2.0f * MK_PI_F;
+        a -= floorf((a + MK_PI_F) * (1.0f / two_pi)) * two_pi;
+    }
     return a;
 }
 
@@ -825,8 +831,9 @@ void mk_anim_snap_pose(MK_World *w, uint32_t id) {
 void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t fl,
                           float px, float py, float hp, float yaw_rad, float dt) {
         int is_hum, is_cre, is_acrobatic;
-        float dx, dy, ds, inst_spd, prev_spd, aim, sc;
+        float dx, dy, ds2, ds, inst_spd, prev_spd, aim, sc;
         float pivot_w = 0.0f, act_t01 = 0.0f;
+        float abs_sin_ma = 0.0f;
         uint8_t clip = MK_ANIM_IDLE_CALM;
         uint8_t legacy_act = 0u;
 
@@ -863,9 +870,10 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
         a->prev_hp = hp;
 
         /* True planar world displacement (works for both velocity-driven and position-driven games) */
-        dx = px - a->prev_px;
-        dy = py - a->prev_py;
-        ds = sqrtf(dx * dx + dy * dy);
+        dx  = px - a->prev_px;
+        dy  = py - a->prev_py;
+        ds2 = dx * dx + dy * dy;
+        ds  = (ds2 > 1e-10f) ? sqrtf(ds2) : 0.0f;
         a->prev_px = px;
         a->prev_py = py;
 
@@ -885,7 +893,7 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
 
         prev_spd = a->move_speed;
         inst_spd = (dt > 1e-4f) ? (ds / dt) : 0.0f;
-        {
+        if (prev_spd > 0.0f || inst_spd >= 0.06f) {
             float rate = (inst_spd > prev_spd) ? 18.0f : 12.0f;
             a->move_speed += (inst_spd - a->move_speed) * clampf(dt * rate, 0.0f, 1.0f);
             if (a->move_speed < 0.06f && inst_spd < 0.06f) a->move_speed = 0.0f;
@@ -913,15 +921,15 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             }
         }
 
-        a->idle_phase = fmodf(a->idle_phase + dt * 0.34f, 1.0f);
+        a->idle_phase = mk_frac01(a->idle_phase + dt * 0.34f);
 
         if (is_cre) {
             /* Distance-locked creature locomotion (Astral Breach bugs & brutes) */
             float L_cre = (mid == MK_MESH_ALIEN_BRUTE ? 1.45f : 1.05f) * sc;
-            float amp01 = clampf(a->move_speed / 2.2f, 0.0f, 1.0f);
+            float amp01 = clampf(a->move_speed * (1.0f / 2.2f), 0.0f, 1.0f);
             uint8_t act2 = (a->action_clip == MK_ANIM_MELEE) ? 1u : ((a->action_clip == MK_ANIM_DASH) ? 3u : 0u);
             if (ds > 1e-5f) {
-                a->gait_phase = fmodf(a->gait_phase + ds / L_cre, 1.0f);
+                a->gait_phase = mk_frac01(a->gait_phase + ds / L_cre);
             }
             a->legs_yaw    = aim;
             a->torso_twist = 0.0f;
@@ -942,21 +950,21 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
                         a->action_clip == MK_ANIM_DIVE_COVER ||
                         a->action_clip == MK_ANIM_VAULT) ? 1 : 0;
 
-        /* ---- Humanoid Biomechanics: Independent Lower-Body Gait + Upper-Body Aim ---- */
+        /* ---- Humanoid Biomechanics: Independent Lower-Body Gait + Upper-Body Aim / Calm Look ---- */
         if (is_acrobatic) {
             /* Headfirst dive, ukemi roll, and vault ALWAYS orient body headfirst along travel vector! */
             float travel_yaw = (ds > 0.001f || a->move_speed > 0.15f) ? a->move_yaw : yaw_rad;
             a->legs_yaw    = mk_wrap_pi(a->legs_yaw + mk_wrap_pi(travel_yaw - a->legs_yaw) * clampf(dt * 28.0f, 0.0f, 1.0f));
             a->move_angle  = 0.0f;
             a->torso_twist = (act_t01 > 0.72f)
-                ? clampf(mk_wrap_pi(aim - a->legs_yaw) * ((act_t01 - 0.72f) / 0.28f), -1.45f, 1.45f)
+                ? clampf(mk_wrap_pi(aim - a->legs_yaw) * ((act_t01 - 0.72f) * (1.0f / 0.28f)), -1.45f, 1.45f)
                 : 0.0f;
         } else if (a->move_speed > 0.16f) {
             float diff = mk_wrap_pi(a->move_yaw - aim);
             float adiff = fabsf(diff);
             float legs_tgt, legs_rate;
             if (adiff <= 1.05f) {
-                /* Forward / diagonal movement: legs align along travel, torso twists onto aim */
+                /* Forward / diagonal movement: legs align along travel, torso/head tracks aim */
                 legs_tgt  = a->move_yaw;
                 legs_rate = 14.0f;
             } else if (adiff <= 2.20f) {
@@ -971,35 +979,38 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             a->legs_yaw    = mk_wrap_pi(a->legs_yaw + mk_wrap_pi(legs_tgt - a->legs_yaw) * clampf(dt * legs_rate, 0.0f, 1.0f));
             a->move_angle  = mk_wrap_pi(a->move_yaw - a->legs_yaw);
             a->torso_twist = clampf(mk_wrap_pi(aim - a->legs_yaw), -1.45f, 1.45f);
+            abs_sin_ma     = fabsf(sinf(a->move_angle));
         } else {
-            /* Standing idle: torso tracks aim within +/-41 deg deadzone; beyond that, boots step-pivot! */
+            /* Standing idle: combat deadzone +/-41 deg; calm exploration allows wider +/-50 deg head glance! */
+            float deadzone = (a->stance == MK_STANCE_CALM) ? 0.88f : 0.72f;
             float tw = mk_wrap_pi(aim - a->legs_yaw);
             float atw = fabsf(tw);
-            if (atw > 0.72f) {
+            if (atw > deadzone) {
                 float step_a = tw * clampf(dt * 8.5f, 0.0f, 1.0f);
                 a->legs_yaw   = mk_wrap_pi(a->legs_yaw + step_a);
-                a->gait_phase = fmodf(a->gait_phase + fabsf(step_a) * 0.24f, 1.0f);
-                pivot_w       = clampf((atw - 0.65f) / 0.55f, 0.0f, 1.0f);
+                a->gait_phase = mk_frac01(a->gait_phase + fabsf(step_a) * 0.24f);
+                pivot_w       = clampf((atw - (deadzone - 0.07f)) * (1.0f / 0.55f), 0.0f, 1.0f);
             }
             a->move_angle  = 0.0f;
             a->torso_twist = clampf(mk_wrap_pi(aim - a->legs_yaw), -1.45f, 1.45f);
         }
 
         /* Distance-locked zero-slip stride quantization: CPU & GPU use the EXACT same L_cycle! */
-        {
-            int is_strafe = (a->move_speed > 0.16f && fabsf(sinf(a->move_angle)) > 0.58f && fabsf(a->move_angle) < 2.25f);
+        if (a->move_speed > 0.16f || ds > 1e-5f) {
+            int is_strafe = (a->move_speed > 0.16f && abs_sin_ma > 0.58f && fabsf(a->move_angle) < 2.25f);
             float target_L = is_strafe
                 ? clampf(0.76f + 0.036f * a->move_speed, 0.76f, 0.96f)
                 : clampf(0.76f + 0.072f * a->move_speed, 0.76f, 1.36f);
-            int sq = (int)floorf((target_L - 0.76f) / (0.60f / 15.0f) + 0.5f);
+            int sq = (int)floorf((target_L - 0.76f) * 25.0f + 0.5f);
             float L_cycle;
             if (sq < 0) sq = 0; else if (sq > 15) sq = 15;
             a->stride_q = (uint8_t)sq;
             L_cycle = mk_anim_stride_cycle(a->stride_q) * sc;
             if (ds > 1e-5f && !is_acrobatic) {
-                a->gait_phase = fmodf(a->gait_phase + ds / L_cycle, 1.0f);
-                if (a->gait_phase < 0.0f) a->gait_phase += 1.0f;
+                a->gait_phase = mk_frac01(a->gait_phase + ds / L_cycle);
             }
+        } else {
+            a->stride_q = 0u;
         }
 
         /* Smooth tactical crouch / cover blend (deep under cover AND crouched during battle movement!) */
@@ -1019,8 +1030,10 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
                 if (in_cov) c_goal = full_cov ? 0.52f : 0.72f; /* Crouched cover peek-aim */
                 else if (a->move_speed >= 0.16f) c_goal = 0.62f;
             }
-            a->crouch_w += (c_goal - a->crouch_w) * clampf(dt * 12.0f, 0.0f, 1.0f);
-            if (a->crouch_w < 0.01f && c_goal == 0.0f) a->crouch_w = 0.0f;
+            if (c_goal != a->crouch_w) {
+                a->crouch_w += (c_goal - a->crouch_w) * clampf(dt * 12.0f, 0.0f, 1.0f);
+                if (a->crouch_w < 0.01f && c_goal == 0.0f) a->crouch_w = 0.0f;
+            }
         }
 
         /* Resolve active clip */
@@ -1031,7 +1044,7 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             act_t01 = a->crouch_w;
         } else if (a->move_speed > 0.16f) {
             if (fabsf(a->move_angle) > 2.20f)             clip = MK_ANIM_BACKPEDAL;
-            else if (fabsf(sinf(a->move_angle)) > 0.58f)  clip = MK_ANIM_STRAFE;
+            else if (abs_sin_ma > 0.58f)                  clip = MK_ANIM_STRAFE;
             else if (a->move_speed >= 6.4f)               clip = MK_ANIM_SPRINT;
             else if (a->move_speed >= 3.8f)               clip = MK_ANIM_JOG;
             else                                          clip = MK_ANIM_WALK;
@@ -1046,7 +1059,7 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
 
         /* Pack backward-compatible height_q8 + rich 32-bit packed_ext */
         {
-            float move_amp = clampf(a->move_speed / 2.2f, 0.0f, 1.0f);
+            float move_amp = clampf(a->move_speed * (1.0f / 2.2f), 0.0f, 1.0f);
             float amp01;
             float ph_use;
             uint8_t ph8, amp6;
@@ -1100,9 +1113,19 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
 }
 
 void mk_anim_update_all(MK_World *w, float dt) {
+    uint32_t n;
+    const uint8_t *fl, *tm;
+    const uint16_t *mid;
     if (!w || !w->anim) return;
-    for (uint32_t i = 0u; i < w->entity_count; ++i) {
-        mk_anim_state_update(&w->anim[i], w->mesh_id[i], w->team[i], w->flags[i],
+    n   = w->entity_count;
+    fl  = w->flags;
+    tm  = w->team;
+    mid = w->mesh_id;
+    for (uint32_t i = 0u; i < n; ++i) {
+        if ((fl[i] & (MK_ENT_ACTIVE | MK_ENT_ALIVE)) != (MK_ENT_ACTIVE | MK_ENT_ALIVE)) continue;
+        if (tm[i] == MK_TEAM_PROJECTILE) continue;
+        if (!mk_mesh_is_humanoid(mid[i]) && !mk_mesh_is_creature(mid[i])) continue;
+        mk_anim_state_update(&w->anim[i], mid[i], tm[i], fl[i],
                              w->px[i], w->py[i], w->hp[i], w->yaw[i], dt);
     }
 }
@@ -1112,7 +1135,8 @@ static void emit_instance_3d(
     uint32_t id,
     float wx, float wy, float wz,
     float yaw, float radius,
-    uint8_t team, uint8_t flags, uint16_t mesh_id
+    uint8_t team, uint8_t flags, uint16_t mesh_id,
+    float anim_dt
 ) {
     float cull_r;
     if (w->instance_count >= w->cfg.max_instances) return;
@@ -1128,10 +1152,15 @@ static void emit_instance_3d(
         float out_yaw = yaw;
         uint16_t out_h = 256u;
         if (team != MK_TEAM_PROJECTILE && w->anim && id < w->cfg.max_entities &&
-            w->anim[id].initialized >= 2u && (mk_mesh_is_humanoid(mesh_id) || mk_mesh_is_creature(mesh_id))) {
-            out_yaw = w->anim[id].legs_yaw;
-            out_h   = w->anim[id].packed_h;
-            if (w->anim[id].scale > 0.05f) scale = w->anim[id].scale;
+            (mk_mesh_is_humanoid(mesh_id) || mk_mesh_is_creature(mesh_id))) {
+            if (anim_dt >= 0.0f) {
+                mk_anim_state_update(&w->anim[id], mesh_id, team, flags, wx, wy, w->hp[id], yaw, anim_dt);
+            }
+            if (w->anim[id].initialized >= 2u) {
+                out_yaw = w->anim[id].legs_yaw;
+                out_h   = w->anim[id].packed_h;
+                if (w->anim[id].scale > 0.05f) scale = w->anim[id].scale;
+            }
         }
         inst->wx         = wx;
         inst->wy         = wy;
@@ -1289,8 +1318,11 @@ void mk_step_fused_soa(MK_World *w, float dt) {
         }
     }
 
-    /* Update zero-slip biomechanical animation state before Pass 2 emits instances */
-    mk_anim_update_all(w, dt);
+    /* Update zero-slip biomechanical animation state eagerly for normal scenes (<=256);
+     * massive crowds (>256) update cold MK_AnimState lazily only for frustum-visible entities. */
+    if (n <= 256u) {
+        mk_anim_update_all(w, dt);
+    }
 
     /* Prefix sum -> contiguous CSR offsets */
     {
@@ -1415,7 +1447,7 @@ void mk_step_fused_soa(MK_World *w, float dt) {
         if (tm == MK_TEAM_SQUAD || mk_bitset_test(w->visible_bits, tile_idx)) {
             fl |= MK_ENT_VISIBLE;
             ++vis_ents;
-            emit_instance_3d(w, i, x, y, z, yaw[i], ri, tm, fl, mesh_id[i]);
+            emit_instance_3d(w, i, x, y, z, yaw[i], ri, tm, fl, mesh_id[i], (n > 256u) ? dt : -1.0f);
             if (tm == MK_TEAM_PROJECTILE && w->light_count < MK_MAX_LIGHTS) {
                 mk_push_dynamic_light(w, x, y, z + 0.9f, 5.5f, 1.0f, 0.80f, 0.34f, 4.2f);
             }
@@ -1607,7 +1639,7 @@ void mk_step_baseline_aos(MK_World *w, float dt) {
         if (e->team == MK_TEAM_SQUAD || mk_bitset_test(w->visible_bits, tile_idx)) {
             e->flags |= MK_ENT_VISIBLE;
             ++vis_ents;
-            emit_instance_3d(w, i, e->px, e->py, e->pz, e->yaw, e->radius, e->team, e->flags, e->mesh_id);
+            emit_instance_3d(w, i, e->px, e->py, e->pz, e->yaw, e->radius, e->team, e->flags, e->mesh_id, -1.0f);
         }
     }
 
