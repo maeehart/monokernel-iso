@@ -210,17 +210,22 @@ typedef struct MK_AnimState {
     float    prev_px, prev_py;
     float    prev_hp;
     float    gait_phase;     /* [0..1) distance-locked zero-slip gait phase */
-    float    idle_phase;     /* [0..1) slow ambient breathing / scan phase */
+    float    idle_phase;     /* [0..1) per-actor breathing cycle phase */
+    float    macro_phase;    /* [0..1) slow ~12s contrapposto weight-shift & gaze cycle */
     float    move_speed;     /* Smoothed planar speed (m/s) */
     float    move_yaw;       /* Smoothed world travel direction (rad) */
+    float    prev_move_yaw;  /* Previous tick move_yaw for centripetal turn banking */
+    float    turn_bank;      /* Smoothed [-1..+1] turn-in lean rate while moving */
     float    legs_yaw;       /* Lower-body heading (rad) */
-    float    aim_yaw;        /* Upper-body aim heading (rad) */
-    float    torso_twist;    /* Clamped wrap(aim_yaw - legs_yaw) (rad) */
+    float    aim_yaw;        /* Target upper-body aim heading (rad) */
+    float    smooth_aim_yaw; /* Damped natural head/torso follow heading (rad) */
+    float    torso_twist;    /* Clamped wrap(smooth_aim_yaw - legs_yaw) (rad) */
     float    move_angle;     /* Local step direction wrap(move_yaw - legs_yaw) (rad) */
     float    crouch_w;       /* Smooth [0..1] crouch/cover blend */
     float    scale;          /* Entity visual scale (default 1.0f) for zero-slip stride */
     float    action_t;       /* Active one-shot action elapsed time (s) */
     float    action_dur;     /* Active one-shot action duration (s) */
+    uint32_t seed;           /* Deterministic per-actor tempo/phase offset (survives snap) */
     uint8_t  action_clip;    /* Active one-shot MK_AnimClip (0 if none) */
     uint8_t  stance;         /* MK_AnimStance */
     uint8_t  stride_q;       /* Quantized stride bucket [0..15] */

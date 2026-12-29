@@ -759,6 +759,53 @@ static int test_crouch_combat_dive_and_vault(void) {
     return 0;
 }
 
+static int test_organic_life_and_momentum(void) {
+    MK_AnimState a, b;
+    const float dt = 1.0f / 60.0f;
+    float px = 4.0f, py = 4.0f, ang = 0.0f;
+    uint8_t bank_byte;
+
+    /* 1. Distinct actor seeds survive mk_anim_state_snap() so squads never breathe in lockstep */
+    mk_anim_state_init(&a, 2.0f, 2.0f, 100.0f, 0.0f, 11u);
+    mk_anim_state_init(&b, 3.0f, 2.0f, 100.0f, 0.0f, 29u);
+    mk_anim_state_snap(&a, 2.0f, 2.0f, 100.0f, 0.0f);
+    mk_anim_state_snap(&b, 3.0f, 2.0f, 100.0f, 0.0f);
+    CHECK(a.seed == 11u && b.seed == 29u, "mk_anim_state_snap must preserve per-actor seed");
+    CHECK(fabsf(a.idle_phase - b.idle_phase) > 0.01f && fabsf(a.macro_phase - b.macro_phase) > 0.01f,
+          "distinct actors must have desynchronized breathing and macro idle phases");
+
+    /* 2. Calm head-look damps smoothly instead of snapping 90 deg in a single 16 ms frame */
+    mk_anim_state_set_stance(&a, MK_STANCE_CALM);
+    mk_anim_state_set_aim(&a, 0.70f);
+    mk_anim_state_update(&a, MK_MESH_CIVILIAN, MK_TEAM_SQUAD, MK_ENT_ACTIVE | MK_ENT_ALIVE,
+                         2.0f, 2.0f, 100.0f, 0.0f, dt);
+    CHECK(a.torso_twist > 0.03f && a.torso_twist < 0.35f,
+          "calm head-look must turn smoothly over multiple frames instead of snapping instantaneously");
+    for (int i = 0; i < 40; ++i) {
+        mk_anim_state_set_aim(&a, 0.70f);
+        mk_anim_state_update(&a, MK_MESH_CIVILIAN, MK_TEAM_SQUAD, MK_ENT_ACTIVE | MK_ENT_ALIVE,
+                             2.0f, 2.0f, 100.0f, 0.0f, dt);
+    }
+    CHECK(fabsf(a.torso_twist - 0.70f) < 0.05f, "calm head-look must converge cleanly onto POI angle");
+
+    /* 3. Carving a left turn while jogging produces positive centripetal turn banking in byte 3 */
+    mk_anim_state_init(&a, px, py, 100.0f, 0.0f, 5u);
+    mk_anim_state_snap(&a, px, py, 100.0f, 0.0f);
+    mk_anim_state_set_stance(&a, MK_STANCE_CALM);
+    for (int i = 0; i < 24; ++i) {
+        ang += 0.055f; /* Turning left while running */
+        px += cosf(ang) * 4.5f * dt;
+        py += sinf(ang) * 4.5f * dt;
+        mk_anim_state_update(&a, MK_MESH_RANGER, MK_TEAM_SQUAD, MK_ENT_ACTIVE | MK_ENT_ALIVE,
+                             px, py, 100.0f, ang, dt);
+    }
+    bank_byte = (uint8_t)((a.packed_ext >> 24) & 255u);
+    CHECK(a.turn_bank > 0.20f && bank_byte > 145u,
+          "turning while jogging must pack centripetal turn-in banking into extended pose");
+
+    return 0;
+}
+
 int main(void) {
     if (test_struct_packing_and_arena() != 0) return 1;
     if (test_3d_camera_orbit_frustum_and_pick() != 0) return 1;
@@ -772,6 +819,7 @@ int main(void) {
     if (test_biomechanical_animation() != 0) return 1;
     if (test_standalone_animation_state() != 0) return 1;
     if (test_crouch_combat_dive_and_vault() != 0) return 1;
-    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay, projectile ownership/reveal, biomechanical zero-slip animation, standalone overlay rig, cover crouch, ukemi dive & vault)\n");
+    if (test_organic_life_and_momentum() != 0) return 1;
+    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay, projectile ownership/reveal, biomechanical zero-slip animation, standalone overlay rig, cover crouch, ukemi dive & vault, organic life & momentum)\n");
     return 0;
 }

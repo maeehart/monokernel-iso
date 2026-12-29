@@ -15,6 +15,9 @@ The engine has one procedural animation controller for both `MK_World` entities 
   - `MK_ANIM_DASH` (`action2 == 3`): headfirst flying dive -> 360° diagonal judo ukemi shoulder roll -> crouched recovery.
   - `MK_ANIM_DIVE_COVER` (`16`, `action2 == 1`): headfirst leap straight into a deep cover crouch.
   - `MK_ANIM_VAULT` (`17`, `action2 == 2`): one-hand athletic parkour vault over waist-high `MK_TILE_VAULTABLE` cover (`mk_can_vault_between()` / `mk_find_path()`).
+- Desynchronized per-actor tempo and macro idle rhythm (`MK_AnimState.seed` preserved across `mk_anim_state_snap()`), driving contrapposto weight shifts, saccadic look-and-hold idle glances, asymmetric breathing, live cover-crouch peering, relaxed asymmetric unarmed arm hang, and natural foot toe-out.
+- Damped natural head/torso follow (`smooth_aim_yaw`), vestibular head stabilization during forward strides, centripetal turn-in banking packed into unused locomotion byte 3, and clean double-support foot-plant settling on stops.
+- Baked per-vertex anatomical crevice AO (`aJoint.z`), material-aware skin/cloth/armor/weapon VS shading with true-emissive gating, soft FoW-aware analytical ground contact shadows (`draw_contact_shadows`), and exact per-bucket attribute-8 (`aInstAnim2`) offset binding on non-MDI GPUs (Mali-G57 / GLES 3.0).
 - Explicit one-shot triggers for game actions and clean pose reset for teleports, save loads, and entity-pool reuse.
 - Standalone `MK_AnimState` API for games whose characters are rendered through `mk_renderer_set_overlay()` rather than emitted by `MK_World`.
 

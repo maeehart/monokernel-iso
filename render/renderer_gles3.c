@@ -190,6 +190,14 @@ struct MK_Renderer {
     GLuint    inst_vbo;
     MeshSlice slices[MK_MESH_COUNT];
 
+    /* Soft analytical ground contact shadow under grounded humanoids & creatures */
+    GLuint    cshadow_prog;
+    GLint     cs_uViewProj;
+    GLint     cs_uMapSize;
+    GLint     cs_uFoWTex;
+    GLuint    cshadow_vao;
+    GLuint    cshadow_vbo;
+
     /* Fused single-call instanced dispatch: GL_EXT_multi_draw_indirect + GL_EXT_base_instance.
      * One multi-draw replaces one instanced draw call per non-empty mesh bucket. */
     int       use_mdi;
@@ -2548,8 +2556,81 @@ static void build_skiff_mesh(DynVec *dv) {
     }
 }
 
+/* Bake subtle per-vertex anatomical crevice AO into unused aJoint.z [0..255] at init
+ * (zero runtime CPU or VBO cost!) and tag true glowing optics/visors/screens with bit 3 (8u). */
+static void bake_humanoid_crevice_ao(DynVec *dv, uint32_t v0, uint32_t v1) {
+    for (uint32_t i = v0; i < v1; ++i) {
+        const MeshVert *v = &dv->verts[i];
+        uint8_t bone = dv->joints[i * 4u + 0u];
+        uint8_t flg  = dv->joints[i * 4u + 3u];
+        float ay = fabsf(v->py);
+        float ao = 1.0f;
+
+        /* 1. Under chin / jaw / neck crease */
+        if (bone == 3u && v->pz < 1.485f) {
+            float t = (1.485f - v->pz) / 0.125f;
+            if (t > 1.0f) t = 1.0f;
+            if (v->nz < 0.25f) ao *= (1.0f - 0.30f * t);
+            else ao *= (1.0f - 0.14f * t);
+        }
+        /* 2. Armpit / inner upper-arm & ribcage recess */
+        if ((bone == 2u || bone == 10u || bone == 12u) &&
+            v->pz > 1.04f && v->pz < 1.29f && ay > 0.12f && ay < 0.25f) {
+            float d_z = 1.0f - fabsf(v->pz - 1.18f) * (1.0f / 0.14f);
+            if (d_z > 0.0f && v->nz < 0.30f) ao *= (1.0f - 0.24f * d_z);
+        }
+        /* 3. Waist / belt tuck crease */
+        if ((bone == 1u || bone == 2u || bone == 15u) && v->pz > 0.81f && v->pz < 0.94f) {
+            float d_w = 1.0f - fabsf(v->pz - 0.875f) * (1.0f / 0.068f);
+            if (d_w > 0.0f) ao *= (1.0f - 0.18f * d_w);
+        }
+        /* 4. Inner thighs / pelvic underside */
+        if ((bone == 1u || bone == 4u || bone == 7u) && ay < 0.115f && v->pz > 0.54f && v->pz < 0.85f) {
+            float t = (1.0f - ay / 0.115f);
+            ao *= (1.0f - 0.28f * t);
+        }
+        /* 5. Downward-facing undersides & ground boot arch */
+        if (v->nz < -0.20f) {
+            float d = (-v->nz - 0.20f) * (1.0f / 0.80f);
+            ao *= (1.0f - 0.20f * d);
+        }
+        if (v->pz < 0.11f) {
+            float t = (0.11f - v->pz) / 0.11f;
+            ao *= (1.0f - 0.22f * t);
+        }
+        if (ao < 0.20f) ao = 0.20f;
+        if (ao > 1.00f) ao = 1.00f;
+        dv->joints[i * 4u + 2u] = (uint8_t)(ao * 255.0f + 0.5f);
+
+        /* Tag bright emissive tech lenses/visors/wrist-GPS/med-tablets (bit 3 = 8u) */
+        if ((flg & 4u) && v->b > 0.72f && (v->b - v->r > 0.16f || (v->r > 0.78f && v->g > 0.90f))) {
+            dv->joints[i * 4u + 3u] = (uint8_t)(flg | 8u);
+        }
+    }
+}
+
+static void bake_creature_crevice_ao(DynVec *dv, uint32_t v0, uint32_t v1) {
+    for (uint32_t i = v0; i < v1; ++i) {
+        const MeshVert *v = &dv->verts[i];
+        float ao = 1.0f;
+        if (v->nz < -0.15f) ao *= (1.0f - 0.30f * ((-v->nz - 0.15f) / 0.85f));
+        if (v->pz < 0.18f) ao *= (1.0f - 0.26f * ((0.18f - v->pz) / 0.18f));
+        if (ao < 0.25f) ao = 0.25f;
+        dv->joints[i * 4u + 2u] = (uint8_t)(ao * 255.0f + 0.5f);
+        /* Tag glowing alien eyes/sacs (saturated neon bright vertices) */
+        {
+            float mx = fmaxf(v->r, fmaxf(v->g, v->b));
+            float mn = fminf(v->r, fminf(v->g, v->b));
+            if (mx > 0.82f && (mx - mn) > 0.28f) {
+                dv->joints[i * 4u + 3u] |= 8u;
+            }
+        }
+    }
+}
+
 static void build_mega_meshes(MK_Renderer *r) {
     DynVec dv;
+    uint32_t v0;
     memset(&dv, 0, sizeof(dv));
 
     /* 0: Generic box */
@@ -2559,12 +2640,16 @@ static void build_mega_meshes(MK_Renderer *r) {
 
     /* 1: Sculpted Tactical Operative (facing +X) */
     r->slices[MK_MESH_RANGER].index_offset = dv.icount;
+    v0 = dv.vcount;
     build_ranger_mesh(&dv);
+    bake_humanoid_crevice_ao(&dv, v0, dv.vcount);
     r->slices[MK_MESH_RANGER].index_count = dv.icount - r->slices[MK_MESH_RANGER].index_offset;
 
     /* 2: Sculpted Heavy Enforcer (facing +X) */
     r->slices[MK_MESH_ENEMY].index_offset = dv.icount;
+    v0 = dv.vcount;
     build_enemy_mesh(&dv);
+    bake_humanoid_crevice_ao(&dv, v0, dv.vcount);
     r->slices[MK_MESH_ENEMY].index_count = dv.icount - r->slices[MK_MESH_ENEMY].index_offset;
 
     /* 3: Tracer projectile */
@@ -2597,12 +2682,16 @@ static void build_mega_meshes(MK_Renderer *r) {
 
     /* 7: Sculpted arachnid alien bug (facing +X) */
     r->slices[MK_MESH_ALIEN_BUG].index_offset = dv.icount;
+    v0 = dv.vcount;
     build_alien_bug_mesh(&dv);
+    bake_creature_crevice_ao(&dv, v0, dv.vcount);
     r->slices[MK_MESH_ALIEN_BUG].index_count = dv.icount - r->slices[MK_MESH_ALIEN_BUG].index_offset;
 
     /* 8: Sculpted hulking alien brute / matriarch (facing +X) */
     r->slices[MK_MESH_ALIEN_BRUTE].index_offset = dv.icount;
+    v0 = dv.vcount;
     build_alien_brute_mesh(&dv);
+    bake_creature_crevice_ao(&dv, v0, dv.vcount);
     r->slices[MK_MESH_ALIEN_BRUTE].index_count = dv.icount - r->slices[MK_MESH_ALIEN_BRUTE].index_offset;
 
     /* 9: Hollow beveled ground ring (outer radius 0.5, inner radius 0.37) */
@@ -2627,17 +2716,23 @@ static void build_mega_meshes(MK_Renderer *r) {
 
     /* 13: Unarmed civilian / inmate (facing +X) */
     r->slices[MK_MESH_CIVILIAN].index_offset = dv.icount;
+    v0 = dv.vcount;
     build_civilian_mesh(&dv);
+    bake_humanoid_crevice_ao(&dv, v0, dv.vcount);
     r->slices[MK_MESH_CIVILIAN].index_count = dv.icount - r->slices[MK_MESH_CIVILIAN].index_offset;
 
     /* 14: Long-coat clinic medic / archivist (facing +X) */
     r->slices[MK_MESH_MEDIC].index_offset = dv.icount;
+    v0 = dv.vcount;
     build_medic_mesh(&dv);
+    bake_humanoid_crevice_ao(&dv, v0, dv.vcount);
     r->slices[MK_MESH_MEDIC].index_count = dv.icount - r->slices[MK_MESH_MEDIC].index_offset;
 
     /* 15: Heavy-trenchcoat harbor trader / smuggler (facing +X) */
     r->slices[MK_MESH_TRADER].index_offset = dv.icount;
+    v0 = dv.vcount;
     build_trader_mesh(&dv);
+    bake_humanoid_crevice_ao(&dv, v0, dv.vcount);
     r->slices[MK_MESH_TRADER].index_count = dv.icount - r->slices[MK_MESH_TRADER].index_offset;
 
     /* 16: Industrial harbor streetlamp / cage worklight */
@@ -3576,8 +3671,9 @@ static const char *MK_INST_ANIM_GLSL_A =
 "vec3 mkRVZ(vec3 q, float a){float c=cos(a),s=sin(a);return vec3(c*q.x-s*q.y,s*q.x+c*q.y,q.z);}\n"
 "vec3 mkRVX(vec3 q, float a){float c=cos(a),s=sin(a);return vec3(q.x,c*q.y-s*q.z,s*q.y+c*q.z);}\n"
 "vec4 mkFootTgt(float u, float side, float yH, float Lc, float duty, vec2 uDir,\n"
-"               float walkW, float runW, float strfW, float crStand, float cbtW){\n"
-" vec3 idleA=vec3(side*(0.095*cbtW+0.025*(1.0-cbtW)), side*(yH+0.018*cbtW), 0.080);\n"
+"               float walkW, float runW, float strfW, float crStand, float cbtW, float wS){\n"
+" float unl=max(0.0,-side*wS);\n"
+" vec3 idleA=vec3(side*(0.095*cbtW+0.025*(1.0-cbtW))+unl*0.032, side*(yH+0.018*cbtW+unl*0.014), 0.080);\n"
 " float halfS=0.5*duty*Lc, d, lift=0.0, fp=0.0;\n"
 " if(u<duty){\n"
 "  float s=u/duty;\n"
@@ -3616,6 +3712,7 @@ static const char *MK_INST_ANIM_GLSL_A2 =
 " if(sub==2){\n"
 "  p=p-vec3(0.0,side*yH,0.080)+Ae;\n"
 "  mkRotY(p,n,Ae,fP);\n"
+"  mkRotZ(p,n,Ae,side*0.085);\n"
 "  if(clampZ==1)p.z=max(p.z,0.002);\n"
 " }else{\n"
 "  vec3 P0=(sub==0)?H:K; vec3 P1=(sub==0)?K:Ae;\n"
@@ -3711,16 +3808,21 @@ static const char *MK_INST_ANIM_GLSL_B =
 " float Lc=0.76+strideQ*0.04; float duty=0.56-strideQ*0.0106667;\n"
 " vec2 uDir=vec2(cos(mAng),sin(mAng));\n"
 " float sPh=sin(ph), cPh=cos(ph), c2Ph=cos(ph*2.0);\n"
+" float br=pow(clamp(0.5+0.5*sPh,0.0,1.0),1.6);\n"
+" float macroT=(clip<=1||clip==8)?actT:0.0;\n"
+" float bank=(clip>=2&&clip<=6&&acroMode==0)?((actT-0.5)*2.0):0.0;\n"
+" float mAng0=macroT*6.2831853;\n"
+" float wS=(clip==0&&walkW<0.1)?(smoothstep(-0.55,0.55,sin(mAng0))*2.0-1.0):0.0;\n"
 " float yH=(mid==2)?0.130:0.116;\n"
 " float pelZ=-0.024-0.032*walkW-0.024*runW+mix(-0.026,0.040,runW)*c2Ph*walkW-0.43*crStand-0.22*crMove;\n"
-" float pelY=sPh*(0.024*walkW*(1.0-0.55*runW)*(1.0-0.6*strfW))+sPh*0.010*(1.0-walkW)*(1.0-crStand);\n"
+" float pelY=sPh*(0.024*walkW*(1.0-0.55*runW)*(1.0-0.6*strfW))+(wS*0.026+(br-0.5)*0.008)*(1.0-walkW)*(1.0-crStand)+sPh*0.007*crStand;\n"
 " float pelX=0.02*walkW+0.04*runW+0.06*crStand+0.04*crMove;\n"
 " float fwdF=clamp(abs(uDir.x),0.2,1.0);\n"
 " float pelYaw=-0.135*cPh*walkW*fwdF*(1.0-0.5*strfW)-0.14*cbtW*(1.0-walkW)-0.20*crStand;\n"
-" float pelRoll=0.052*sPh*walkW*(1.0-0.4*strfW);\n"
+" float pelRoll=0.052*sPh*walkW*(1.0-0.4*strfW)+wS*0.044*(1.0-walkW)*(1.0-crStand)+bank*0.07*walkW;\n"
 " float uPitch=0.02+0.08*cbtW*(1.0-walkW)+(0.08+0.15*runW+0.12*float(clip==4))*walkW+0.36*crStand+0.34*crMove;\n"
-" float uRoll=-0.060*sPh*walkW-uDir.y*0.14*strfW;\n"
-" float clipYaw=0.0, hYaw=0.0, hPitch=-0.22*crStand-0.16*crMove, hRoll=0.0;\n"
+" float uRoll=-0.060*sPh*walkW-uDir.y*0.14*strfW-wS*0.038*(1.0-walkW)*(1.0-crStand)+bank*0.20*walkW;\n"
+" float clipYaw=0.0, hYaw=0.0, hPitch=-0.22*crStand-0.16*crMove, hRoll=-bank*0.12*walkW;\n"
 " float wPitch=0.04*cbtW*(1.0-walkW)+(0.18-0.08*runW)*walkW*(1.0-aimLock)+0.08*crStand;\n"
 " float wYaw=0.09*cbtW*(1.0-walkW)+(0.18+0.18*runW+0.08*cPh*runW)*walkW*(1.0-aimLock);\n"
 " vec3 wOff=vec3(0.02*aimLock+0.02*crStand, 0.03*runW*(1.0-aimLock), -0.02*crStand);\n"
@@ -3729,10 +3831,22 @@ static const char *MK_INST_ANIM_GLSL_B =
 "  wYaw=0.36*(1.0-walkW)+(0.34+0.12*runW+0.06*cPh*runW)*walkW;\n"
 "  wOff=vec3(0.04, -0.02+0.03*runW, -0.04);\n"
 "  if(abs(twist)>0.04){hYaw=clamp(twist*0.82,-0.92,0.92);}\n"
-" }\n"
+" }\n";
+
+static const char *MK_INST_ANIM_GLSL_B1 =
 " float thrArm=0.0, thrRel=0.0, healK=0.0, melK=0.0;\n"
-" if(clip==0&&walkW<0.1){if(abs(twist)<=0.04){hYaw=sin(ph*0.5)*0.13;} clipYaw=cPh*0.03;}\n"
-" else if(clip==6){uPitch=-0.05+0.26*crMove; hPitch=0.10-0.12*crMove; wPitch=0.0; wYaw=0.0; wOff=vec3(0.02,0.0,0.03);}\n"
+" if(clip==0&&walkW<0.1){\n"
+"  float gz=smoothstep(0.18,0.44,sin(mAng0))-smoothstep(0.18,0.44,-sin(mAng0));\n"
+"  if(abs(twist)<=0.04){hYaw=gz*0.34; hRoll+=gz*0.055; hPitch+=-0.045*smoothstep(0.52,0.85,cos(mAng0*2.0));}\n"
+"  clipYaw=wS*0.045+(br-0.5)*0.025;\n"
+" }else if(clip==1&&walkW<0.1){\n"
+"  float gz=smoothstep(0.24,0.54,sin(mAng0))-smoothstep(0.24,0.54,-sin(mAng0));\n"
+"  if(abs(twist)<=0.04){hYaw=gz*0.20; hRoll+=gz*0.03;}\n"
+"  pelZ-=br*0.008; wPitch+=(br-0.5)*0.032; wOff.z+=(br-0.5)*0.010;\n"
+" }else if(clip==7){\n"
+"  pelZ+=(br-0.5)*0.016; hPitch+=(br-0.5)*0.05; wPitch+=(br-0.5)*0.024;\n"
+"  if(abs(twist)<=0.04){float gz=smoothstep(0.22,0.55,sin(ph*0.5))-smoothstep(0.22,0.55,-sin(ph*0.5)); hYaw=gz*0.24; hRoll+=gz*0.035;}\n"
+" }else if(clip==6){uPitch=-0.05+0.26*crMove; hPitch=0.10-0.12*crMove; wPitch=0.0; wYaw=0.0; wOff=vec3(0.02,0.0,0.03);}\n"
 " else if(clip==8){uPitch=0.14+0.18*crMove; hRoll=-0.09; hPitch=0.06-0.10*crMove; wPitch=0.0; wYaw=0.0; wOff=vec3(0.03,0.01,0.04);}\n"
 " else if(clip==9){float k=sin(min(actT*4.5,1.0)*1.5708)*exp(-actT*3.8);\n"
 "  uPitch=0.13+0.16*crMove-0.12*k; clipYaw=-0.08*k; wPitch=-0.16*k; wYaw=0.0; wOff=vec3(0.03-0.07*k,0.01,0.04+0.02*k);}\n"
@@ -3793,7 +3907,7 @@ static const char *MK_INST_ANIM_GLSL_B3 =
 "  float side=(bone<=6)?1.0:-1.0; int sub=(bone<=6)?(bone-4):(bone-7);\n"
 "  float uLeg=fract(g01+((side>0.0)?0.0:0.5));\n"
 "  vec3 H=vec3(0.0,0.0,0.840)+pelOff+mkRVZ(mkRVX(vec3(0.0,side*yH,0.0),pelRoll),pelYaw);\n"
-"  vec4 At=mkFootTgt(uLeg,side,yH,Lc,duty,uDir,walkW,runW,strfW,crStand,cbtW);\n"
+"  vec4 At=mkFootTgt(uLeg,side,yH,Lc,duty,uDir,walkW,runW,strfW,crStand,cbtW,wS);\n"
 "  if(acroMode!=0){\n"
 "   float t=clamp(actT,0.0,1.0);\n"
 "   if(acroMode==3&&t<0.72){\n"
@@ -3814,20 +3928,22 @@ static const char *MK_INST_ANIM_GLSL_B3 =
 " }else if(bone==15){\n"
 "  float hem=segT*segT; float sd=(p.y>=0.0)?1.0:-1.0;\n"
 "  mkRotX(p,n,vec3(0.0,0.0,0.840),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.840),pelYaw); p+=pelOff;\n"
-"  p.x+=(cPh*0.12*sd*uDir.x-0.06*uDir.x)*walkW*hem-0.16*crW*hem;\n"
-"  p.y+=(cPh*0.08*sd*uDir.y-0.03*uDir.y)*walkW*hem;\n"
+"  p.x+=(cPh*0.12*sd*uDir.x-0.06*uDir.x)*walkW*hem-0.16*crW*hem+(br-0.5)*0.018*(1.0-walkW)*hem;\n"
+"  p.y+=(cPh*0.08*sd*uDir.y-0.03*uDir.y)*walkW*hem+(wS*0.016*(1.0-walkW)+bank*0.06*walkW)*hem;\n"
 "  if(acroMode==0)p.z=max(p.z,0.05+0.04*walkW*hem);\n"
 " }else{\n"
 "  float spT=(bone==2)?smoothstep(0.0,0.36,segT):1.0;\n"
 "  if(bone==2||bone==3){\n"
-"   float br=sPh*(0.011+0.008*cbtW)*(1.0-walkW)*(acroMode==0?1.0:0.0);\n"
-"   p.z+=br*spT; p.x+=br*0.35*spT;\n"
+"   float brC=(br-0.35)*(0.015+0.010*cbtW)*(1.0-walkW)*(acroMode==0?1.0:0.0);\n"
+"   p.z+=brC*spT; p.x+=brC*0.38*spT;\n"
 "  }\n"
 "  if(bone==3){\n"
 "   float hw=smoothstep(0.05,0.65,segT);\n"
+"   float hYawUse=hYaw;\n"
+"   if(walkW>0.2&&abs(twist)<=0.04&&clip>=2&&clip<=4){hYawUse-=uYaw*0.44;}\n"
 "   mkRotX(p,n,vec3(0.012,0.0,1.390),hRoll*hw);\n"
 "   mkRotY(p,n,vec3(0.012,0.0,1.390),(hPitch-uPitch*0.42)*hw);\n"
-"   mkRotZ(p,n,vec3(0.012,0.0,1.390),hYaw*hw);\n"
+"   mkRotZ(p,n,vec3(0.012,0.0,1.390),hYawUse*hw);\n"
 "  }else if(bone==14){\n"
 "   float mS=(mid==14)?0.25:1.0;\n"
 "   vec3 wPiv=(mid==14)?vec3(0.04,0.07,1.220):vec3(0.04,-0.06,1.220);\n"
@@ -3859,13 +3975,17 @@ static const char *MK_INST_ANIM_GLSL_B4 =
 "   }else{\n"
 "    float ySh=(mid==15)?0.206:((mid==2)?0.228:((mid==1)?0.200:((mid==14)?0.172:0.182)));\n"
 "    vec3 shP=vec3(0.010,side*ySh,(mid==13)?1.248:1.258); vec3 elP=vec3(0.006,side*(ySh+0.024),1.010);\n"
-"    float shA=side*cPh*(0.42+0.56*runW)*walkW*(1.0-0.6*strfW)+0.06*sPh*(1.0-walkW);\n"
-"    float elA=-(0.16+max(0.0,-shA)*0.68+0.78*runW)*walkW-0.12*(1.0-walkW);\n"
+"    float idleSh=((side>0.0)?0.07:-0.04)+side*wS*0.055+side*(br-0.5)*0.032;\n"
+"    float idleEl=((side>0.0)?-0.22:-0.14)-(br-0.5)*0.04;\n"
+"    float shA=side*cPh*(0.42+0.56*runW)*walkW*(1.0-0.6*strfW)+idleSh*(1.0-walkW);\n"
+"    float elA=-(0.16+max(0.0,-shA)*0.68+0.78*runW)*walkW+idleEl*(1.0-walkW);\n"
 "    if(acroMode!=0){shA=(acroMode==2&&side>0.0)?-0.95*acroVaultL:-0.78; elA=-0.95;}\n"
 "    else if(clip==12&&side<0.0){shA=thrArm; elA=thrRel*((isArm==1)?0.35:1.0);}\n"
+"    else if(clip==12&&side>0.0){shA=-0.42*sin(actT*3.14159); elA=-0.58;}\n"
 "    else if(clip==11&&side<0.0){shA=-1.15*max(0.0,melK)+0.65*max(0.0,-melK); elA=-0.65;}\n"
 "    else if(clip==14){shA=-0.82*healK; elA=-0.58*healK;}\n"
 "    if(sub==1){mkRotY(p,n,elP,elA);}\n"
+"    if(acroMode==0){mkRotX(p,n,shP,side*(0.082-0.025*walkW));}\n"
 "    mkRotY(p,n,shP,shA);\n"
 "    if(acroMode==0){p.y+=side*0.022*abs(uYaw);}\n"
 "   }\n"
@@ -3889,6 +4009,7 @@ static const char *MK_INST_ANIM_GLSL_C =
 " highp float hi=floor(raw*0.00390625);\n"
 " float amp=mod(hi,64.0)*0.015873016;\n"
 " float act=floor(hi*0.015625);\n"
+" float macC=aInstAnim2.w*6.2831853;\n"
 " if(mid==7){\n"
 "  if(act>0.5&&act<1.5){\n"
 "   float u=mod(raw,256.0)*0.003921569;\n"
@@ -3901,9 +4022,11 @@ static const char *MK_INST_ANIM_GLSL_C =
 "   float g=(p.x>0.10?0.0:(p.x<-0.10?0.0:1.0));\n"
 "   if(p.y<0.0)g=1.0-g;\n"
 "   float lp=ph+g*3.14159265;\n"
-"   p.x+=sin(lp)*0.15*amp*lw; p.z+=max(0.0,cos(lp))*0.12*amp*lw;\n"
-"   p.z+=abs(sin(ph))*0.045*amp*(1.0-lw);\n"
-"   if(p.x<-0.18)p.y+=sin(ph)*0.04*amp*(1.0-lw);\n"
+"   float mv=smoothstep(0.12,0.30,amp);\n"
+"   p.x+=sin(lp)*0.15*amp*lw*mv; p.z+=max(0.0,cos(lp))*0.12*amp*lw*mv;\n"
+"   p.z+=(abs(sin(ph))*0.045*amp*mv+sin(ph)*0.025*(1.0-mv))*(1.0-lw);\n"
+"   if(p.x<-0.18)p.y+=(sin(ph)*0.04*amp*mv+sin(macC)*0.03*(1.0-mv))*(1.0-lw);\n"
+"   if(p.x>0.18&&mv<0.5){mkRotZ(p,n,vec3(0.18,0.0,0.28),sin(macC*2.0)*0.18*(1.0-mv));}\n"
 "  }\n"
 " }else if(mid==8){\n"
 "  if(act>0.5&&act<1.5){\n"
@@ -3913,11 +4036,16 @@ static const char *MK_INST_ANIM_GLSL_C =
 "   mkRotY(p,n,vec3(0.0,0.0,0.72),-0.34*lf*amp);\n"
 "   p.z+=lf*0.34*amp*aw; p.x+=max(0.0,-lf)*0.42*amp*aw;\n"
 "  }else if(p.z>0.04){\n"
+"   float mv=smoothstep(0.12,0.30,amp);\n"
 "   if(p.z<0.78){\n"
 "    float sd=(p.y>=0.0)?1.0:-1.0; float lw=smoothstep(0.80,0.58,p.z);\n"
-"    mkRotY(p,n,vec3(0.0,sd*0.24,0.78),sin(ph)*0.40*amp*sd*lw);\n"
-"    p.z=max(p.z,0.032+max(0.0,sin(ph)*sd)*0.08*amp*lw);\n"
-"   }else{p.z+=abs(sin(ph))*0.075*amp; mkRotY(p,n,vec3(0.0,0.0,0.80),0.10*amp);}\n"
+"    mkRotY(p,n,vec3(0.0,sd*0.24,0.78),sin(ph)*0.40*amp*sd*lw*mv);\n"
+"    p.z=max(p.z,0.032+max(0.0,sin(ph)*sd)*0.08*amp*lw*mv);\n"
+"   }else{\n"
+"    p.z+=abs(sin(ph))*0.075*amp*mv+sin(ph)*0.036*(1.0-mv);\n"
+"    mkRotX(p,n,vec3(0.0,0.0,0.80),sin(macC)*0.07*(1.0-mv));\n"
+"    mkRotY(p,n,vec3(0.0,0.0,0.80),0.10*amp*mv+0.04*(1.0-mv));\n"
+"   }\n"
 "  }\n"
 " }else if(mid==10){\n"
 "  float pl=sin(ph)*0.07*amp+((act>0.5&&act<1.5)?0.16*amp:0.0);\n"
@@ -3938,18 +4066,20 @@ static const char *INST_VS =
     "out vec3 vNormal;\n"
     "out vec3 vColor;\n"
     "void main() {\n"
+    "    int mid = int(aInstTint.a * 255.0 + 0.5);\n"
     "    vec3 ap = aPos;\n"
     "    vec3 an = aNormal;\n"
-    "    mkApplyAnim(int(aInstTint.a * 255.0 + 0.5), aInstAnimNorm, ap, an);\n"
+    "    mkApplyAnim(mid, aInstAnimNorm, ap, an);\n"
     "    float ang = aInstYawNorm * 6.2831853;\n"
     "    float cs = cos(ang);\n"
     "    float sn = sin(ang);\n"
     "    vec3 lp = ap * aInstPosScale.w;\n"
     "    vec3 wp = vec3(lp.x * cs - lp.y * sn, lp.x * sn + lp.y * cs, lp.z) + aInstPosScale.xyz;\n"
     "    vec3 wn = vec3(an.x * cs - an.y * sn, an.x * sn + an.y * cs, an.z);\n"
+    "    float crev = (aJoint.z > 0.001) ? mix(0.56, 1.0, aJoint.z) : 1.0;\n"
     "    vWorldPos = wp;\n"
     "    vNormal = wn;\n"
-    "    vColor = mkDetailTint(aColor, aInstTint.rgb, int(aInstTint.a * 255.0 + 0.5), aPos, aJoint);\n"
+    "    vColor = mkDetailTint(aColor, aInstTint.rgb, mid, aPos, aJoint) * sqrt(crev);\n"
     "    gl_Position = uViewProj * vec4(wp, 1.0);\n"
     "}\n";
 
@@ -4071,10 +4201,10 @@ static const char *FWD_INST_FS =
     "    vec3 V = normalize(uEye - vWorldPos);\n"
     "    vec3 base = pow(vColor, vec3(2.2));\n"
     "    float ndl = max(dot(N, L), 0.0);\n"
-    "    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.8) * 0.40;\n"
-    "    float coat = pow(max(N.z, 0.0), 12.0) * 0.12;\n"
+    "    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.8) * 0.24;\n"
+    "    float coat = pow(max(N.z, 0.0), 12.0) * 0.08;\n"
     "    vec3 H = normalize(L + V);\n"
-    "    float spec = pow(max(dot(N, H), 0.0), 28.0) * 0.16 * step(0.1, ndl);\n"
+    "    float spec = pow(max(dot(N, H), 0.0), 28.0) * 0.14 * step(0.1, ndl);\n"
     "    vec3 hemi = mix(vec3(0.07, 0.07, 0.08), vec3(0.16, 0.22, 0.32), N.z * 0.5 + 0.5);\n"
     "    vec3 pointSum = vec3(0.0);\n"
     "    for (int i = 0; i < 64; ++i) {\n"
@@ -4094,7 +4224,8 @@ static const char *FWD_INST_FS =
     "    vec3 sheen = mix(base, vec3(0.85, 0.92, 1.0), 0.35) * coat + vec3(spec);\n"
     "    vec3 lit = base * (hemi + vec3(0.95, 0.84, 0.72) * ndl + pointSum) + base * rim + sheen;\n"
     "    float lum = dot(vColor, vec3(0.299, 0.587, 0.114));\n"
-    "    if (lum > 0.72) lit += base * (0.75 + 0.18 * sin(uTime * 5.0));\n"
+    "    float sat = max(vColor.r, max(vColor.g, vColor.b)) - min(vColor.r, min(vColor.g, vColor.b));\n"
+    "    if (lum > 0.78 && sat > 0.16) lit += base * (0.62 + 0.14 * sin(uTime * 5.0));\n"
     "    float dist = length(uEye - vWorldPos);\n"
     "    float fog = clamp((dist - 24.0) / 52.0, 0.0, 0.46);\n"
     "    lit = mix(lit, vec3(0.014, 0.020, 0.032), fog);\n"
@@ -4132,6 +4263,57 @@ static const char *ZONLY_INST_VS =
 static const char *ZONLY_FS =
     "#version 300 es\n"
     "void main() {}\n";
+
+static const char *CSHADOW_VS =
+    "#version 300 es\n"
+    "layout(location=0) in vec2 aQuad;\n"
+    "layout(location=3) in vec4 aInstPosScale;\n"
+    "layout(location=5) in vec4 aInstTint;\n"
+    "layout(location=6) in highp float aInstAnimNorm;\n"
+    "layout(location=8) in vec4 aInstAnim2;\n"
+    "uniform mat4 uViewProj;\n"
+    "out vec2 vUv;\n"
+    "out vec2 vWorldXY;\n"
+    "out float vAlpha;\n"
+    "void main() {\n"
+    "    int mid = int(aInstTint.a * 255.0 + 0.5);\n"
+    "    float rad = (mid == 8) ? 0.96 : ((mid == 7) ? 0.64 : 0.56);\n"
+    "    float alpha = 0.40;\n"
+    "    highp float b2 = floor(aInstAnim2.z * 255.0 + 0.5);\n"
+    "    int clip = int(mod(b2, 16.0) + 0.1);\n"
+    "    float actT = aInstAnim2.w;\n"
+    "    if (clip == 15) {\n"
+    "        float lift = sin(clamp(actT, 0.0, 1.0) * 3.14159265);\n"
+    "        rad *= (1.0 + 0.24 * lift);\n"
+    "        alpha *= (1.0 - 0.52 * lift);\n"
+    "    } else if (clip == 7) {\n"
+    "        rad *= 1.12;\n"
+    "        alpha = 0.48;\n"
+    "    }\n"
+    "    vec2 xy = aInstPosScale.xy + aQuad * (rad * aInstPosScale.w);\n"
+    "    vec3 wp = vec3(xy, aInstPosScale.z + 0.016);\n"
+    "    vUv = aQuad;\n"
+    "    vWorldXY = xy;\n"
+    "    vAlpha = alpha;\n"
+    "    gl_Position = uViewProj * vec4(wp, 1.0);\n"
+    "}\n";
+
+static const char *CSHADOW_FS =
+    "#version 300 es\n"
+    "precision mediump float;\n"
+    "in vec2 vUv;\n"
+    "in vec2 vWorldXY;\n"
+    "in float vAlpha;\n"
+    "uniform vec2 uMapSize;\n"
+    "uniform sampler2D uFoWTex;\n"
+    "out vec4 outColor;\n"
+    "void main() {\n"
+    "    float r2 = dot(vUv, vUv);\n"
+    "    if (r2 >= 1.0) discard;\n"
+    "    float fow = smoothstep(0.18, 0.72, texture(uFoWTex, clamp(vWorldXY / uMapSize, 0.0, 1.0)).r);\n"
+    "    float fall = exp(-r2 * 3.6) * (1.0 - r2);\n"
+    "    outColor = vec4(0.015, 0.020, 0.032, fall * vAlpha * fow);\n"
+    "}\n";
 
 static GLuint compile_shader_vec(GLenum type, const char *const *parts, GLsizei count, int quiet) {
     GLuint s = glCreateShader(type);
@@ -4186,11 +4368,11 @@ static GLuint link_program_shaders(GLuint vs, GLuint fs, int quiet) {
 
 static GLuint link_inst_program(const char *vs_hdr, const char *vs_body,
                                 const char *fs_hdr, const char *fs_src, int quiet) {
-    const char *vp[10] = { vs_hdr, MK_INST_ANIM_GLSL_A, MK_INST_ANIM_GLSL_A2, MK_INST_PALETTE_GLSL,
-                           MK_INST_ANIM_GLSL_B, MK_INST_ANIM_GLSL_B2, MK_INST_ANIM_GLSL_B3,
-                           MK_INST_ANIM_GLSL_B4, MK_INST_ANIM_GLSL_C, vs_body };
+    const char *vp[11] = { vs_hdr, MK_INST_ANIM_GLSL_A, MK_INST_ANIM_GLSL_A2, MK_INST_PALETTE_GLSL,
+                           MK_INST_ANIM_GLSL_B, MK_INST_ANIM_GLSL_B1, MK_INST_ANIM_GLSL_B2,
+                           MK_INST_ANIM_GLSL_B3, MK_INST_ANIM_GLSL_B4, MK_INST_ANIM_GLSL_C, vs_body };
     const char *fp[2] = { fs_hdr, fs_src };
-    GLuint vs = compile_shader_vec(GL_VERTEX_SHADER, vp, 10, quiet);
+    GLuint vs = compile_shader_vec(GL_VERTEX_SHADER, vp, 11, quiet);
     GLuint fs = compile_shader_vec(GL_FRAGMENT_SHADER, fp, 2, quiet);
     return link_program_shaders(vs, fs, quiet);
 }
@@ -4569,6 +4751,34 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
 
     build_mega_meshes(r);
 
+    r->cshadow_prog = link_program(CSHADOW_VS, CSHADOW_FS, 0);
+    if (r->cshadow_prog) {
+        static const float quad_xy[12] = {
+            -1.0f, -1.0f,  1.0f, -1.0f,  1.0f,  1.0f,
+            -1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f
+        };
+        r->cs_uViewProj = glGetUniformLocation(r->cshadow_prog, "uViewProj");
+        r->cs_uMapSize  = glGetUniformLocation(r->cshadow_prog, "uMapSize");
+        r->cs_uFoWTex   = glGetUniformLocation(r->cshadow_prog, "uFoWTex");
+        glGenVertexArrays(1, &r->cshadow_vao);
+        glGenBuffers(1, &r->cshadow_vbo);
+        glBindVertexArray(r->cshadow_vao);
+        glBindBuffer(GL_ARRAY_BUFFER, r->cshadow_vbo);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(quad_xy), quad_xy, GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (const void *)0);
+        glBindBuffer(GL_ARRAY_BUFFER, r->inst_vbo);
+        glEnableVertexAttribArray(3);
+        glVertexAttribDivisor(3, 1);
+        glEnableVertexAttribArray(5);
+        glVertexAttribDivisor(5, 1);
+        glEnableVertexAttribArray(6);
+        glVertexAttribDivisor(6, 1);
+        glEnableVertexAttribArray(8);
+        glVertexAttribDivisor(8, 1);
+        glBindVertexArray(0);
+    }
+
     glGenTextures(1, &r->fow_tex);
     glBindTexture(GL_TEXTURE_2D, r->fow_tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -4742,6 +4952,9 @@ void mk_renderer_destroy(MK_Renderer *r) {
     if (r->pls_inst_prog)    glDeleteProgram(r->pls_inst_prog);
     if (r->pls_resolve_prog) glDeleteProgram(r->pls_resolve_prog);
     if (r->pls_cluster_prog) glDeleteProgram(r->pls_cluster_prog);
+    if (r->cshadow_prog)     glDeleteProgram(r->cshadow_prog);
+    if (r->cshadow_vao)      glDeleteVertexArrays(1, &r->cshadow_vao);
+    if (r->cshadow_vbo)      glDeleteBuffers(1, &r->cshadow_vbo);
     if (r->shadow_fbo)       glDeleteFramebuffers(1, &r->shadow_fbo);
     if (r->shadow_tex)       glDeleteTextures(1, &r->shadow_tex);
     if (r->empty_vao)        glDeleteVertexArrays(1, &r->empty_vao);
@@ -4787,6 +5000,8 @@ static void bind_inst_attribs_at(uint32_t base_inst) {
                           (const void *)(off + offsetof(MK_Instance, rgba_tint)));
     glVertexAttribPointer(6, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
                           (const void *)(off + offsetof(MK_Instance, height_q8)));
+    glVertexAttribPointer(8, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance),
+                          (const void *)(off + offsetof(MK_Instance, entity_id)));
 }
 
 /* Fused instanced bucket dispatch.
@@ -4841,6 +5056,58 @@ static void draw_instanced_buckets_masked(MK_Renderer *r, uint32_t total_inst, i
 
 static void draw_instanced_buckets(MK_Renderer *r, uint32_t total_inst, int upload_vbo, uint32_t *draws) {
     draw_instanced_buckets_masked(r, total_inst, upload_vbo, 0u, draws);
+}
+
+/* Soft analytical elliptical ground contact shadow under every grounded humanoid & creature.
+ * Draws after terrain & opaque instances (depth LEQUAL, depth-write off, alpha blend) so
+ * boots write depth cleanly in front and the shadow grounds characters without ever floating. */
+static void draw_contact_shadows(MK_Renderer *r, const MK_World *w, uint32_t *draws) {
+    static const uint16_t actor_meshes[7] = {
+        MK_MESH_RANGER, MK_MESH_ENEMY, MK_MESH_CIVILIAN, MK_MESH_MEDIC,
+        MK_MESH_TRADER, MK_MESH_ALIEN_BUG, MK_MESH_ALIEN_BRUTE
+    };
+    uint32_t any = 0u;
+    if (!r->cshadow_prog || !r->cshadow_vao) return;
+    for (int i = 0; i < 7; ++i) any += r->mesh_counts[actor_meshes[i]];
+    if (any == 0u) return;
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glDepthFunc(GL_LEQUAL);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, r->fow_tex);
+
+    glUseProgram(r->cshadow_prog);
+    glUniformMatrix4fv(r->cs_uViewProj, 1, GL_FALSE, w->cam.view_proj);
+    glUniform2f(r->cs_uMapSize, (float)r->map_w, (float)r->map_h);
+    glUniform1i(r->cs_uFoWTex, 0);
+
+    glBindVertexArray(r->cshadow_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, r->inst_vbo);
+    for (int i = 0; i < 7; ++i) {
+        uint16_t m = actor_meshes[i];
+        uint32_t cnt = r->mesh_counts[m];
+        size_t off;
+        if (cnt == 0u) continue;
+        off = (size_t)r->mesh_offsets[m] * sizeof(MK_Instance);
+        glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(MK_Instance),
+                              (const void *)(off + offsetof(MK_Instance, wx)));
+        glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance),
+                              (const void *)(off + offsetof(MK_Instance, rgba_tint)));
+        glVertexAttribPointer(6, 1, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(MK_Instance),
+                              (const void *)(off + offsetof(MK_Instance, height_q8)));
+        glVertexAttribPointer(8, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(MK_Instance),
+                              (const void *)(off + offsetof(MK_Instance, entity_id)));
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)cnt);
+        (*draws)++;
+    }
+    glDisable(GL_BLEND);
+    glEnable(GL_CULL_FACE);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LESS);
 }
 
 static inline void accum_residual_light(float *res, const MK_Renderer *r, const MK_World *w,
@@ -5472,8 +5739,11 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                         sh ^= (uint64_t)(in->height_q8 >> 2); sh *= UINT64_C(1099511628211);
                     }
                     if (in->entity_id != MK_ANIM2_DEFAULT) {
-                        /* Quantize twist/travel/action progress, but include the full clip+stride byte. */
-                        uint32_t ext_q = in->entity_id & 0xF8FFF8F8u;
+                        /* Quantize twist/travel/action progress, include full clip+stride byte;
+                         * ignore slow idle macro weight-shift in byte 3 so idle scenes stay cached. */
+                        uint32_t clip_id = (in->entity_id >> 16) & 15u;
+                        uint32_t mask = (clip_id <= 1u || clip_id == 8u) ? 0x00FFF8F8u : 0xF8FFF8F8u;
+                        uint32_t ext_q = in->entity_id & mask;
                         sh ^= (uint64_t)ext_q; sh *= UINT64_C(1099511628211);
                     }
                 }
@@ -5620,6 +5890,10 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             }
             draw_instanced_buckets(r, total_inst, 1, &draws);
         }
+    }
+
+    if (total_inst > 0u) {
+        draw_contact_shadows(r, w, &draws);
     }
 
     glBindVertexArray(0);

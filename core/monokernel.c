@@ -735,20 +735,27 @@ static float mk_wrap_pi(float a) {
 }
 
 void mk_anim_state_init(MK_AnimState *a, float px, float py, float hp, float yaw_rad, uint32_t seed) {
+    uint32_t h1, h2;
     if (!a) return;
     memset(a, 0, sizeof(*a));
-    a->prev_px     = px;
-    a->prev_py     = py;
-    a->prev_hp     = hp;
-    a->idle_phase  = fmodf((float)seed * 0.193f, 1.0f);
-    a->move_yaw    = yaw_rad;
-    a->legs_yaw    = yaw_rad;
-    a->aim_yaw     = yaw_rad;
-    a->scale       = 1.0f;
-    a->stride_q    = 6u;
-    a->initialized = 1u;
-    a->packed_h    = mk_pack_anim((uint8_t)(a->idle_phase * 255.0f), 4u, 0u);
-    a->packed_ext  = MK_ANIM2_DEFAULT;
+    a->prev_px        = px;
+    a->prev_py        = py;
+    a->prev_hp        = hp;
+    a->seed           = seed;
+    h1                = (seed * 2654435761u) & 0xFFFFu;
+    h2                = (seed * 2246822519u + 1337u) & 0xFFFFu;
+    a->idle_phase     = (float)h1 * (1.0f / 65536.0f);
+    a->macro_phase    = (float)h2 * (1.0f / 65536.0f);
+    a->move_yaw       = yaw_rad;
+    a->prev_move_yaw  = yaw_rad;
+    a->legs_yaw       = yaw_rad;
+    a->aim_yaw        = yaw_rad;
+    a->smooth_aim_yaw = yaw_rad;
+    a->scale          = 1.0f;
+    a->stride_q       = 6u;
+    a->initialized    = 1u;
+    a->packed_h       = mk_pack_anim((uint8_t)(a->idle_phase * 255.0f), 4u, 0u);
+    a->packed_ext     = MK_ANIM2_DEFAULT;
 }
 
 void mk_anim_state_set_stance(MK_AnimState *a, uint8_t stance) {
@@ -783,16 +790,18 @@ void mk_anim_state_trigger(MK_AnimState *a, uint8_t clip_id, float duration_sec)
 void mk_anim_state_snap(MK_AnimState *a, float px, float py, float hp, float yaw_rad) {
     float scale;
     uint8_t stance;
+    uint32_t seed;
     if (!a) return;
-    /* Preserve intentional visual scale/stance, but clear every transient pose channel. */
+    /* Preserve intentional visual scale/stance and unique actor seed, clearing transients. */
     scale  = a->scale;
     stance = a->stance;
-    mk_anim_state_init(a, px, py, hp, yaw_rad, 0u);
+    seed   = a->seed;
+    mk_anim_state_init(a, px, py, hp, yaw_rad, seed);
     a->scale       = (scale > 0.05f) ? scale : 1.0f;
     a->stance      = stance;
     a->active_clip = (stance == MK_STANCE_AIM) ? MK_ANIM_AIM :
                      ((stance == MK_STANCE_COMBAT) ? MK_ANIM_IDLE_COMBAT : MK_ANIM_IDLE_CALM);
-    a->packed_ext  = mk_pack_anim2(0.0f, 0.0f, a->active_clip, a->stride_q, 0.0f);
+    a->packed_ext  = mk_pack_anim2(0.0f, 0.0f, a->active_clip, a->stride_q, a->macro_phase);
     a->initialized = 2u;
 }
 
@@ -824,6 +833,7 @@ void mk_anim_trigger(MK_World *w, uint32_t id, uint8_t clip_id, float duration_s
 
 void mk_anim_snap_pose(MK_World *w, uint32_t id) {
     if (mk_anim_world_id_valid(w, id)) {
+        if (w->anim[id].seed == 0u) w->anim[id].seed = id + 1u;
         mk_anim_state_snap(&w->anim[id], w->px[id], w->py[id], w->hp[id], w->yaw[id]);
     }
 }
@@ -851,16 +861,19 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
 
         if (a->initialized < 2u) {
             float y0 = a->aim_override ? a->aim_yaw : yaw_rad;
-            a->prev_px     = px;
-            a->prev_py     = py;
-            a->prev_hp     = hp;
-            a->move_yaw    = y0;
-            a->legs_yaw    = y0;
-            a->aim_yaw     = y0;
-            a->torso_twist = 0.0f;
-            a->move_angle  = 0.0f;
-            a->stride_q    = 6u;
-            a->initialized = 2u;
+            a->prev_px        = px;
+            a->prev_py        = py;
+            a->prev_hp        = hp;
+            a->move_yaw       = y0;
+            a->prev_move_yaw  = y0;
+            a->turn_bank      = 0.0f;
+            a->legs_yaw       = y0;
+            a->aim_yaw        = y0;
+            a->smooth_aim_yaw = y0;
+            a->torso_twist    = 0.0f;
+            a->move_angle     = 0.0f;
+            a->stride_q       = 6u;
+            a->initialized    = 2u;
         }
 
         /* Automatic hit-flinch when entity takes damage */
@@ -884,11 +897,14 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
         if (ds > 2.2f) {
             /* Teleport / spawn warp: snap cleanly without phantom stride */
             ds = 0.0f;
-            a->move_speed  = 0.0f;
-            a->legs_yaw    = aim;
-            a->move_yaw    = aim;
-            a->torso_twist = 0.0f;
-            a->move_angle  = 0.0f;
+            a->move_speed     = 0.0f;
+            a->legs_yaw       = aim;
+            a->move_yaw       = aim;
+            a->prev_move_yaw  = aim;
+            a->smooth_aim_yaw = aim;
+            a->turn_bank      = 0.0f;
+            a->torso_twist    = 0.0f;
+            a->move_angle     = 0.0f;
         }
 
         prev_spd = a->move_speed;
@@ -903,10 +919,22 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             float raw_my = atan2f(dy, dx);
             if (prev_spd < 0.22f) {
                 a->move_yaw = raw_my;
+                a->prev_move_yaw = raw_my;
             } else {
                 a->move_yaw = mk_wrap_pi(a->move_yaw + mk_wrap_pi(raw_my - a->move_yaw) * clampf(dt * 18.0f, 0.0f, 1.0f));
             }
         }
+
+        /* Centripetal turn-banking rate while carving turns during locomotion */
+        if (a->move_speed > 0.35f && ds > 0.0015f && dt > 1e-4f) {
+            float raw_turn = mk_wrap_pi(a->move_yaw - a->prev_move_yaw) / dt;
+            float tgt_bank = clampf(raw_turn * 0.22f, -1.0f, 1.0f);
+            a->turn_bank += (tgt_bank - a->turn_bank) * clampf(dt * 10.0f, 0.0f, 1.0f);
+        } else if (a->turn_bank != 0.0f) {
+            a->turn_bank += (0.0f - a->turn_bank) * clampf(dt * 8.0f, 0.0f, 1.0f);
+            if (fabsf(a->turn_bank) < 0.005f) a->turn_bank = 0.0f;
+        }
+        a->prev_move_yaw = a->move_yaw;
 
         /* Advance active one-shot clip */
         if (a->action_clip != 0u) {
@@ -921,29 +949,46 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             }
         }
 
-        a->idle_phase = mk_frac01(a->idle_phase + dt * 0.34f);
+        /* Per-actor individualized breathing & slow ~12s posture/gaze rhythm */
+        {
+            float idle_rate  = 0.27f + (float)((a->seed * 37u) & 31u) * (0.14f / 31.0f);
+            float macro_rate = 0.068f + (float)((a->seed * 53u) & 15u) * (0.028f / 15.0f);
+            a->idle_phase  = mk_frac01(a->idle_phase + dt * idle_rate);
+            a->macro_phase = mk_frac01(a->macro_phase + dt * macro_rate);
+        }
 
         if (is_cre) {
-            /* Distance-locked creature locomotion (Astral Breach bugs & brutes) */
+            /* Distance-locked creature locomotion (Astral Breach bugs & brutes, Snowball Yeti) */
             float L_cre = (mid == MK_MESH_ALIEN_BRUTE ? 1.45f : 1.05f) * sc;
             float amp01 = clampf(a->move_speed * (1.0f / 2.2f), 0.0f, 1.0f);
             uint8_t act2 = (a->action_clip == MK_ANIM_MELEE) ? 1u : ((a->action_clip == MK_ANIM_DASH) ? 3u : 0u);
             if (ds > 1e-5f) {
                 a->gait_phase = mk_frac01(a->gait_phase + ds / L_cre);
             }
-            a->legs_yaw    = aim;
-            a->torso_twist = 0.0f;
-            a->move_angle  = 0.0f;
-            a->stride_q    = 6u;
-            a->active_clip = (a->action_clip != 0u) ? a->action_clip : (amp01 > 0.1f ? MK_ANIM_JOG : MK_ANIM_IDLE_COMBAT);
+            a->legs_yaw       = aim;
+            a->smooth_aim_yaw = aim;
+            a->torso_twist    = 0.0f;
+            a->move_angle     = 0.0f;
+            a->stride_q       = 6u;
+            a->active_clip    = (a->action_clip != 0u) ? a->action_clip : (amp01 > 0.1f ? MK_ANIM_JOG : MK_ANIM_IDLE_COMBAT);
             {
                 float ph = (act2 == 1u) ? act_t01 : (amp01 > 0.08f ? a->gait_phase : a->idle_phase);
                 uint8_t ph8 = (uint8_t)((uint32_t)(ph * 256.0f) & 255u);
                 uint8_t amp6 = (uint8_t)(clampf(act2 == 1u ? 1.0f : (amp01 > 0.06f ? amp01 : 0.10f), 0.0f, 1.0f) * 63.0f + 0.5f);
                 a->packed_h   = mk_pack_anim(ph8, amp6, act2);
-                a->packed_ext = mk_pack_anim2(0.0f, 0.0f, a->active_clip, a->stride_q, act_t01);
+                a->packed_ext = mk_pack_anim2(0.0f, 0.0f, a->active_clip, a->stride_q,
+                                              (a->action_clip != 0u) ? act_t01 : a->macro_phase);
             }
             return;
+        }
+
+        /* Damped natural head/torso follow (smooth organic glances in calm, crisp in combat/aim) */
+        {
+            float aim_rate = (a->action_clip != 0u || a->stance == MK_STANCE_AIM || a->stance == MK_STANCE_COMBAT)
+                ? 22.0f
+                : ((a->move_speed > 0.16f) ? 14.0f : 8.5f);
+            a->smooth_aim_yaw = mk_wrap_pi(
+                a->smooth_aim_yaw + mk_wrap_pi(aim - a->smooth_aim_yaw) * clampf(dt * aim_rate, 0.0f, 1.0f));
         }
 
         is_acrobatic = (a->action_clip == MK_ANIM_DASH ||
@@ -978,7 +1023,7 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             }
             a->legs_yaw    = mk_wrap_pi(a->legs_yaw + mk_wrap_pi(legs_tgt - a->legs_yaw) * clampf(dt * legs_rate, 0.0f, 1.0f));
             a->move_angle  = mk_wrap_pi(a->move_yaw - a->legs_yaw);
-            a->torso_twist = clampf(mk_wrap_pi(aim - a->legs_yaw), -1.45f, 1.45f);
+            a->torso_twist = clampf(mk_wrap_pi(a->smooth_aim_yaw - a->legs_yaw), -1.45f, 1.45f);
             abs_sin_ma     = fabsf(sinf(a->move_angle));
         } else {
             /* Standing idle: combat deadzone +/-41 deg; calm exploration allows wider +/-50 deg head glance! */
@@ -992,7 +1037,7 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
                 pivot_w       = clampf((atw - (deadzone - 0.07f)) * (1.0f / 0.55f), 0.0f, 1.0f);
             }
             a->move_angle  = 0.0f;
-            a->torso_twist = clampf(mk_wrap_pi(aim - a->legs_yaw), -1.45f, 1.45f);
+            a->torso_twist = clampf(mk_wrap_pi(a->smooth_aim_yaw - a->legs_yaw), -1.45f, 1.45f);
         }
 
         /* Distance-locked zero-slip stride quantization: CPU & GPU use the EXACT same L_cycle! */
@@ -1008,6 +1053,10 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             L_cycle = mk_anim_stride_cycle(a->stride_q) * sc;
             if (ds > 1e-5f && !is_acrobatic) {
                 a->gait_phase = mk_frac01(a->gait_phase + ds / L_cycle);
+            } else if (ds <= 1e-5f && a->move_speed < 0.55f && !is_acrobatic) {
+                /* Braking to standstill: gently plant trailing foot at nearest double-support */
+                float nearest = (a->gait_phase < 0.25f) ? 0.0f : ((a->gait_phase < 0.75f) ? 0.5f : 1.0f);
+                a->gait_phase = mk_frac01(a->gait_phase + (nearest - a->gait_phase) * clampf(dt * 9.0f, 0.0f, 1.0f));
             }
         } else {
             a->stride_q = 0u;
@@ -1062,6 +1111,7 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             float move_amp = clampf(a->move_speed * (1.0f / 2.2f), 0.0f, 1.0f);
             float amp01;
             float ph_use;
+            float pack_act = act_t01;
             uint8_t ph8, amp6;
             uint8_t wire_clip = clip;
 
@@ -1092,6 +1142,15 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
                                         clip == MK_ANIM_FIRE_SNAP || clip == MK_ANIM_FIRE_BURST));
                 legacy_act = crouched_active ? 1u :
                              ((clip == MK_ANIM_FIRE_SNAP || clip == MK_ANIM_FIRE_BURST) ? 2u : 0u);
+                if (a->action_clip == 0u) {
+                    if (clip >= MK_ANIM_WALK && clip <= MK_ANIM_BACKPEDAL) {
+                        /* Repurpose unused action byte during locomotion for centripetal turn banking */
+                        pack_act = clampf(0.5f + a->turn_bank * 0.5f, 0.0f, 1.0f);
+                    } else {
+                        /* Repurpose unused action byte during idle/aim for slow ~12s contrapposto/gaze cycle */
+                        pack_act = a->macro_phase;
+                    }
+                }
                 if (move_amp > 0.08f) {
                     amp01 = clampf(move_amp, 0.24f, 1.0f);
                     ph_use = a->gait_phase;
@@ -1099,7 +1158,7 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
                     amp01 = 0.24f * pivot_w;
                     ph_use = a->gait_phase;
                 } else {
-                    amp01 = 4.0f / 63.0f; /* Standing feet planted; action_t drives upper-body clip! */
+                    amp01 = 4.0f / 63.0f; /* Standing feet planted; macro_phase/action_t drives upper-body life! */
                     ph_use = a->idle_phase;
                 }
             }
@@ -1108,7 +1167,7 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             amp6 = (uint8_t)(clampf(amp01, 0.0f, 1.0f) * 63.0f + 0.5f);
             if (amp6 > 63u) amp6 = 63u;
             a->packed_h   = mk_pack_anim(ph8, amp6, legacy_act);
-            a->packed_ext = mk_pack_anim2(a->torso_twist, a->move_angle, wire_clip, a->stride_q, act_t01);
+            a->packed_ext = mk_pack_anim2(a->torso_twist, a->move_angle, wire_clip, a->stride_q, pack_act);
         }
 }
 
