@@ -78,6 +78,7 @@ typedef struct ProgUniforms {
     GLint uSunDir;
     GLint uFoWTex;
     GLint uLightGridTex;
+    GLint uDetailTex;
     GLint uTime;
     GLint uLightCount;
     GLint uLightPosRad;
@@ -243,6 +244,9 @@ struct MK_Renderer {
     uint32_t *grid_tile_stamp;
     uint32_t *grid_touched;
     uint32_t  grid_stamp;
+    int32_t   grid_prev_y0;
+    int32_t   grid_prev_y1;
+    GLuint    detail_tex;
     int       grid_base_valid;
     int       grid_base_top4;
     uint32_t  grid_base_static_n;
@@ -4238,15 +4242,11 @@ static const char *FWD_TERRAIN_FS =
     "uniform vec3 uSunDir;\n"
     "uniform float uTime;\n"
     "uniform sampler2D uFoWTex;\n"
+    "uniform sampler2D uDetailTex;\n"
     "uniform int uLightCount;\n"
     "uniform vec4 uLightPosRad[64];\n"
     "uniform vec4 uLightColInt[64];\n"
     "out vec4 outColor;\n"
-    "float hash21(vec2 p) {\n"
-    "    p = fract(p * vec2(123.34, 456.21));\n"
-    "    p += dot(p, p + 45.32);\n"
-    "    return fract(p.x * p.y);\n"
-    "}\n"
     "void main() {\n"
     "    vec3 N = normalize(vNormal);\n"
     "    vec3 L = normalize(uSunDir);\n"
@@ -4255,15 +4255,16 @@ static const char *FWD_TERRAIN_FS =
     "    vec3 surfMul = vec3(1.0);\n"
     "    vec3 sheenAdd = vec3(0.0);\n"
     "    if (N.z > 0.7) {\n"
-    "        vec2 fp = fract(vWorldPos.xy);\n"
-    "        vec2 gf = abs(fp - 0.5);\n"
+    "        vec2 gf = abs(fract(vWorldPos.xy) - 0.5);\n"
     "        float mx = max(gf.x, gf.y);\n"
     "        float line = smoothstep(0.464, 0.494, mx);\n"
+    "        float tn = fract(dot(floor(vWorldPos.xy), vec2(0.137, 0.293)));\n"
     "        if (vWorldPos.z < -0.08) {\n"
-    "            float w1 = sin(vWorldPos.x * 2.3 + vWorldPos.y * 1.7 + uTime * 1.3);\n"
-    "            float w2 = sin(vWorldPos.x * 1.5 - vWorldPos.y * 2.8 - uTime * 1.0 + w1 * 0.85);\n"
-    "            float rip = 0.5 + 0.5 * sin(vWorldPos.x * 0.9 + vWorldPos.y * 3.1 + w2 * 1.1 + uTime * 0.7);\n"
-    "            float caus = smoothstep(0.38, 0.90, rip * (0.65 + 0.35 * (w1 * 0.5 + 0.5)));\n"
+    "            float t0 = fract(uTime * 0.045);\n"
+    "            float w1 = texture(uDetailTex, vWorldPos.xy * 0.20 + vec2(t0, t0 * 0.72)).g;\n"
+    "            float w2 = texture(uDetailTex, vWorldPos.xy * 0.29 + vec2(-t0 * 0.82, t0 * 1.12)).g;\n"
+    "            float rip = 0.5 * (w1 + w2);\n"
+    "            float caus = smoothstep(0.40, 0.80, w1 * w2 * 1.95);\n"
     "            float isSlag = step(base.b * 1.5 + 0.02, base.r);\n"
     "            float foam = smoothstep(0.38, 0.49, mx) * (0.45 + 0.55 * caus) * (1.0 - isSlag);\n"
     "            vec3 wCol = mix(vec3(0.78, 0.94, 1.04), vec3(1.12, 1.14, 1.06), rip) * (1.0 - line * 0.12);\n"
@@ -4272,27 +4273,23 @@ static const char *FWD_TERRAIN_FS =
     "            sheenAdd = mix(vec3(0.06, 0.14, 0.18) * caus + base * (0.28 * caus) + vec3(0.09, 0.14, 0.16) * foam,\n"
     "                           vec3(0.46, 0.16, 0.02) * (0.22 + 0.95 * caus), isSlag);\n"
     "        } else if (vWorldPos.z > 0.28) {\n"
-    "            float tn = hash21(floor(vWorldPos.xy));\n"
-    "            float sub = smoothstep(0.44, 0.49, max(abs(fract(vWorldPos.x * 2.0) - 0.5), abs(fract(vWorldPos.y * 2.0) - 0.5)));\n"
-    "            float dia = abs(fract((vWorldPos.x + vWorldPos.y) * 5.0) - 0.5) * abs(fract((vWorldPos.x - vWorldPos.y) * 5.0) - 0.5);\n"
-    "            float tread = 0.93 + 0.24 * smoothstep(0.06, 0.18, dia);\n"
-    "            float rivet = (gf.x > 0.36 && gf.y > 0.36) ? 1.16 : 1.0;\n"
+    "            vec4 dt = texture(uDetailTex, vWorldPos.xy * 0.25);\n"
+    "            float tread = 0.92 + 0.24 * dt.a;\n"
+    "            float rivet = (gf.x > 0.36 && gf.y > 0.36) ? 1.15 : 1.0;\n"
     "            vec3 plateTint = mix(vec3(0.95, 0.98, 1.04), vec3(1.06, 1.00, 0.94), tn);\n"
-    "            surfMul = plateTint * ((1.0 - line * 0.36 - sub * 0.14) * tread * rivet);\n"
+    "            surfMul = plateTint * ((1.0 - line * 0.38) * tread * rivet);\n"
     "            sheenAdd = vec3(0.026, 0.032, 0.042) * (1.0 - line) * (0.8 + 0.4 * tread);\n"
     "        } else {\n"
+    "            vec4 dt = texture(uDetailTex, vWorldPos.xy * 0.25);\n"
     "            float isSnow = step(0.50, base.b) * step(base.r * 0.92, base.b);\n"
-    "            float tn = hash21(floor(vWorldPos.xy));\n"
-    "            float gr1 = hash21(floor(vWorldPos.xy * 5.0)) - 0.5;\n"
-    "            float gr2 = hash21(floor(vWorldPos.xy * 13.0)) - 0.5;\n"
     "            float bevel = smoothstep(0.41, 0.464, mx) * (1.0 - line);\n"
-    "            float macro = 0.5 + 0.5 * sin(vWorldPos.x * 0.52 + sin(vWorldPos.y * 0.41)) * cos(vWorldPos.y * 0.48 - vWorldPos.x * 0.27);\n"
-    "            vec3 slabTint = mix(vec3(0.93, 0.97, 1.04), vec3(1.07, 1.01, 0.93), tn * 0.65 + macro * 0.35);\n"
-    "            float stoneG = (0.89 + 0.14 * tn + 0.11 * gr1 + 0.07 * gr2) * (1.0 - line * 0.36 + bevel * 0.11);\n"
-    "            float snowSpk = step(0.92, hash21(floor(vWorldPos.xy * 14.0))) * isSnow;\n"
-    "            float snowG = (0.94 + 0.08 * macro + 0.04 * gr1) * (1.0 - line * 0.08);\n"
+    "            float pud = smoothstep(0.64, 0.82, dt.g) * (1.0 - line * 0.6) * (1.0 - isSnow);\n"
+    "            vec3 slabTint = mix(vec3(0.93, 0.97, 1.04), vec3(1.07, 1.01, 0.93), tn * 0.60 + dt.g * 0.40);\n"
+    "            float stoneG = (0.86 + 0.14 * tn + 0.22 * (dt.r - 0.5) + 0.08 * (dt.b - 0.5)) * (1.0 - line * 0.38 + bevel * 0.11) * mix(1.0, 0.78, pud);\n"
+    "            float snowSpk = step(0.89, dt.b) * isSnow;\n"
+    "            float snowG = (0.93 + 0.09 * dt.g + 0.06 * (dt.r - 0.5)) * (1.0 - line * 0.08);\n"
     "            surfMul = mix(slabTint * stoneG, vec3(0.97, 0.99, 1.03) * snowG, isSnow);\n"
-    "            sheenAdd = vec3(0.08, 0.10, 0.14) * snowSpk;\n"
+    "            sheenAdd = vec3(0.030, 0.050, 0.072) * pud + vec3(0.09, 0.11, 0.15) * snowSpk;\n"
     "        }\n";
 static const char *FWD_TERRAIN_FS_B =
     "    } else {\n"
@@ -4301,12 +4298,12 @@ static const char *FWD_TERRAIN_FS_B =
     "        float rowId = floor(zRow);\n"
     "        float hSeam = smoothstep(0.44, 0.49, abs(fract(zRow) - 0.5));\n"
     "        float vSeam = smoothstep(0.45, 0.495, abs(fract(uC * 1.4 + rowId * 0.5) - 0.5));\n"
-    "        float bHash = hash21(vec2(floor(uC * 1.4 + rowId * 0.5), rowId));\n"
-    "        float wGr = hash21(vec2(floor(uC * 9.0), floor(vWorldPos.z * 9.0))) - 0.5;\n"
-    "        float grime = mix(0.64, 1.06, clamp(vWorldPos.z * 0.52, 0.0, 1.0));\n"
+    "        float bHash = fract(dot(vec2(floor(uC * 1.4 + rowId * 0.5), rowId), vec2(0.173, 0.317)));\n"
+    "        vec4 dt = texture(uDetailTex, vec2(uC, vWorldPos.z) * 0.32);\n"
+    "        float grime = mix(0.56, 1.06, clamp(vWorldPos.z * 0.52, 0.0, 1.0)) * (0.86 + 0.24 * dt.g);\n"
     "        float lip = smoothstep(2.14, 2.34, vWorldPos.z) * 0.16;\n"
     "        vec3 bTint = mix(vec3(0.93, 0.97, 1.04), vec3(1.07, 1.00, 0.93), bHash);\n"
-    "        surfMul = bTint * ((0.88 + 0.16 * bHash + 0.06 * wGr) * (1.0 - max(hSeam, vSeam * 0.85) * 0.34) * grime) + vec3(lip);\n"
+    "        surfMul = bTint * ((0.88 + 0.15 * bHash + 0.14 * (dt.r - 0.5)) * (1.0 - max(hSeam, vSeam * 0.85) * 0.34) * grime) + vec3(lip);\n"
     "    }\n"
     "    float ao = (N.z > 0.7) ? 1.0 : mix(0.42, 1.0, clamp(vWorldPos.z / 0.9, 0.0, 1.0));\n"
     "    vec2 uv = clamp(vWorldPos.xy / uMapSize, 0.0, 1.0);\n"
@@ -4575,6 +4572,7 @@ static void fetch_uniforms(GLuint p, ProgUniforms *u) {
     u->uSunDir       = glGetUniformLocation(p, "uSunDir");
     u->uFoWTex       = glGetUniformLocation(p, "uFoWTex");
     u->uLightGridTex = glGetUniformLocation(p, "uLightGridTex");
+    u->uDetailTex    = glGetUniformLocation(p, "uDetailTex");
     u->uTime         = glGetUniformLocation(p, "uTime");
     u->uLightCount   = glGetUniformLocation(p, "uLightCount");
     u->uLightPosRad  = glGetUniformLocation(p, "uLightPosRad");
@@ -4967,6 +4965,81 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
     memset(r->light_grid_px, 0, (size_t)map_w * (size_t)map_h * 8u);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)map_w, (GLsizei)(map_h * 2u), 0, GL_RGBA, GL_UNSIGNED_BYTE, r->light_grid_px);
 
+    /* Procedural 128x128 RGBA8 L1-cached mipmapped surface detail texture (replaces ~55 ALU ops/pixel!):
+     * R = multi-scale stone/concrete grain, G = organic puddle/snowdrift/caustic fBm,
+     * B = fine mineral grit / snow micro-sparkle, A = anti-aliased diamond-plate tread. */
+    {
+        enum { DT_N = 128 };
+        uint8_t *dt = (uint8_t *)malloc((size_t)(DT_N * DT_N * 4));
+        if (dt) {
+            for (int py = 0; py < DT_N; ++py) {
+                float v = (float)py / (float)DT_N;
+                for (int px = 0; px < DT_N; ++px) {
+                    float u = (float)px / (float)DT_N;
+                    /* Seamless periodic value noise helper via 4-octave inline bilinear sampling */
+                    float oct[4];
+                    static const int freqs[4] = { 4, 8, 16, 32 };
+                    static const uint32_t seeds[4] = { 0x13579BDFu, 0x2468ACE1u, 0x9E3779B9u, 0x7F4A7C15u };
+                    for (int o = 0; o < 4; ++o) {
+                        int f = freqs[o];
+                        float fx = u * (float)f, fy = v * (float)f;
+                        int ix = (int)floorf(fx), iy = (int)floorf(fy);
+                        float tx = fx - (float)ix, ty = fy - (float)iy;
+                        float sx = tx * tx * (3.0f - 2.0f * tx);
+                        float sy = ty * ty * (3.0f - 2.0f * ty);
+                        int x0 = ix & (f - 1), x1 = (ix + 1) & (f - 1);
+                        int y0 = iy & (f - 1), y1 = (iy + 1) & (f - 1);
+                        uint32_t s = seeds[o];
+                        uint32_t h00 = ((uint32_t)x0 * 374761393u + (uint32_t)y0 * 668265263u) ^ s;
+                        uint32_t h10 = ((uint32_t)x1 * 374761393u + (uint32_t)y0 * 668265263u) ^ s;
+                        uint32_t h01 = ((uint32_t)x0 * 374761393u + (uint32_t)y1 * 668265263u) ^ s;
+                        uint32_t h11 = ((uint32_t)x1 * 374761393u + (uint32_t)y1 * 668265263u) ^ s;
+                        h00 = (h00 ^ (h00 >> 13)) * 1274126177u; h00 ^= (h00 >> 16);
+                        h10 = (h10 ^ (h10 >> 13)) * 1274126177u; h10 ^= (h10 >> 16);
+                        h01 = (h01 ^ (h01 >> 13)) * 1274126177u; h01 ^= (h01 >> 16);
+                        h11 = (h11 ^ (h11 >> 13)) * 1274126177u; h11 ^= (h11 >> 16);
+                        float v00 = (float)(h00 & 0xFFFFu) * (1.0f / 65535.0f);
+                        float v10 = (float)(h10 & 0xFFFFu) * (1.0f / 65535.0f);
+                        float v01 = (float)(h01 & 0xFFFFu) * (1.0f / 65535.0f);
+                        float v11 = (float)(h11 & 0xFFFFu) * (1.0f / 65535.0f);
+                        float a = v00 + (v10 - v00) * sx;
+                        float b = v01 + (v11 - v01) * sx;
+                        oct[o] = a + (b - a) * sy;
+                    }
+                    uint32_t fh = ((uint32_t)px * 2246822519u + (uint32_t)py * 3266489917u) ^ 0x51A7F00Du;
+                    fh = (fh ^ (fh >> 15)) * 668265263u; fh ^= (fh >> 13);
+                    float fine = (float)(fh & 0xFFFFu) * (1.0f / 65535.0f);
+                    float r_ch = oct[1] * 0.42f + oct[2] * 0.36f + oct[3] * 0.22f;
+                    float g_ch = oct[0] * 0.56f + oct[1] * 0.30f + oct[2] * 0.14f;
+                    float b_ch = oct[3] * 0.35f + fine * 0.65f;
+                    float d1 = (u + v) * 20.0f; d1 -= floorf(d1); d1 = fabsf(d1 - 0.5f);
+                    float d2 = (u - v + 4.0f) * 20.0f; d2 -= floorf(d2); d2 = fabsf(d2 - 0.5f);
+                    float dia = d1 * d2;
+                    float a_ch = (dia - 0.05f) * (1.0f / 0.13f);
+                    if (a_ch < 0.0f) a_ch = 0.0f; else if (a_ch > 1.0f) a_ch = 1.0f;
+                    a_ch = a_ch * a_ch * (3.0f - 2.0f * a_ch);
+                    size_t idx = ((size_t)py * (size_t)DT_N + (size_t)px) * 4u;
+                    dt[idx + 0u] = (uint8_t)(r_ch * 255.0f + 0.5f);
+                    dt[idx + 1u] = (uint8_t)(g_ch * 255.0f + 0.5f);
+                    dt[idx + 2u] = (uint8_t)(b_ch * 255.0f + 0.5f);
+                    dt[idx + 3u] = (uint8_t)(a_ch * 255.0f + 0.5f);
+                }
+            }
+            glGenTextures(1, &r->detail_tex);
+            glBindTexture(GL_TEXTURE_2D, r->detail_tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, DT_N, DT_N, 0, GL_RGBA, GL_UNSIGNED_BYTE, dt);
+            glGenerateMipmap(GL_TEXTURE_2D);
+            free(dt);
+        }
+        r->grid_prev_y0 = 0;
+        r->grid_prev_y1 = -1;
+    }
+
     if (out_caps) {
         snprintf(out_caps->renderer_str, sizeof(out_caps->renderer_str), "%s / %s",
                  vend ? vend : "?", rend ? rend : "?");
@@ -5139,6 +5212,7 @@ void mk_renderer_destroy(MK_Renderer *r) {
     if (r->terrain_ibo)      glDeleteBuffers(1, &r->terrain_ibo);
     if (r->fow_tex)          glDeleteTextures(1, &r->fow_tex);
     if (r->light_grid_tex)   glDeleteTextures(1, &r->light_grid_tex);
+    if (r->detail_tex)       glDeleteTextures(1, &r->detail_tex);
     free(r->terrain_chunks);
     free(r->tile_colors);
     free(r->entity_tints);
@@ -5539,13 +5613,28 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                 memcpy(r->fow_vis_prev, w->visible_bits, wbytes);
                 memcpy(r->fow_exp_prev, w->explored_bits, wbytes);
             }
-            for (uint32_t i = 0u; i < w->map_tiles; ++i) {
-                uint8_t v = 0u;
-                if (mk_bitset_test(w->visible_bits, i))       v = 255u;
-                else if (mk_bitset_test(w->explored_bits, i)) v = 128u;
-                r->fow_pixels[i] = v;
+            for (uint32_t wi = 0u; wi < words; ++wi) {
+                uint32_t base = wi * 64u;
+                uint32_t n = w->map_tiles - base;
+                if (n > 64u) n = 64u;
+                uint64_t vb = w->visible_bits[wi];
+                uint64_t eb = w->explored_bits[wi];
+                uint8_t *dst = &r->fow_pixels[base];
+                if ((vb | eb) == 0u) {
+                    memset(dst, 0, n);
+                } else if (vb == ~UINT64_C(0)) {
+                    memset(dst, 255, n);
+                } else if (vb == 0u && eb == ~UINT64_C(0)) {
+                    memset(dst, 128, n);
+                } else {
+                    for (uint32_t b = 0u; b < n; ++b) {
+                        dst[b] = (vb & 1u) ? 255u : ((eb & 1u) ? 128u : 0u);
+                        vb >>= 1;
+                        eb >>= 1;
+                    }
+                }
             }
-            if (!r->fow_valid || memcmp(r->fow_pixels, r->fow_prev, (size_t)w->map_tiles) != 0) {
+            if (!r->fow_valid) {
                 memcpy(r->fow_prev, r->fow_pixels, (size_t)w->map_tiles);
                 r->fow_valid = 1;
                 glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -5553,7 +5642,23 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                                 GL_RED, GL_UNSIGNED_BYTE, r->fow_pixels);
                 tex_uploads++;
             } else {
-                r->fow_valid = 1;
+                uint32_t min_y = r->map_h, max_y = 0u;
+                for (uint32_t y = 0u; y < r->map_h; ++y) {
+                    size_t off = (size_t)y * (size_t)r->map_w;
+                    if (memcmp(&r->fow_pixels[off], &r->fow_prev[off], (size_t)r->map_w) != 0) {
+                        if (y < min_y) min_y = y;
+                        max_y = y;
+                    }
+                }
+                if (min_y <= max_y) {
+                    size_t off = (size_t)min_y * (size_t)r->map_w;
+                    uint32_t rows = max_y - min_y + 1u;
+                    memcpy(&r->fow_prev[off], &r->fow_pixels[off], (size_t)rows * (size_t)r->map_w);
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, (GLint)min_y, (GLsizei)r->map_w, (GLsizei)rows,
+                                    GL_RED, GL_UNSIGNED_BYTE, &r->fow_pixels[off]);
+                    tex_uploads++;
+                }
             }
         }
     }
@@ -5599,6 +5704,8 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             r->grid_base_rebuilds = r->terrain_rebuilds;
             r->grid_valid         = 1;
             r->grid_prev_top4     = use_top4;
+            r->grid_prev_y0       = -1;
+            r->grid_prev_y1       = -1;
         }
         {
             int need_base_upload = 0;
@@ -5616,9 +5723,13 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                 }
                 if (ntouched > 0u) {
                     uint32_t k;
-                    if (max_slots <= 4) {
-                        for (k = 0u; k < ntouched; ++k) {
-                            uint32_t tidx = r->grid_touched[k];
+                    int32_t cur_y0 = (int32_t)r->map_h, cur_y1 = -1;
+                    for (k = 0u; k < ntouched; ++k) {
+                        uint32_t tidx = r->grid_touched[k];
+                        int32_t ty = (int32_t)(tidx / r->map_w);
+                        if (ty < cur_y0) cur_y0 = ty;
+                        if (ty > cur_y1) cur_y1 = ty;
+                        if (max_slots <= 4) {
                             float rr = r->light_grid_res[tidx * 3u + 0u] * 0.25f;
                             float rg = r->light_grid_res[tidx * 3u + 1u] * 0.25f;
                             float rb = r->light_grid_res[tidx * 3u + 2u] * 0.25f;
@@ -5629,10 +5740,33 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                             dst[3] = 0u;
                         }
                     }
-                    /* Upload the merged (base + dynamic) grid BEFORE restoring the working arrays */
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, gh,
-                                    GL_RGBA, GL_UNSIGNED_BYTE, r->light_grid_px);
-                    tex_uploads++;
+                    /* Upload merged (base + dynamic) grid BEFORE restoring working arrays.
+                     * When base is clean, upload only the union of current and previous dynamic rows. */
+                    if (base_dirty) {
+                        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, gh,
+                                        GL_RGBA, GL_UNSIGNED_BYTE, r->light_grid_px);
+                        tex_uploads++;
+                    } else {
+                        int32_t up_y0 = cur_y0, up_y1 = cur_y1;
+                        if (r->grid_prev_y0 >= 0 && r->grid_prev_y1 >= r->grid_prev_y0) {
+                            if (r->grid_prev_y0 < up_y0) up_y0 = r->grid_prev_y0;
+                            if (r->grid_prev_y1 > up_y1) up_y1 = r->grid_prev_y1;
+                        }
+                        if (up_y0 < 0) up_y0 = 0;
+                        if (up_y1 >= (int32_t)r->map_h) up_y1 = (int32_t)r->map_h - 1;
+                        if (up_y0 <= up_y1) {
+                            GLsizei rows = (GLsizei)(up_y1 - up_y0 + 1);
+                            size_t row_off = (size_t)up_y0 * (size_t)r->map_w;
+                            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, (GLint)up_y0, (GLsizei)r->map_w, rows,
+                                            GL_RGBA, GL_UNSIGNED_BYTE, &r->light_grid_px[row_off * 4u]);
+                            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, (GLint)(r->map_h + (uint32_t)up_y0),
+                                            (GLsizei)r->map_w, rows, GL_RGBA, GL_UNSIGNED_BYTE,
+                                            &r->light_grid_px[(tiles + row_off) * 4u]);
+                            tex_uploads += 2u;
+                        }
+                    }
+                    r->grid_prev_y0 = cur_y0;
+                    r->grid_prev_y1 = cur_y1;
                     submitted_dynamic = 1;
                     r->grid_last_dynamic = 1;
                     /* Restore touched tiles so the working grid equals the static base between frames */
@@ -5649,9 +5783,23 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                     need_base_upload = 1;
                 }
             } else if (light_n <= static_n && r->grid_last_dynamic) {
-                /* Dynamic lights vanished: re-upload the cached static base grid */
+                /* Dynamic lights vanished: restore previously dirtied rows from cached static base */
                 r->grid_last_dynamic = 0;
-                need_base_upload = 1;
+                if (!base_dirty && r->grid_prev_y0 >= 0 && r->grid_prev_y1 >= r->grid_prev_y0 &&
+                    r->grid_prev_y1 < (int32_t)r->map_h) {
+                    GLsizei rows = (GLsizei)(r->grid_prev_y1 - r->grid_prev_y0 + 1);
+                    size_t row_off = (size_t)r->grid_prev_y0 * (size_t)r->map_w;
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, (GLint)r->grid_prev_y0, (GLsizei)r->map_w, rows,
+                                    GL_RGBA, GL_UNSIGNED_BYTE, &r->light_grid_px[row_off * 4u]);
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, (GLint)(r->map_h + (uint32_t)r->grid_prev_y0),
+                                    (GLsizei)r->map_w, rows, GL_RGBA, GL_UNSIGNED_BYTE,
+                                    &r->light_grid_px[(tiles + row_off) * 4u]);
+                    tex_uploads += 2u;
+                    r->grid_prev_y0 = -1;
+                    r->grid_prev_y1 = -1;
+                } else {
+                    need_base_upload = 1;
+                }
             } else if (base_dirty && !submitted_dynamic) {
                 need_base_upload = 1;
                 r->grid_last_dynamic = 0;
@@ -5661,6 +5809,8 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                 glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)r->map_w, gh,
                                 GL_RGBA, GL_UNSIGNED_BYTE, r->light_grid_px);
                 tex_uploads++;
+                r->grid_prev_y0 = -1;
+                r->grid_prev_y1 = -1;
             }
         }
         r->grid_key_n        = light_n;
@@ -5910,9 +6060,9 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
                     }
                     if (in->entity_id != MK_ANIM2_DEFAULT) {
                         /* Quantize twist/travel/action progress, include full clip+stride byte;
-                         * ignore slow idle macro weight-shift in byte 3 so idle scenes stay cached. */
+                         * ignore slow idle gaze/twist and macro weight-shift so idle scenes stay cached. */
                         uint32_t clip_id = (in->entity_id >> 16) & 15u;
-                        uint32_t mask = (clip_id <= 1u || clip_id == 8u) ? 0x00FFF8F8u : 0xF8FFF8F8u;
+                        uint32_t mask = (clip_id <= 1u || clip_id == 8u) ? 0x00FF0000u : 0xF8FFF8F8u;
                         uint32_t ext_q = in->entity_id & mask;
                         sh ^= (uint64_t)ext_q; sh *= UINT64_C(1099511628211);
                     }
@@ -5976,28 +6126,6 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             glDepthFunc(GL_LEQUAL);
         }
 
-        if (r->terrain_index_count > 0u) {
-            glUseProgram(t_prog);
-            glUniformMatrix4fv(tu->uViewProj, 1, GL_FALSE, w->cam.view_proj);
-            glUniform2f(tu->uMapSize, (float)r->map_w, (float)r->map_h);
-            glUniform2i(tu->uMapSizeI, (GLint)r->map_w, (GLint)r->map_h);
-            glUniform3fv(tu->uEye, 1, w->cam.eye);
-            glUniform3fv(tu->uSunDir, 1, sun_dir);
-            if (tu->uTime >= 0) glUniform1f(tu->uTime, sim_time);
-            glUniform1i(tu->uFoWTex, 0);
-            glUniform1i(tu->uLightGridTex, 1);
-            if (use_shadows && tu->uShadowBiasVP >= 0 && tu->uShadowMap >= 0) {
-                glUniformMatrix4fv(tu->uShadowBiasVP, 1, GL_FALSE, r->shadow_bias_vp);
-                glUniform1i(tu->uShadowMap, 2);
-            }
-            if (tu->uLights >= 0) {
-                glUniform4uiv(tu->uLights, lcnt, r->mali_lpack);
-            } else if (lcnt > 0 && tu->uLightPosRad >= 0) {
-                glUniform4fv(tu->uLightPosRad, lcnt, lpos);
-                glUniform4fv(tu->uLightColInt, lcnt, lcol);
-            }
-            draw_terrain_chunks_vp(r, w->cam.view_proj, &draws, &drawn_terrain_tris);
-        }
         if (total_inst > 0u) {
             glUseProgram(i_prog);
             glUniformMatrix4fv(iu->uViewProj, 1, GL_FALSE, w->cam.view_proj);
@@ -6018,6 +6146,32 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             }
             draw_instanced_buckets(r, total_inst, !inst_uploaded, &draws);
         }
+        if (r->terrain_index_count > 0u) {
+            glActiveTexture(GL_TEXTURE3);
+            glBindTexture(GL_TEXTURE_2D, r->detail_tex);
+            glActiveTexture(GL_TEXTURE0);
+            glUseProgram(t_prog);
+            glUniformMatrix4fv(tu->uViewProj, 1, GL_FALSE, w->cam.view_proj);
+            glUniform2f(tu->uMapSize, (float)r->map_w, (float)r->map_h);
+            glUniform2i(tu->uMapSizeI, (GLint)r->map_w, (GLint)r->map_h);
+            glUniform3fv(tu->uEye, 1, w->cam.eye);
+            glUniform3fv(tu->uSunDir, 1, sun_dir);
+            if (tu->uTime >= 0) glUniform1f(tu->uTime, sim_time);
+            glUniform1i(tu->uFoWTex, 0);
+            glUniform1i(tu->uLightGridTex, 1);
+            if (tu->uDetailTex >= 0) glUniform1i(tu->uDetailTex, 3);
+            if (use_shadows && tu->uShadowBiasVP >= 0 && tu->uShadowMap >= 0) {
+                glUniformMatrix4fv(tu->uShadowBiasVP, 1, GL_FALSE, r->shadow_bias_vp);
+                glUniform1i(tu->uShadowMap, 2);
+            }
+            if (tu->uLights >= 0) {
+                glUniform4uiv(tu->uLights, lcnt, r->mali_lpack);
+            } else if (lcnt > 0 && tu->uLightPosRad >= 0) {
+                glUniform4fv(tu->uLightPosRad, lcnt, lpos);
+                glUniform4fv(tu->uLightColInt, lcnt, lcol);
+            }
+            draw_terrain_chunks_vp(r, w->cam.view_proj, &draws, &drawn_terrain_tris);
+        }
         if (use_zpre) {
             glDepthMask(GL_TRUE);
             glDepthFunc(GL_LESS);
@@ -6033,6 +6187,9 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         if (r->terrain_index_count > 0u) {
+            glActiveTexture(GL_TEXTURE3);
+            glBindTexture(GL_TEXTURE_2D, r->detail_tex);
+            glActiveTexture(GL_TEXTURE0);
             glUseProgram(r->fwd_terrain_prog);
             glUniformMatrix4fv(r->ft_u.uViewProj, 1, GL_FALSE, w->cam.view_proj);
             glUniform2f(r->ft_u.uMapSize, (float)r->map_w, (float)r->map_h);
@@ -6040,6 +6197,7 @@ void mk_renderer_render(MK_Renderer *r, MK_World *w, int viewport_w, int viewpor
             glUniform3fv(r->ft_u.uSunDir, 1, sun_dir);
             if (r->ft_u.uTime >= 0) glUniform1f(r->ft_u.uTime, sim_time);
             glUniform1i(r->ft_u.uFoWTex, 0);
+            if (r->ft_u.uDetailTex >= 0) glUniform1i(r->ft_u.uDetailTex, 3);
             glUniform1i(r->ft_u.uLightCount, (GLint)light_n);
             if (light_n > 0u) {
                 glUniform4fv(r->ft_u.uLightPosRad, (GLsizei)light_n, r->light_pos_rad);
