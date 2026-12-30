@@ -519,10 +519,60 @@ float mk_get_tile_height(const MK_World *w, int32_t tx, int32_t ty) {
     return w->tile_height[(uint32_t)ty * w->cfg.map_w + (uint32_t)tx];
 }
 
+int mk_is_stair_edge(const MK_World *w, int32_t hi_x, int32_t hi_y, int32_t lo_x, int32_t lo_y) {
+    uint8_t thi, tlo;
+    float hhi, hlo, dh;
+    if (!w) return 0;
+    if (hi_x < 0 || hi_y < 0 || hi_x >= (int32_t)w->cfg.map_w || hi_y >= (int32_t)w->cfg.map_h) return 0;
+    if (lo_x < 0 || lo_y < 0 || lo_x >= (int32_t)w->cfg.map_w || lo_y >= (int32_t)w->cfg.map_h) return 0;
+    thi = w->tiles[(uint32_t)hi_y * w->cfg.map_w + (uint32_t)hi_x];
+    tlo = w->tiles[(uint32_t)lo_y * w->cfg.map_w + (uint32_t)lo_x];
+    if (!(thi & MK_TILE_WALKABLE) || (thi & (MK_TILE_LOW_COVER | MK_TILE_HIGH_COVER))) return 0;
+    if (!(tlo & MK_TILE_WALKABLE) || (tlo & (MK_TILE_LOW_COVER | MK_TILE_HIGH_COVER))) return 0;
+    hhi = w->tile_height[(uint32_t)hi_y * w->cfg.map_w + (uint32_t)hi_x];
+    hlo = w->tile_height[(uint32_t)lo_y * w->cfg.map_w + (uint32_t)lo_x];
+    if (hlo < -0.05f) return 0; /* Keep sunken water/slag basins as crisp dock curbs */
+    dh = hhi - hlo;
+    return (dh >= 0.13f && dh <= 0.80f) ? 1 : 0;
+}
+
 float mk_sample_ground_z(const MK_World *w, float wx, float wy) {
-    int32_t tx = clampi((int32_t)wx, 0, (int32_t)w->cfg.map_w - 1);
-    int32_t ty = clampi((int32_t)wy, 0, (int32_t)w->cfg.map_h - 1);
-    return w->tile_height[(uint32_t)ty * w->cfg.map_w + (uint32_t)tx];
+    const float run = 0.44f;
+    const float inv_run = 1.0f / 0.44f;
+    int32_t tx = clampi((int32_t)floorf(wx), 0, (int32_t)w->cfg.map_w - 1);
+    int32_t ty = clampi((int32_t)floorf(wy), 0, (int32_t)w->cfg.map_h - 1);
+    uint32_t idx = (uint32_t)ty * w->cfg.map_w + (uint32_t)tx;
+    float h = w->tile_height[idx];
+    uint8_t tile = w->tiles[idx];
+    if (h >= -0.05f && (tile & MK_TILE_WALKABLE) && !(tile & (MK_TILE_LOW_COVER | MK_TILE_HIGH_COVER))) {
+        float fx = wx - (float)tx;
+        float fy = wy - (float)ty;
+        float best = h;
+        if (fx > 1.0f - run && mk_is_stair_edge(w, tx + 1, ty, tx, ty)) {
+            float nh = w->tile_height[idx + 1u];
+            float t = clampf((fx - (1.0f - run)) * inv_run, 0.0f, 1.0f);
+            float z = h + (nh - h) * t;
+            if (z > best) best = z;
+        } else if (fx < run && mk_is_stair_edge(w, tx - 1, ty, tx, ty)) {
+            float nh = w->tile_height[idx - 1u];
+            float t = clampf((run - fx) * inv_run, 0.0f, 1.0f);
+            float z = h + (nh - h) * t;
+            if (z > best) best = z;
+        }
+        if (fy > 1.0f - run && mk_is_stair_edge(w, tx, ty + 1, tx, ty)) {
+            float nh = w->tile_height[idx + w->cfg.map_w];
+            float t = clampf((fy - (1.0f - run)) * inv_run, 0.0f, 1.0f);
+            float z = h + (nh - h) * t;
+            if (z > best) best = z;
+        } else if (fy < run && mk_is_stair_edge(w, tx, ty - 1, tx, ty)) {
+            float nh = w->tile_height[idx - w->cfg.map_w];
+            float t = clampf((run - fy) * inv_run, 0.0f, 1.0f);
+            float z = h + (nh - h) * t;
+            if (z > best) best = z;
+        }
+        return best;
+    }
+    return h;
 }
 
 void mk_clear_dirty_atlas_bits(MK_World *w) {
@@ -772,6 +822,10 @@ void mk_anim_state_set_scale(MK_AnimState *a, float scale) {
     if (a) a->scale = (scale > 0.05f) ? scale : 1.0f;
 }
 
+void mk_anim_state_set_climb(MK_AnimState *a, float climb_slope) {
+    if (a) a->climb_target = clampf(climb_slope, -1.0f, 1.0f);
+}
+
 void mk_anim_state_trigger(MK_AnimState *a, uint8_t clip_id, float duration_sec) {
     if (!a || duration_sec <= 0.0f) return;
     /* Do not let minor flinch overwrite active melee/dash/dive/vault/fire/throw. */
@@ -903,6 +957,8 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             a->prev_move_yaw  = aim;
             a->smooth_aim_yaw = aim;
             a->turn_bank      = 0.0f;
+            a->climb_slope    = 0.0f;
+            a->climb_target   = 0.0f;
             a->torso_twist    = 0.0f;
             a->move_angle     = 0.0f;
         }
@@ -935,6 +991,15 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
             if (fabsf(a->turn_bank) < 0.005f) a->turn_bank = 0.0f;
         }
         a->prev_move_yaw = a->move_yaw;
+
+        /* Smooth stair ascent (+1) / descent (-1) slope during locomotion */
+        {
+            float ct = (a->move_speed > 0.16f) ? a->climb_target : 0.0f;
+            float rate = (fabsf(ct) > fabsf(a->climb_slope)) ? 18.0f : 11.0f;
+            a->climb_slope += (ct - a->climb_slope) * clampf(dt * rate, 0.0f, 1.0f);
+            if (fabsf(a->climb_slope) < 0.01f && ct == 0.0f) a->climb_slope = 0.0f;
+            a->climb_target = 0.0f;
+        }
 
         /* Advance active one-shot clip */
         if (a->action_clip != 0u) {
@@ -1135,16 +1200,22 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
                 amp01 = 1.0f;
                 ph_use = a->gait_phase;
             } else {
-                int crouched_active = (a->crouch_w > 0.34f &&
+                int is_loco = (clip >= MK_ANIM_WALK && clip <= MK_ANIM_BACKPEDAL) ? 1 : 0;
+                int stair_active = (is_loco && a->action_clip == 0u && fabsf(a->climb_slope) > 0.14f) ? 1 : 0;
+                int crouched_active = (!stair_active && a->crouch_w > 0.34f &&
                                        (clip == MK_ANIM_WALK || clip == MK_ANIM_JOG ||
                                         clip == MK_ANIM_SPRINT || clip == MK_ANIM_STRAFE ||
                                         clip == MK_ANIM_BACKPEDAL || clip == MK_ANIM_AIM ||
                                         clip == MK_ANIM_FIRE_SNAP || clip == MK_ANIM_FIRE_BURST));
-                legacy_act = crouched_active ? 1u :
-                             ((clip == MK_ANIM_FIRE_SNAP || clip == MK_ANIM_FIRE_BURST) ? 2u : 0u);
+                legacy_act = stair_active ? 3u :
+                             (crouched_active ? 1u :
+                             ((clip == MK_ANIM_FIRE_SNAP || clip == MK_ANIM_FIRE_BURST) ? 2u : 0u));
                 if (a->action_clip == 0u) {
-                    if (clip >= MK_ANIM_WALK && clip <= MK_ANIM_BACKPEDAL) {
-                        /* Repurpose unused action byte during locomotion for centripetal turn banking */
+                    if (stair_active) {
+                        /* Encode stair ascent (>0.5) / descent (<0.5) in action byte */
+                        pack_act = clampf(0.5f + a->climb_slope * 0.5f, 0.0f, 1.0f);
+                    } else if (is_loco) {
+                        /* Repurpose unused action byte during flat locomotion for centripetal turn banking */
                         pack_act = clampf(0.5f + a->turn_bank * 0.5f, 0.0f, 1.0f);
                     } else {
                         /* Repurpose unused action byte during idle/aim for slow ~12s contrapposto/gaze cycle */
@@ -1171,6 +1242,28 @@ void mk_anim_state_update(MK_AnimState *a, uint16_t mid, uint8_t team, uint8_t f
         }
 }
 
+static float mk_compute_ground_slope(const MK_World *w, const MK_AnimState *a, float px, float py) {
+    float dx = px - a->prev_px;
+    float dy = py - a->prev_py;
+    float ds2 = dx * dx + dy * dy;
+    float ux, uy, z_ahead, z_behind, dz;
+    if (ds2 > 1e-6f && ds2 < 4.84f) {
+        float inv = 1.0f / sqrtf(ds2);
+        ux = dx * inv;
+        uy = dy * inv;
+    } else if (a->move_speed > 0.16f) {
+        ux = cosf(a->move_yaw);
+        uy = sinf(a->move_yaw);
+    } else {
+        return 0.0f;
+    }
+    z_ahead  = mk_sample_ground_z(w, px + ux * 0.34f, py + uy * 0.34f);
+    z_behind = mk_sample_ground_z(w, px - ux * 0.34f, py - uy * 0.34f);
+    dz = z_ahead - z_behind;
+    if (fabsf(dz) < 0.04f || fabsf(dz) > 0.85f) return 0.0f;
+    return clampf(dz / 0.36f, -1.0f, 1.0f);
+}
+
 void mk_anim_update_all(MK_World *w, float dt) {
     uint32_t n;
     const uint8_t *fl, *tm;
@@ -1184,6 +1277,9 @@ void mk_anim_update_all(MK_World *w, float dt) {
         if ((fl[i] & (MK_ENT_ACTIVE | MK_ENT_ALIVE)) != (MK_ENT_ACTIVE | MK_ENT_ALIVE)) continue;
         if (tm[i] == MK_TEAM_PROJECTILE) continue;
         if (!mk_mesh_is_humanoid(mid[i]) && !mk_mesh_is_creature(mid[i])) continue;
+        if (mk_mesh_is_humanoid(mid[i])) {
+            w->anim[i].climb_target = mk_compute_ground_slope(w, &w->anim[i], w->px[i], w->py[i]);
+        }
         mk_anim_state_update(&w->anim[i], mid[i], tm[i], fl[i],
                              w->px[i], w->py[i], w->hp[i], w->yaw[i], dt);
     }
@@ -1213,6 +1309,9 @@ static void emit_instance_3d(
         if (team != MK_TEAM_PROJECTILE && w->anim && id < w->cfg.max_entities &&
             (mk_mesh_is_humanoid(mesh_id) || mk_mesh_is_creature(mesh_id))) {
             if (anim_dt >= 0.0f) {
+                if (mk_mesh_is_humanoid(mesh_id)) {
+                    w->anim[id].climb_target = mk_compute_ground_slope(w, &w->anim[id], wx, wy);
+                }
                 mk_anim_state_update(&w->anim[id], mesh_id, team, flags, wx, wy, w->hp[id], yaw, anim_dt);
             }
             if (w->anim[id].initialized >= 2u) {

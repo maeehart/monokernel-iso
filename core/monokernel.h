@@ -216,6 +216,8 @@ typedef struct MK_AnimState {
     float    move_yaw;       /* Smoothed world travel direction (rad) */
     float    prev_move_yaw;  /* Previous tick move_yaw for centripetal turn banking */
     float    turn_bank;      /* Smoothed [-1..+1] turn-in lean rate while moving */
+    float    climb_slope;    /* Smoothed [-1..+1] stair ascent (+1) / descent (-1) slope */
+    float    climb_target;   /* Instantaneous lookahead stair slope fed by MK_World */
     float    legs_yaw;       /* Lower-body heading (rad) */
     float    aim_yaw;        /* Target upper-body aim heading (rad) */
     float    smooth_aim_yaw; /* Damped natural head/torso follow heading (rad) */
@@ -479,6 +481,7 @@ void    mk_set_tile(MK_World *w, uint32_t tx, uint32_t ty, uint8_t tile_flags);
 void    mk_set_tile_height(MK_World *w, uint32_t tx, uint32_t ty, float height_z);
 uint8_t mk_get_tile(const MK_World *w, int32_t tx, int32_t ty);
 float   mk_get_tile_height(const MK_World *w, int32_t tx, int32_t ty);
+int     mk_is_stair_edge(const MK_World *w, int32_t hi_x, int32_t hi_y, int32_t lo_x, int32_t lo_y);
 float   mk_sample_ground_z(const MK_World *w, float wx, float wy);
 
 /* ---- Entity spawning ---- */
@@ -507,6 +510,7 @@ void mk_anim_state_snap(MK_AnimState *a, float px, float py, float hp, float yaw
 void mk_anim_state_set_stance(MK_AnimState *a, uint8_t stance);
 void mk_anim_state_set_aim(MK_AnimState *a, float aim_yaw_rad);
 void mk_anim_state_set_scale(MK_AnimState *a, float scale);
+void mk_anim_state_set_climb(MK_AnimState *a, float climb_slope);
 void mk_anim_state_trigger(MK_AnimState *a, uint8_t clip_id, float duration_sec);
 void mk_anim_state_update(MK_AnimState *a, uint16_t mesh_id, uint8_t team, uint8_t flags,
                           float px, float py, float hp, float yaw_rad, float dt);

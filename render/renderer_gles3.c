@@ -3327,6 +3327,123 @@ static void add_tile_bars(DynVec *dv, float cx, float cy, float h, int ns_axis, 
     }
 }
 
+/* Sculpt real 3D multi-step stair flight protruding 0.44m onto the lower walkable tile
+ * (matches mk_sample_ground_z() continuous stair ramp to the millimeter!).
+ * dir: 0=S (lo at y-1), 1=N (lo at y+1), 2=E (lo at x+1), 3=W (lo at x-1). */
+static void add_stair_flight(
+    DynVec *dv, const MK_World *w,
+    int32_t tx, int32_t ty, int dir,
+    float h_hi, float h_lo,
+    float gr, float gg, float gb,
+    float sr, float sg, float sb
+) {
+    const float run_tot = 0.44f;
+    float dh = h_hi - h_lo;
+    int n_steps = (dh >= 0.48f) ? 4 : ((dh >= 0.25f) ? 3 : 2);
+    float step_run = run_tot / (float)n_steps;
+    float step_rise = dh / (float)n_steps;
+    float z_bias = (dir >= 2) ? 0.0015f : 0.0f; /* Prevents concave-corner coplanar z-fighting */
+    float x0 = (float)tx, x1 = x0 + 1.0f;
+    float y0 = (float)ty, y1 = y0 + 1.0f;
+    /* Slightly warmer/brighter tread + high-contrast anti-slip nosing strip for clear readability */
+    float tr = fminf(1.0f, gr * 0.98f + 0.02f), tg = fminf(1.0f, gg * 0.98f + 0.02f), tb = fminf(1.0f, gb * 0.98f + 0.02f);
+    float nr = fminf(1.0f, gr * 1.18f + 0.05f), ng = fminf(1.0f, gg * 1.16f + 0.04f), nb = fminf(1.0f, gb * 1.12f + 0.03f);
+    float rr = sr * 0.68f, rg = sg * 0.68f, rb = sb * 0.72f;
+    float cr = sr * 0.78f, cg = sg * 0.78f, cb = sb * 0.82f;
+    int cont_neg = 0, cont_pos = 0;
+
+    if (dir == 0) {
+        cont_neg = mk_is_stair_edge(w, tx - 1, ty, tx - 1, ty - 1);
+        cont_pos = mk_is_stair_edge(w, tx + 1, ty, tx + 1, ty - 1);
+    } else if (dir == 1) {
+        cont_neg = mk_is_stair_edge(w, tx - 1, ty, tx - 1, ty + 1);
+        cont_pos = mk_is_stair_edge(w, tx + 1, ty, tx + 1, ty + 1);
+    } else if (dir == 2) {
+        cont_neg = mk_is_stair_edge(w, tx, ty - 1, tx + 1, ty - 1);
+        cont_pos = mk_is_stair_edge(w, tx, ty + 1, tx + 1, ty + 1);
+    } else {
+        cont_neg = mk_is_stair_edge(w, tx, ty - 1, tx - 1, ty - 1);
+        cont_pos = mk_is_stair_edge(w, tx, ty + 1, tx - 1, ty + 1);
+    }
+
+    for (int k = 0; k < n_steps; ++k) {
+        float zb = h_lo + step_rise * (float)k + z_bias;
+        float zt = h_lo + step_rise * (float)(k + 1) + z_bias;
+        float d0 = run_tot - step_run * (float)k;         /* front edge distance from upper tile edge */
+        float d1 = run_tot - step_run * (float)(k + 1);   /* back edge distance */
+        float dn = d0 - fminf(0.032f, step_run * 0.30f);  /* bright nosing strip */
+        if (dir == 0) {
+            /* South edge y0 -> protrudes toward y0 - 0.44 */
+            float yf = y0 - d0, yn = y0 - dn, yb = y0 - d1;
+            float a[3]={x0,yf,zb}, b[3]={x1,yf,zb}, c[3]={x1,yf,zt}, d[3]={x0,yf,zt};
+            float n0[3]={x0,yf,zt}, n1[3]={x1,yf,zt}, n2[3]={x1,yn,zt}, n3[3]={x0,yn,zt};
+            float t0[3]={x0,yn,zt}, t1[3]={x1,yn,zt}, t2[3]={x1,yb,zt}, t3[3]={x0,yb,zt};
+            add_quad_ao(dv, a, b, c, d, 0.0f, -1.0f, 0.0f, rr, rg, rb, 0.46f, 0.46f, 0.96f, 0.96f);
+            add_quad_ao(dv, n0, n1, n2, n3, 0.0f, 0.0f, 1.0f, nr, ng, nb, 1.0f, 1.0f, 0.98f, 0.98f);
+            add_quad_ao(dv, t0, t1, t2, t3, 0.0f, 0.0f, 1.0f, tr, tg, tb, 0.96f, 0.96f, 0.78f, 0.78f);
+            if (!cont_neg) {
+                float s0[3]={x0,y0,h_lo+z_bias}, s1[3]={x0,yf,h_lo+z_bias}, s2[3]={x0,yf,zt}, s3[3]={x0,y0,zt};
+                add_quad_ao(dv, s0, s1, s2, s3, -1.0f, 0.0f, 0.0f, cr, cg, cb, 0.55f, 0.55f, 0.95f, 0.95f);
+            }
+            if (!cont_pos) {
+                float s0[3]={x1,yf,h_lo+z_bias}, s1[3]={x1,y0,h_lo+z_bias}, s2[3]={x1,y0,zt}, s3[3]={x1,yf,zt};
+                add_quad_ao(dv, s0, s1, s2, s3,  1.0f, 0.0f, 0.0f, cr, cg, cb, 0.55f, 0.55f, 0.95f, 0.95f);
+            }
+        } else if (dir == 1) {
+            /* North edge y1 -> protrudes toward y1 + 0.44 */
+            float yf = y1 + d0, yn = y1 + dn, yb = y1 + d1;
+            float a[3]={x1,yf,zb}, b[3]={x0,yf,zb}, c[3]={x0,yf,zt}, d[3]={x1,yf,zt};
+            float n0[3]={x0,yn,zt}, n1[3]={x1,yn,zt}, n2[3]={x1,yf,zt}, n3[3]={x0,yf,zt};
+            float t0[3]={x0,yb,zt}, t1[3]={x1,yb,zt}, t2[3]={x1,yn,zt}, t3[3]={x0,yn,zt};
+            add_quad_ao(dv, a, b, c, d, 0.0f,  1.0f, 0.0f, rr * 0.88f, rg * 0.88f, rb * 0.92f, 0.46f, 0.46f, 0.96f, 0.96f);
+            add_quad_ao(dv, n0, n1, n2, n3, 0.0f, 0.0f, 1.0f, nr, ng, nb, 0.98f, 0.98f, 1.0f, 1.0f);
+            add_quad_ao(dv, t0, t1, t2, t3, 0.0f, 0.0f, 1.0f, tr, tg, tb, 0.78f, 0.78f, 0.96f, 0.96f);
+            if (!cont_neg) {
+                float s0[3]={x0,yf,h_lo+z_bias}, s1[3]={x0,y1,h_lo+z_bias}, s2[3]={x0,y1,zt}, s3[3]={x0,yf,zt};
+                add_quad_ao(dv, s0, s1, s2, s3, -1.0f, 0.0f, 0.0f, cr, cg, cb, 0.55f, 0.55f, 0.95f, 0.95f);
+            }
+            if (!cont_pos) {
+                float s0[3]={x1,y1,h_lo+z_bias}, s1[3]={x1,yf,h_lo+z_bias}, s2[3]={x1,yf,zt}, s3[3]={x1,y1,zt};
+                add_quad_ao(dv, s0, s1, s2, s3,  1.0f, 0.0f, 0.0f, cr, cg, cb, 0.55f, 0.55f, 0.95f, 0.95f);
+            }
+        } else if (dir == 2) {
+            /* East edge x1 -> protrudes toward x1 + 0.44 */
+            float xf = x1 + d0, xn = x1 + dn, xb = x1 + d1;
+            float a[3]={xf,y0,zb}, b[3]={xf,y1,zb}, c[3]={xf,y1,zt}, d[3]={xf,y0,zt};
+            float n0[3]={xn,y0,zt}, n1[3]={xf,y0,zt}, n2[3]={xf,y1,zt}, n3[3]={xn,y1,zt};
+            float t0[3]={xb,y0,zt}, t1[3]={xn,y0,zt}, t2[3]={xn,y1,zt}, t3[3]={xb,y1,zt};
+            add_quad_ao(dv, a, b, c, d,  1.0f, 0.0f, 0.0f, rr * 0.94f, rg * 0.94f, rb * 0.96f, 0.46f, 0.46f, 0.96f, 0.96f);
+            add_quad_ao(dv, n0, n1, n2, n3, 0.0f, 0.0f, 1.0f, nr, ng, nb, 0.98f, 1.0f, 1.0f, 0.98f);
+            add_quad_ao(dv, t0, t1, t2, t3, 0.0f, 0.0f, 1.0f, tr, tg, tb, 0.78f, 0.96f, 0.96f, 0.78f);
+            if (!cont_neg) {
+                float s0[3]={x1,y0,h_lo+z_bias}, s1[3]={xf,y0,h_lo+z_bias}, s2[3]={xf,y0,zt}, s3[3]={x1,y0,zt};
+                add_quad_ao(dv, s0, s1, s2, s3, 0.0f, -1.0f, 0.0f, cr, cg, cb, 0.55f, 0.55f, 0.95f, 0.95f);
+            }
+            if (!cont_pos) {
+                float s0[3]={xf,y1,h_lo+z_bias}, s1[3]={x1,y1,h_lo+z_bias}, s2[3]={x1,y1,zt}, s3[3]={xf,y1,zt};
+                add_quad_ao(dv, s0, s1, s2, s3, 0.0f,  1.0f, 0.0f, cr, cg, cb, 0.55f, 0.55f, 0.95f, 0.95f);
+            }
+        } else {
+            /* West edge x0 -> protrudes toward x0 - 0.44 */
+            float xf = x0 - d0, xn = x0 - dn, xb = x0 - d1;
+            float a[3]={xf,y1,zb}, b[3]={xf,y0,zb}, c[3]={xf,y0,zt}, d[3]={xf,y1,zt};
+            float n0[3]={xf,y0,zt}, n1[3]={xn,y0,zt}, n2[3]={xn,y1,zt}, n3[3]={xf,y1,zt};
+            float t0[3]={xn,y0,zt}, t1[3]={xb,y0,zt}, t2[3]={xb,y1,zt}, t3[3]={xn,y1,zt};
+            add_quad_ao(dv, a, b, c, d, -1.0f, 0.0f, 0.0f, rr * 0.80f, rg * 0.80f, rb * 0.84f, 0.46f, 0.46f, 0.96f, 0.96f);
+            add_quad_ao(dv, n0, n1, n2, n3, 0.0f, 0.0f, 1.0f, nr, ng, nb, 1.0f, 0.98f, 0.98f, 1.0f);
+            add_quad_ao(dv, t0, t1, t2, t3, 0.0f, 0.0f, 1.0f, tr, tg, tb, 0.96f, 0.78f, 0.78f, 0.96f);
+            if (!cont_neg) {
+                float s0[3]={xf,y0,h_lo+z_bias}, s1[3]={x0,y0,h_lo+z_bias}, s2[3]={x0,y0,zt}, s3[3]={xf,y0,zt};
+                add_quad_ao(dv, s0, s1, s2, s3, 0.0f, -1.0f, 0.0f, cr, cg, cb, 0.55f, 0.55f, 0.95f, 0.95f);
+            }
+            if (!cont_pos) {
+                float s0[3]={x0,y1,h_lo+z_bias}, s1[3]={xf,y1,h_lo+z_bias}, s2[3]={xf,y1,zt}, s3[3]={x0,y1,zt};
+                add_quad_ao(dv, s0, s1, s2, s3, 0.0f,  1.0f, 0.0f, cr, cg, cb, 0.55f, 0.55f, 0.95f, 0.95f);
+            }
+        }
+    }
+}
+
 static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
     DynVec dv;
     uint32_t mw = w->cfg.map_w;
@@ -3415,20 +3532,36 @@ static void rebuild_terrain_mesh(MK_Renderer *r, MK_World *w) {
                 float sg = has_c ? gg * 0.72f : 0.26f;
                 float sb = has_c ? gb * 0.72f : 0.28f;
                 if (h > hs + 0.01f) {
-                    float a[3]={x0,y0,hs}, b[3]={x1,y0,hs}, c[3]={x1,y0,h}, d[3]={x0,y0,h};
-                    add_quad_ao(&dv, a, b, c, d, 0.0f, -1.0f, 0.0f, sr, sg, sb, 0.45f, 0.45f, 1.0f, 1.0f);
+                    if (mk_is_stair_edge(w, (int32_t)tx, (int32_t)ty, (int32_t)tx, (int32_t)ty - 1)) {
+                        add_stair_flight(&dv, w, (int32_t)tx, (int32_t)ty, 0, h, hs, gr, gg, gb, sr, sg, sb);
+                    } else {
+                        float a[3]={x0,y0,hs}, b[3]={x1,y0,hs}, c[3]={x1,y0,h}, d[3]={x0,y0,h};
+                        add_quad_ao(&dv, a, b, c, d, 0.0f, -1.0f, 0.0f, sr, sg, sb, 0.45f, 0.45f, 1.0f, 1.0f);
+                    }
                 }
                 if (h > hn + 0.01f) {
-                    float a[3]={x1,y1,hn}, b[3]={x0,y1,hn}, c[3]={x0,y1,h}, d[3]={x1,y1,h};
-                    add_quad_ao(&dv, a, b, c, d, 0.0f,  1.0f, 0.0f, sr * 0.86f, sg * 0.86f, sb * 0.90f, 0.45f, 0.45f, 1.0f, 1.0f);
+                    if (mk_is_stair_edge(w, (int32_t)tx, (int32_t)ty, (int32_t)tx, (int32_t)ty + 1)) {
+                        add_stair_flight(&dv, w, (int32_t)tx, (int32_t)ty, 1, h, hn, gr, gg, gb, sr, sg, sb);
+                    } else {
+                        float a[3]={x1,y1,hn}, b[3]={x0,y1,hn}, c[3]={x0,y1,h}, d[3]={x1,y1,h};
+                        add_quad_ao(&dv, a, b, c, d, 0.0f,  1.0f, 0.0f, sr * 0.86f, sg * 0.86f, sb * 0.90f, 0.45f, 0.45f, 1.0f, 1.0f);
+                    }
                 }
                 if (h > he + 0.01f) {
-                    float a[3]={x1,y0,he}, b[3]={x1,y1,he}, c[3]={x1,y1,h}, d[3]={x1,y0,h};
-                    add_quad_ao(&dv, a, b, c, d, 1.0f,  0.0f, 0.0f, sr * 0.92f, sg * 0.92f, sb * 0.96f, 0.45f, 0.45f, 1.0f, 1.0f);
+                    if (mk_is_stair_edge(w, (int32_t)tx, (int32_t)ty, (int32_t)tx + 1, (int32_t)ty)) {
+                        add_stair_flight(&dv, w, (int32_t)tx, (int32_t)ty, 2, h, he, gr, gg, gb, sr, sg, sb);
+                    } else {
+                        float a[3]={x1,y0,he}, b[3]={x1,y1,he}, c[3]={x1,y1,h}, d[3]={x1,y0,h};
+                        add_quad_ao(&dv, a, b, c, d, 1.0f,  0.0f, 0.0f, sr * 0.92f, sg * 0.92f, sb * 0.96f, 0.45f, 0.45f, 1.0f, 1.0f);
+                    }
                 }
                 if (h > hw + 0.01f) {
-                    float a[3]={x0,y1,hw}, b[3]={x0,y0,hw}, c[3]={x0,y0,h}, d[3]={x0,y1,h};
-                    add_quad_ao(&dv, a, b, c, d,-1.0f,  0.0f, 0.0f, sr * 0.78f, sg * 0.78f, sb * 0.82f, 0.45f, 0.45f, 1.0f, 1.0f);
+                    if (mk_is_stair_edge(w, (int32_t)tx, (int32_t)ty, (int32_t)tx - 1, (int32_t)ty)) {
+                        add_stair_flight(&dv, w, (int32_t)tx, (int32_t)ty, 3, h, hw, gr, gg, gb, sr, sg, sb);
+                    } else {
+                        float a[3]={x0,y1,hw}, b[3]={x0,y0,hw}, c[3]={x0,y0,h}, d[3]={x0,y1,h};
+                        add_quad_ao(&dv, a, b, c, d,-1.0f,  0.0f, 0.0f, sr * 0.78f, sg * 0.78f, sb * 0.82f, 0.45f, 0.45f, 1.0f, 1.0f);
+                    }
                 }
             }
             if (tile & MK_TILE_HIGH_COVER) {
@@ -3671,25 +3804,30 @@ static const char *MK_INST_ANIM_GLSL_A =
 "vec3 mkRVZ(vec3 q, float a){float c=cos(a),s=sin(a);return vec3(c*q.x-s*q.y,s*q.x+c*q.y,q.z);}\n"
 "vec3 mkRVX(vec3 q, float a){float c=cos(a),s=sin(a);return vec3(q.x,c*q.y-s*q.z,s*q.y+c*q.z);}\n"
 "vec4 mkFootTgt(float u, float side, float yH, float Lc, float duty, vec2 uDir,\n"
-"               float walkW, float runW, float strfW, float crStand, float cbtW, float wS){\n"
+"               float walkW, float runW, float strfW, float crStand, float cbtW, float wS, float stair){\n"
 " float unl=max(0.0,-side*wS);\n"
+" float climbUp=max(0.0,stair), climbDn=max(0.0,-stair);\n"
 " vec3 idleA=vec3(side*(0.095*cbtW+0.025*(1.0-cbtW))+unl*0.032, side*(yH+0.018*cbtW+unl*0.014), 0.080);\n"
 " float halfS=0.5*duty*Lc, d, lift=0.0, fp=0.0;\n"
 " if(u<duty){\n"
 "  float s=u/duty;\n"
 "  d=(0.5-s)*duty*Lc;\n"
-"  if(s<0.14){fp=-0.22*(1.0-s/0.14);}\n"
-"  else if(s>0.78){float r=(s-0.78)/0.22; fp=0.34*r; lift=0.042*r;}\n"
+"  if(s<0.16){fp=-0.30*(1.0-s/0.16);}\n"
+"  else if(s>0.76){float r=(s-0.76)/0.24; fp=0.46*r; lift=0.048*r;}\n"
 " }else{\n"
 "  float sw=(u-duty)/(1.0-duty);\n"
 "  float es=sw*sw*(3.0-2.0*sw);\n"
 "  d=mix(-halfS,halfS,es);\n"
-"  lift=sin(sw*3.14159265)*(0.092+0.088*runW);\n"
-"  fp=mix(0.34,-0.22,es);\n"
+"  float sSin=sin(sw*3.14159265);\n"
+"  float kick=sin(clamp(sw*1.38,0.0,1.0)*3.14159265);\n"
+"  lift=sSin*(0.078+0.085*runW)+kick*0.085*runW+sSin*(0.175*climbUp+0.045*climbDn);\n"
+"  fp=mix(0.46,-0.28,es);\n"
 " }\n"
+" float stepZ=d*(0.62*climbUp-0.56*climbDn);\n"
+" fp=fp*(1.0-0.45*climbUp)+0.24*climbDn;\n"
 " float latPad=side*(0.048*strfW);\n"
 " float swClr=(u>=duty)?(sin(((u-duty)/(1.0-duty))*3.14159265)*0.036*strfW):0.0;\n"
-" vec3 walkA=vec3(uDir.x*d+swClr, side*yH+latPad+uDir.y*d, 0.080+lift);\n"
+" vec3 walkA=vec3(uDir.x*d+swClr, side*yH+latPad+uDir.y*d, 0.080+lift+stepZ);\n"
 " vec3 A=mix(idleA, walkA, walkW);\n"
 " float P=mix(0.0, fp*uDir.x, walkW);\n"
 " if(crStand>0.01){\n"
@@ -3700,10 +3838,10 @@ static const char *MK_INST_ANIM_GLSL_A =
 "}\n";
 
 static const char *MK_INST_ANIM_GLSL_A2 =
-"void mkLegIK(int sub, float side, float yH, vec3 H, vec4 At, float strfW, float crW, int clampZ, inout vec3 p, inout vec3 n){\n"
+"void mkLegIK(int sub, float side, float yH, vec3 H, vec4 At, float strfW, float crW, int clampZ, float floorZ, inout vec3 p, inout vec3 n){\n"
 " vec3 A=At.xyz; float fP=At.w;\n"
 " vec3 v=A-H; float vl=max(length(v),1e-4); vec3 dir=v/vl;\n"
-" float d=clamp(vl,0.12,0.752); vec3 Ae=H+dir*d;\n"
+" float d=clamp(vl,0.12,0.757); vec3 Ae=H+dir*d;\n"
 " float h=sqrt(max(0.1444-0.25*d*d,0.0));\n"
 " vec3 pole=normalize(vec3(1.0, side*(0.13+0.12*strfW+0.12*crW), 0.05));\n"
 " vec3 pp=pole-dir*dot(pole,dir); float pl=length(pp);\n"
@@ -3713,7 +3851,7 @@ static const char *MK_INST_ANIM_GLSL_A2 =
 "  p=p-vec3(0.0,side*yH,0.080)+Ae;\n"
 "  mkRotY(p,n,Ae,fP);\n"
 "  mkRotZ(p,n,Ae,side*0.085);\n"
-"  if(clampZ==1)p.z=max(p.z,0.002);\n"
+"  if(clampZ==1)p.z=max(p.z,floorZ);\n"
 " }else{\n"
 "  vec3 P0=(sub==0)?H:K; vec3 P1=(sub==0)?K:Ae;\n"
 "  vec3 Pb=(sub==0)?vec3(0.0,side*yH,0.840):vec3(0.0,side*yH,0.460);\n"
@@ -3810,26 +3948,31 @@ static const char *MK_INST_ANIM_GLSL_B =
 " float sPh=sin(ph), cPh=cos(ph), c2Ph=cos(ph*2.0);\n"
 " float br=pow(clamp(0.5+0.5*sPh,0.0,1.0),1.6);\n"
 " float macroT=(clip<=1||clip==8)?actT:0.0;\n"
-" float bank=(clip>=2&&clip<=6&&acroMode==0)?((actT-0.5)*2.0):0.0;\n"
+" float isStair=(acroMode==0&&clip>=2&&clip<=6&&act>2.5)?1.0:0.0;\n"
+" float stair=(isStair>0.5)?((actT-0.5)*2.0):0.0;\n"
+" float climbUp=max(0.0,stair), climbDn=max(0.0,-stair);\n"
+" float bank=(clip>=2&&clip<=6&&acroMode==0&&isStair<0.5)?((actT-0.5)*2.0):0.0;\n"
 " float mAng0=macroT*6.2831853;\n"
 " float wS=(clip==0&&walkW<0.1)?(smoothstep(-0.55,0.55,sin(mAng0))*2.0-1.0):0.0;\n"
 " float yH=(mid==2)?0.130:0.116;\n"
-" float pelZ=-0.024-0.032*walkW-0.024*runW+mix(-0.026,0.040,runW)*c2Ph*walkW-0.43*crStand-0.22*crMove;\n"
-" float pelY=sPh*(0.024*walkW*(1.0-0.55*runW)*(1.0-0.6*strfW))+(wS*0.026+(br-0.5)*0.008)*(1.0-walkW)*(1.0-crStand)+sPh*0.007*crStand;\n"
-" float pelX=0.02*walkW+0.04*runW+0.06*crStand+0.04*crMove;\n"
+" float walkB=-0.022-0.018*c2Ph;\n"
+" float runB=-0.026+0.026*cos(ph*2.0+0.75);\n"
+" float pelZ=-0.008*(1.0-walkW)+mix(walkB,runB,runW)*walkW-0.42*crStand-0.11*crMove-0.032*climbDn+0.016*climbUp*max(0.0,-c2Ph);\n"
+" float pelY=sPh*(0.030*walkW*(1.0-0.45*runW)*(1.0-0.6*strfW))+(wS*0.026+(br-0.5)*0.008)*(1.0-walkW)*(1.0-crStand)+sPh*0.007*crStand;\n"
+" float pelX=0.022*walkW+0.042*runW+0.048*climbUp-0.018*climbDn+0.06*crStand+0.035*crMove;\n"
 " float fwdF=clamp(abs(uDir.x),0.2,1.0);\n"
-" float pelYaw=-0.135*cPh*walkW*fwdF*(1.0-0.5*strfW)-0.14*cbtW*(1.0-walkW)-0.20*crStand;\n"
-" float pelRoll=0.052*sPh*walkW*(1.0-0.4*strfW)+wS*0.044*(1.0-walkW)*(1.0-crStand)+bank*0.07*walkW;\n"
-" float uPitch=0.02+0.08*cbtW*(1.0-walkW)+(0.08+0.15*runW+0.12*float(clip==4))*walkW+0.36*crStand+0.34*crMove;\n"
-" float uRoll=-0.060*sPh*walkW-uDir.y*0.14*strfW-wS*0.038*(1.0-walkW)*(1.0-crStand)+bank*0.20*walkW;\n"
-" float clipYaw=0.0, hYaw=0.0, hPitch=-0.22*crStand-0.16*crMove, hRoll=-bank*0.12*walkW;\n"
-" float wPitch=0.04*cbtW*(1.0-walkW)+(0.18-0.08*runW)*walkW*(1.0-aimLock)+0.08*crStand;\n"
-" float wYaw=0.09*cbtW*(1.0-walkW)+(0.18+0.18*runW+0.08*cPh*runW)*walkW*(1.0-aimLock);\n"
-" vec3 wOff=vec3(0.02*aimLock+0.02*crStand, 0.03*runW*(1.0-aimLock), -0.02*crStand);\n"
+" float pelYaw=-0.195*cPh*walkW*fwdF*(1.0-0.5*strfW)-0.14*cbtW*(1.0-walkW)-0.20*crStand;\n"
+" float pelRoll=0.074*sPh*walkW*(1.0-0.35*strfW)+wS*0.044*(1.0-walkW)*(1.0-crStand)+bank*0.07*walkW;\n"
+" float uPitch=0.02+0.07*cbtW*(1.0-walkW)+(0.06+0.15*runW+0.11*float(clip==4)+0.22*climbUp-0.14*climbDn)*walkW+0.36*crStand+0.22*crMove;\n"
+" float uRoll=-0.078*sPh*walkW-uDir.y*0.14*strfW-wS*0.038*(1.0-walkW)*(1.0-crStand)+bank*0.20*walkW;\n"
+" float clipYaw=0.0, hYaw=0.0, hPitch=-0.22*crStand-0.12*crMove+(-0.15*climbUp+0.14*climbDn)*walkW, hRoll=-bank*0.12*walkW;\n"
+" float wPitch=0.04*cbtW*(1.0-walkW)+(0.18-0.07*runW+(0.055+0.04*runW)*sPh)*walkW*(1.0-aimLock)+0.08*crStand;\n"
+" float wYaw=0.09*cbtW*(1.0-walkW)+(0.18+0.16*runW+(0.14+0.08*runW)*cPh)*walkW*(1.0-aimLock);\n"
+" vec3 wOff=vec3(0.02*aimLock+0.02*crStand+0.02*c2Ph*walkW*(1.0-aimLock), (0.03*runW+0.042*sPh)*walkW*(1.0-aimLock), -0.02*crStand-0.018*c2Ph*walkW*(1.0-aimLock));\n"
 " if(calmLook>0.5){\n"
-"  wPitch=0.48*(1.0-walkW)+(0.42-0.06*runW)*walkW;\n"
-"  wYaw=0.36*(1.0-walkW)+(0.34+0.12*runW+0.06*cPh*runW)*walkW;\n"
-"  wOff=vec3(0.04, -0.02+0.03*runW, -0.04);\n"
+"  wPitch=0.46*(1.0-walkW)+(0.40-0.06*runW+(0.06+0.04*runW)*sPh)*walkW;\n"
+"  wYaw=0.35*(1.0-walkW)+(0.32+0.12*runW+(0.15+0.08*runW)*cPh)*walkW;\n"
+"  wOff=vec3(0.04+0.022*c2Ph*walkW, -0.02+(0.03*runW+0.046*sPh)*walkW, -0.04-0.020*c2Ph*walkW);\n"
 "  if(abs(twist)>0.04){hYaw=clamp(twist*0.82,-0.92,0.92);}\n"
 " }\n";
 
@@ -3846,12 +3989,12 @@ static const char *MK_INST_ANIM_GLSL_B1 =
 " }else if(clip==7){\n"
 "  pelZ+=(br-0.5)*0.016; hPitch+=(br-0.5)*0.05; wPitch+=(br-0.5)*0.024;\n"
 "  if(abs(twist)<=0.04){float gz=smoothstep(0.22,0.55,sin(ph*0.5))-smoothstep(0.22,0.55,-sin(ph*0.5)); hYaw=gz*0.24; hRoll+=gz*0.035;}\n"
-" }else if(clip==6){uPitch=-0.05+0.26*crMove; hPitch=0.10-0.12*crMove; wPitch=0.0; wYaw=0.0; wOff=vec3(0.02,0.0,0.03);}\n"
-" else if(clip==8){uPitch=0.14+0.18*crMove; hRoll=-0.09; hPitch=0.06-0.10*crMove; wPitch=0.0; wYaw=0.0; wOff=vec3(0.03,0.01,0.04);}\n"
+" }else if(clip==6){uPitch=-0.05+0.20*crMove; hPitch=0.10-0.10*crMove; wPitch=0.0; wYaw=0.0; wOff=vec3(0.02,0.0,0.03);}\n"
+" else if(clip==8){uPitch=0.14+0.14*crMove; hRoll=-0.09; hPitch=0.06-0.08*crMove; wPitch=0.0; wYaw=0.0; wOff=vec3(0.03,0.01,0.04);}\n"
 " else if(clip==9){float k=sin(min(actT*4.5,1.0)*1.5708)*exp(-actT*3.8);\n"
-"  uPitch=0.13+0.16*crMove-0.12*k; clipYaw=-0.08*k; wPitch=-0.16*k; wYaw=0.0; wOff=vec3(0.03-0.07*k,0.01,0.04+0.02*k);}\n"
+"  uPitch=0.13+0.14*crMove-0.12*k; clipYaw=-0.08*k; wPitch=-0.16*k; wYaw=0.0; wOff=vec3(0.03-0.07*k,0.01,0.04+0.02*k);}\n"
 " else if(clip==10){float k=(0.55+0.45*sin(actT*28.0))*(1.0-0.25*actT);\n"
-"  uPitch=0.15+0.16*crMove-0.09*k; clipYaw=-0.06*k; wPitch=-0.12*k; wYaw=0.0; wOff=vec3(0.03-0.06*k,0.01,0.04+0.02*k);}\n"
+"  uPitch=0.15+0.14*crMove-0.09*k; clipYaw=-0.06*k; wPitch=-0.12*k; wYaw=0.0; wOff=vec3(0.03-0.06*k,0.01,0.04+0.02*k);}\n"
 " else if(clip==11){float t=actT;\n"
 "  float w=(t<0.30)?(-t/0.30):((t<0.58)?mix(-1.0,1.0,(t-0.30)/0.28):mix(1.0,0.0,(t-0.58)/0.42));\n"
 "  melK=w; clipYaw=0.78*w; uPitch+=0.22*w; wOff.x+=max(0.0,w)*0.16;}\n";
@@ -3902,12 +4045,12 @@ static const char *MK_INST_ANIM_GLSL_B2 =
 static const char *MK_INST_ANIM_GLSL_B3 =
 " vec3 pelOff=vec3(pelX,pelY,pelZ);\n"
 " float effTwist=(calmLook>0.5)?(twist*0.20):twist;\n"
-" float uYaw=(acroMode!=0)?0.0:((effTwist-pelYaw)+cPh*(0.17*walkW+0.14*runW)*fwdF*(1.0-0.75*aimLock)+clipYaw);\n"
+" float uYaw=(acroMode!=0)?0.0:((effTwist-pelYaw)+cPh*(0.26*walkW+0.18*runW)*fwdF*(1.0-0.72*aimLock)+clipYaw);\n"
 " if(bone>=4&&bone<=9){\n"
 "  float side=(bone<=6)?1.0:-1.0; int sub=(bone<=6)?(bone-4):(bone-7);\n"
 "  float uLeg=fract(g01+((side>0.0)?0.0:0.5));\n"
 "  vec3 H=vec3(0.0,0.0,0.840)+pelOff+mkRVZ(mkRVX(vec3(0.0,side*yH,0.0),pelRoll),pelYaw);\n"
-"  vec4 At=mkFootTgt(uLeg,side,yH,Lc,duty,uDir,walkW,runW,strfW,crStand,cbtW,wS);\n"
+"  vec4 At=mkFootTgt(uLeg,side,yH,Lc,duty,uDir,walkW,runW,strfW,crStand,cbtW,wS,stair);\n"
 "  if(acroMode!=0){\n"
 "   float t=clamp(actT,0.0,1.0);\n"
 "   if(acroMode==3&&t<0.72){\n"
@@ -3922,14 +4065,15 @@ static const char *MK_INST_ANIM_GLSL_B3 =
 "    At=mix(At,vec4(vA,0.52),acroTuck);\n"
 "   }\n"
 "  }\n"
-"  mkLegIK(sub,side,yH,H,At,strfW,crW,acroMode==0?1:0,p,n);\n"
+"  float flZ=0.002-0.24*abs(stair);\n"
+"  mkLegIK(sub,side,yH,H,At,strfW,crW,acroMode==0?1:0,flZ,p,n);\n"
 " }else if(bone==1){\n"
 "  mkRotX(p,n,vec3(0.0,0.0,0.840),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.840),pelYaw); p+=pelOff;\n"
 " }else if(bone==15){\n"
 "  float hem=segT*segT; float sd=(p.y>=0.0)?1.0:-1.0;\n"
 "  mkRotX(p,n,vec3(0.0,0.0,0.840),pelRoll); mkRotZ(p,n,vec3(0.0,0.0,0.840),pelYaw); p+=pelOff;\n"
-"  p.x+=(cPh*0.12*sd*uDir.x-0.06*uDir.x)*walkW*hem-0.16*crW*hem+(br-0.5)*0.018*(1.0-walkW)*hem;\n"
-"  p.y+=(cPh*0.08*sd*uDir.y-0.03*uDir.y)*walkW*hem+(wS*0.016*(1.0-walkW)+bank*0.06*walkW)*hem;\n"
+"  p.x+=(cPh*0.14*sd*uDir.x-0.06*uDir.x)*walkW*hem-0.16*crW*hem+(br-0.5)*0.018*(1.0-walkW)*hem;\n"
+"  p.y+=(cPh*0.09*sd*uDir.y-0.03*uDir.y)*walkW*hem+(wS*0.016*(1.0-walkW)+bank*0.06*walkW)*hem;\n"
 "  if(acroMode==0)p.z=max(p.z,0.05+0.04*walkW*hem);\n"
 " }else{\n"
 "  float spT=(bone==2)?smoothstep(0.0,0.36,segT):1.0;\n"
@@ -3977,15 +4121,15 @@ static const char *MK_INST_ANIM_GLSL_B4 =
 "    vec3 shP=vec3(0.010,side*ySh,(mid==13)?1.248:1.258); vec3 elP=vec3(0.006,side*(ySh+0.024),1.010);\n"
 "    float idleSh=((side>0.0)?0.07:-0.04)+side*wS*0.055+side*(br-0.5)*0.032;\n"
 "    float idleEl=((side>0.0)?-0.22:-0.14)-(br-0.5)*0.04;\n"
-"    float shA=side*cPh*(0.42+0.56*runW)*walkW*(1.0-0.6*strfW)+idleSh*(1.0-walkW);\n"
-"    float elA=-(0.16+max(0.0,-shA)*0.68+0.78*runW)*walkW+idleEl*(1.0-walkW);\n"
+"    float shA=side*cPh*(0.58+0.52*runW+0.18*climbUp)*walkW*(1.0-0.6*strfW)+idleSh*(1.0-walkW);\n"
+"    float elA=-(0.14+max(0.0,-shA)*0.56+0.72*runW+0.28*climbUp)*walkW+idleEl*(1.0-walkW);\n"
 "    if(acroMode!=0){shA=(acroMode==2&&side>0.0)?-0.95*acroVaultL:-0.78; elA=-0.95;}\n"
 "    else if(clip==12&&side<0.0){shA=thrArm; elA=thrRel*((isArm==1)?0.35:1.0);}\n"
 "    else if(clip==12&&side>0.0){shA=-0.42*sin(actT*3.14159); elA=-0.58;}\n"
 "    else if(clip==11&&side<0.0){shA=-1.15*max(0.0,melK)+0.65*max(0.0,-melK); elA=-0.65;}\n"
 "    else if(clip==14){shA=-0.82*healK; elA=-0.58*healK;}\n"
 "    if(sub==1){mkRotY(p,n,elP,elA);}\n"
-"    if(acroMode==0){mkRotX(p,n,shP,side*(0.082-0.025*walkW));}\n"
+"    if(acroMode==0){mkRotX(p,n,shP,side*(0.082-0.025*walkW+0.06*climbDn));}\n"
 "    mkRotY(p,n,shP,shA);\n"
 "    if(acroMode==0){p.y+=side*0.022*abs(uYaw);}\n"
 "   }\n"
@@ -4108,32 +4252,47 @@ static const char *FWD_TERRAIN_FS =
     "    vec3 L = normalize(uSunDir);\n"
     "    vec3 V = normalize(uEye - vWorldPos);\n"
     "    vec3 base = pow(vColor, vec3(2.2));\n"
-    "    float gridMul = 1.0;\n"
+    "    vec3 surfMul = vec3(1.0);\n"
     "    vec3 sheenAdd = vec3(0.0);\n"
     "    if (N.z > 0.7) {\n"
     "        vec2 fp = fract(vWorldPos.xy);\n"
     "        vec2 gf = abs(fp - 0.5);\n"
-    "        float line = smoothstep(0.464, 0.494, max(gf.x, gf.y));\n"
+    "        float mx = max(gf.x, gf.y);\n"
+    "        float line = smoothstep(0.464, 0.494, mx);\n"
     "        if (vWorldPos.z < -0.08) {\n"
     "            float w1 = sin(vWorldPos.x * 2.3 + vWorldPos.y * 1.7 + uTime * 1.3);\n"
     "            float w2 = sin(vWorldPos.x * 1.5 - vWorldPos.y * 2.8 - uTime * 1.0 + w1 * 0.85);\n"
     "            float rip = 0.5 + 0.5 * sin(vWorldPos.x * 0.9 + vWorldPos.y * 3.1 + w2 * 1.1 + uTime * 0.7);\n"
-    "            float caus = smoothstep(0.42, 0.92, rip * (0.65 + 0.35 * (w1 * 0.5 + 0.5)));\n"
+    "            float caus = smoothstep(0.38, 0.90, rip * (0.65 + 0.35 * (w1 * 0.5 + 0.5)));\n"
     "            float isSlag = step(base.b * 1.5 + 0.02, base.r);\n"
-    "            gridMul = (0.86 + 0.24 * rip) * (1.0 - line * 0.14);\n"
-    "            sheenAdd = mix(vec3(0.05, 0.11, 0.14) * caus + base * (0.26 * caus),\n"
-    "                           vec3(0.32, 0.11, 0.015) * (0.25 + 0.85 * caus), isSlag);\n"
+    "            float foam = smoothstep(0.38, 0.49, mx) * (0.45 + 0.55 * caus) * (1.0 - isSlag);\n"
+    "            vec3 wCol = mix(vec3(0.78, 0.94, 1.04), vec3(1.12, 1.14, 1.06), rip) * (1.0 - line * 0.12);\n"
+    "            vec3 sCol = mix(vec3(0.42, 0.34, 0.32), vec3(1.25, 0.95, 0.75), caus);\n"
+    "            surfMul = mix(wCol, sCol, isSlag);\n"
+    "            sheenAdd = mix(vec3(0.06, 0.14, 0.18) * caus + base * (0.28 * caus) + vec3(0.09, 0.14, 0.16) * foam,\n"
+    "                           vec3(0.46, 0.16, 0.02) * (0.22 + 0.95 * caus), isSlag);\n"
     "        } else if (vWorldPos.z > 0.28) {\n"
-    "            float sub = smoothstep(0.44, 0.49, max(abs(fract(vWorldPos.x * 2.0) - 0.5), abs(fract(vWorldPos.y * 2.0) - 0.5)));\n"
-    "            float rivet = (gf.x > 0.36 && gf.y > 0.36) ? 1.12 : 1.0;\n"
-    "            float brushed = 0.95 + 0.05 * sin(vWorldPos.y * 38.0);\n"
-    "            gridMul = (1.0 - line * 0.34 - sub * 0.10) * brushed * rivet;\n"
-    "            sheenAdd = vec3(0.020, 0.024, 0.030) * (1.0 - line);\n"
-    "        } else {\n"
     "            float tn = hash21(floor(vWorldPos.xy));\n"
-    "            float gr = hash21(floor(vWorldPos.xy * 8.0)) - 0.5;\n"
-    "            float bevel = smoothstep(0.41, 0.464, max(gf.x, gf.y)) * (1.0 - line);\n"
-    "            gridMul = (0.90 + 0.16 * tn + 0.09 * gr) * (1.0 - line * 0.34 + bevel * 0.08);\n"
+    "            float sub = smoothstep(0.44, 0.49, max(abs(fract(vWorldPos.x * 2.0) - 0.5), abs(fract(vWorldPos.y * 2.0) - 0.5)));\n"
+    "            float dia = abs(fract((vWorldPos.x + vWorldPos.y) * 5.0) - 0.5) * abs(fract((vWorldPos.x - vWorldPos.y) * 5.0) - 0.5);\n"
+    "            float tread = 0.93 + 0.24 * smoothstep(0.06, 0.18, dia);\n"
+    "            float rivet = (gf.x > 0.36 && gf.y > 0.36) ? 1.16 : 1.0;\n"
+    "            vec3 plateTint = mix(vec3(0.95, 0.98, 1.04), vec3(1.06, 1.00, 0.94), tn);\n"
+    "            surfMul = plateTint * ((1.0 - line * 0.36 - sub * 0.14) * tread * rivet);\n"
+    "            sheenAdd = vec3(0.026, 0.032, 0.042) * (1.0 - line) * (0.8 + 0.4 * tread);\n"
+    "        } else {\n"
+    "            float isSnow = step(0.50, base.b) * step(base.r * 0.92, base.b);\n"
+    "            float tn = hash21(floor(vWorldPos.xy));\n"
+    "            float gr1 = hash21(floor(vWorldPos.xy * 5.0)) - 0.5;\n"
+    "            float gr2 = hash21(floor(vWorldPos.xy * 13.0)) - 0.5;\n"
+    "            float bevel = smoothstep(0.41, 0.464, mx) * (1.0 - line);\n"
+    "            float macro = 0.5 + 0.5 * sin(vWorldPos.x * 0.52 + sin(vWorldPos.y * 0.41)) * cos(vWorldPos.y * 0.48 - vWorldPos.x * 0.27);\n"
+    "            vec3 slabTint = mix(vec3(0.93, 0.97, 1.04), vec3(1.07, 1.01, 0.93), tn * 0.65 + macro * 0.35);\n"
+    "            float stoneG = (0.89 + 0.14 * tn + 0.11 * gr1 + 0.07 * gr2) * (1.0 - line * 0.36 + bevel * 0.11);\n"
+    "            float snowSpk = step(0.92, hash21(floor(vWorldPos.xy * 14.0))) * isSnow;\n"
+    "            float snowG = (0.94 + 0.08 * macro + 0.04 * gr1) * (1.0 - line * 0.08);\n"
+    "            surfMul = mix(slabTint * stoneG, vec3(0.97, 0.99, 1.03) * snowG, isSnow);\n"
+    "            sheenAdd = vec3(0.08, 0.10, 0.14) * snowSpk;\n"
     "        }\n";
 static const char *FWD_TERRAIN_FS_B =
     "    } else {\n"
@@ -4143,9 +4302,11 @@ static const char *FWD_TERRAIN_FS_B =
     "        float hSeam = smoothstep(0.44, 0.49, abs(fract(zRow) - 0.5));\n"
     "        float vSeam = smoothstep(0.45, 0.495, abs(fract(uC * 1.4 + rowId * 0.5) - 0.5));\n"
     "        float bHash = hash21(vec2(floor(uC * 1.4 + rowId * 0.5), rowId));\n"
-    "        float grime = mix(0.68, 1.05, clamp(vWorldPos.z * 0.52, 0.0, 1.0));\n"
-    "        float lip = smoothstep(2.14, 2.34, vWorldPos.z) * 0.14;\n"
-    "        gridMul = (0.90 + 0.14 * bHash) * (1.0 - max(hSeam, vSeam * 0.85) * 0.30) * grime + lip;\n"
+    "        float wGr = hash21(vec2(floor(uC * 9.0), floor(vWorldPos.z * 9.0))) - 0.5;\n"
+    "        float grime = mix(0.64, 1.06, clamp(vWorldPos.z * 0.52, 0.0, 1.0));\n"
+    "        float lip = smoothstep(2.14, 2.34, vWorldPos.z) * 0.16;\n"
+    "        vec3 bTint = mix(vec3(0.93, 0.97, 1.04), vec3(1.07, 1.00, 0.93), bHash);\n"
+    "        surfMul = bTint * ((0.88 + 0.16 * bHash + 0.06 * wGr) * (1.0 - max(hSeam, vSeam * 0.85) * 0.34) * grime) + vec3(lip);\n"
     "    }\n"
     "    float ao = (N.z > 0.7) ? 1.0 : mix(0.42, 1.0, clamp(vWorldPos.z / 0.9, 0.0, 1.0));\n"
     "    vec2 uv = clamp(vWorldPos.xy / uMapSize, 0.0, 1.0);\n"
@@ -4171,7 +4332,7 @@ static const char *FWD_TERRAIN_FS_B =
     "    }\n"
     "    vec3 H = normalize(L + V);\n"
     "    float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.06 * step(0.1, ndl);\n"
-    "    vec3 lit = (base * (hemi + sunCol + pointSum) * ao) * gridMul + sheenAdd + vec3(spec);\n"
+    "    vec3 lit = (base * (hemi + sunCol + pointSum) * ao) * surfMul + sheenAdd + vec3(spec);\n"
     "    vec3 shroud = mix(vec3(0.010, 0.014, 0.024), lit * vec3(0.24, 0.32, 0.46), smoothstep(0.05, 0.5, rawFoW));\n"
     "    lit = mix(shroud, lit, clamp(fowLit * 1.15, 0.0, 1.0));\n"
     "    float dist = length(uEye - vWorldPos);\n"
@@ -4388,6 +4549,15 @@ static GLuint link_program_hdr2_fs2(const char *vs_hdr, const char *vs_src, cons
     return link_program_vs2_fs2(vs_hdr, vs_src, NULL, fs_hdr, fs_src, fs_src2, quiet);
 }
 
+static GLuint link_program_hdr2_fs3(const char *vs_hdr, const char *vs_src,
+                                    const char *fs_hdr, const char *fs_a, const char *fs_b, const char *fs_c, int quiet) {
+    const char *vp[2] = { vs_hdr, vs_src };
+    const char *fp[4] = { fs_hdr, fs_a, fs_b, fs_c };
+    GLuint vs = compile_shader_vec(GL_VERTEX_SHADER, vp, 2, quiet);
+    GLuint fs = compile_shader_vec(GL_FRAGMENT_SHADER, fp, 4, quiet);
+    return link_program_shaders(vs, fs, quiet);
+}
+
 static GLuint link_program_hdr2(const char *vs_hdr, const char *vs_src, const char *fs_hdr, const char *fs_src, int quiet) {
     return link_program_hdr2_fs2(vs_hdr, vs_src, fs_hdr, fs_src, NULL, quiet);
 }
@@ -4576,11 +4746,11 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         const char *hdr_sh = "#version 300 es\n#define MK_SHADOWS 1\n";
         const char *hdr_g4_sh = "#version 300 es\n#define MK_TOP4 1\n#define MK_SHADOWS 1\n";
 
-        r->amd_terrain_prog    = link_program_hdr2_fs2(hdr_g8, AMD_IGPU_TERRAIN_VS, hdr_g8, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, 0);
+        r->amd_terrain_prog    = link_program_hdr2_fs3(hdr_g8, AMD_IGPU_TERRAIN_VS, hdr_g8, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, AMD_IGPU_TERRAIN_FS_C, 0);
         r->amd_inst_prog       = link_inst_program(hdr_g8, AMD_IGPU_INST_VS, hdr_g8, AMD_IGPU_INST_FS, 0);
-        r->amd_terrain_g4_prog = link_program_hdr2_fs2(hdr_g8, AMD_IGPU_TERRAIN_VS, hdr_g4, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, 0);
+        r->amd_terrain_g4_prog = link_program_hdr2_fs3(hdr_g8, AMD_IGPU_TERRAIN_VS, hdr_g4, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, AMD_IGPU_TERRAIN_FS_C, 0);
         r->amd_inst_g4_prog    = link_inst_program(hdr_g8, AMD_IGPU_INST_VS, hdr_g4, AMD_IGPU_INST_FS, 0);
-        r->amd_terrain_sh_prog = link_program_hdr2_fs2(hdr_sh, AMD_IGPU_TERRAIN_VS, hdr_sh, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, 0);
+        r->amd_terrain_sh_prog = link_program_hdr2_fs3(hdr_sh, AMD_IGPU_TERRAIN_VS, hdr_sh, AMD_IGPU_TERRAIN_FS, AMD_IGPU_TERRAIN_FS_B, AMD_IGPU_TERRAIN_FS_C, 0);
         r->amd_inst_sh_prog    = link_inst_program(hdr_sh, AMD_IGPU_INST_VS, hdr_sh, AMD_IGPU_INST_FS, 0);
         if (r->amd_terrain_prog && r->amd_inst_prog) {
             fetch_uniforms(r->amd_terrain_prog, &r->at_u);
@@ -4593,13 +4763,13 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         if (r->amd_terrain_sh_prog) fetch_uniforms(r->amd_terrain_sh_prog, &r->at_sh_u);
         if (r->amd_inst_sh_prog)    fetch_uniforms(r->amd_inst_sh_prog,    &r->ai_sh_u);
 
-        r->mali_terrain_prog       = link_program_hdr2_fs2(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g8, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
+        r->mali_terrain_prog       = link_program_hdr2_fs3(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g8, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, MALI_FWD_TERRAIN_FS_C, 0);
         r->mali_inst_prog          = link_inst_program(hdr_g8, MALI_FWD_INST_VS, hdr_g8, MALI_FWD_INST_FS, 0);
-        r->mali_terrain_g4_prog    = link_program_hdr2_fs2(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g4, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
+        r->mali_terrain_g4_prog    = link_program_hdr2_fs3(hdr_g8, MALI_FWD_TERRAIN_VS, hdr_g4, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, MALI_FWD_TERRAIN_FS_C, 0);
         r->mali_inst_g4_prog       = link_inst_program(hdr_g8, MALI_FWD_INST_VS, hdr_g4, MALI_FWD_INST_FS, 0);
-        r->mali_terrain_sh_prog    = link_program_hdr2_fs2(hdr_sh, MALI_FWD_TERRAIN_VS, hdr_sh, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
+        r->mali_terrain_sh_prog    = link_program_hdr2_fs3(hdr_sh, MALI_FWD_TERRAIN_VS, hdr_sh, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, MALI_FWD_TERRAIN_FS_C, 0);
         r->mali_inst_sh_prog       = link_inst_program(hdr_sh, MALI_FWD_INST_VS, hdr_sh, MALI_FWD_INST_FS, 0);
-        r->mali_terrain_g4_sh_prog = link_program_hdr2_fs2(hdr_g4_sh, MALI_FWD_TERRAIN_VS, hdr_g4_sh, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, 0);
+        r->mali_terrain_g4_sh_prog = link_program_hdr2_fs3(hdr_g4_sh, MALI_FWD_TERRAIN_VS, hdr_g4_sh, MALI_FWD_TERRAIN_FS, MALI_FWD_TERRAIN_FS_B, MALI_FWD_TERRAIN_FS_C, 0);
         r->mali_inst_g4_sh_prog    = link_inst_program(hdr_g4_sh, MALI_FWD_INST_VS, hdr_g4_sh, MALI_FWD_INST_FS, 0);
         if (r->mali_terrain_prog && r->mali_inst_prog) {
             fetch_uniforms(r->mali_terrain_prog, &r->mt_u);
@@ -4614,13 +4784,13 @@ MK_Renderer *mk_renderer_create(uint32_t max_instances, uint32_t map_w, uint32_t
         if (r->mali_terrain_g4_sh_prog) fetch_uniforms(r->mali_terrain_g4_sh_prog, &r->mt4_sh_u);
         if (r->mali_inst_g4_sh_prog)    fetch_uniforms(r->mali_inst_g4_sh_prog,    &r->mi4_sh_u);
 
-        r->intel_terrain_prog    = link_program_hdr2_fs2(hdr_g8, INTEL_UHD_TERRAIN_VS, hdr_g8, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
+        r->intel_terrain_prog    = link_program_hdr2_fs3(hdr_g8, INTEL_UHD_TERRAIN_VS, hdr_g8, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, INTEL_UHD_TERRAIN_FS_C, 0);
         r->intel_inst_prog       = link_inst_program(hdr_g8, INTEL_UHD_INST_VS, hdr_g8, INTEL_UHD_INST_FS, 0);
-        r->intel_terrain_g4_prog = link_program_hdr2_fs2(hdr_g4, INTEL_UHD_TERRAIN_VS, hdr_g4, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
+        r->intel_terrain_g4_prog = link_program_hdr2_fs3(hdr_g4, INTEL_UHD_TERRAIN_VS, hdr_g4, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, INTEL_UHD_TERRAIN_FS_C, 0);
         r->intel_inst_g4_prog    = link_inst_program(hdr_g4, INTEL_UHD_INST_VS, hdr_g4, INTEL_UHD_INST_FS, 0);
-        r->intel_terrain_sh_prog = link_program_hdr2_fs2(hdr_sh, INTEL_UHD_TERRAIN_VS, hdr_sh, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
+        r->intel_terrain_sh_prog = link_program_hdr2_fs3(hdr_sh, INTEL_UHD_TERRAIN_VS, hdr_sh, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, INTEL_UHD_TERRAIN_FS_C, 0);
         r->intel_inst_sh_prog    = link_inst_program(hdr_sh, INTEL_UHD_INST_VS, hdr_sh, INTEL_UHD_INST_FS, 0);
-        r->intel_terrain_g4_sh_prog = link_program_hdr2_fs2(hdr_g4_sh, INTEL_UHD_TERRAIN_VS, hdr_g4_sh, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, 0);
+        r->intel_terrain_g4_sh_prog = link_program_hdr2_fs3(hdr_g4_sh, INTEL_UHD_TERRAIN_VS, hdr_g4_sh, INTEL_UHD_TERRAIN_FS, INTEL_UHD_TERRAIN_FS_B, INTEL_UHD_TERRAIN_FS_C, 0);
         r->intel_inst_g4_sh_prog = link_inst_program(hdr_g4_sh, INTEL_UHD_INST_VS, hdr_g4_sh, INTEL_UHD_INST_FS, 0);
         if (r->intel_terrain_g4_sh_prog) fetch_uniforms(r->intel_terrain_g4_sh_prog, &r->it4_sh_u);
         if (r->intel_inst_g4_sh_prog) fetch_uniforms(r->intel_inst_g4_sh_prog, &r->ii4_sh_u);

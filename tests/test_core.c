@@ -806,6 +806,92 @@ static int test_organic_life_and_momentum(void) {
     return 0;
 }
 
+static int test_stairs_and_climbing(void) {
+    MK_Config cfg = { 32u, 24u, 24u, 12u, 12u, 2.0f, 32u, MK_MODE_TACTICAL };
+    size_t req = mk_required_bytes(&cfg, 0);
+    void *mem = malloc(req);
+    MK_World w;
+    uint32_t u;
+    const float dt = 1.0f / 60.0f;
+
+    CHECK(mem && mk_world_init(&w, &cfg, mem, req, 0), "stair test init failed");
+    for (uint32_t y = 0u; y < 24u; ++y) {
+        for (uint32_t x = 0u; x < 24u; ++x) {
+            mk_set_tile(&w, x, y, MK_TILE_WALKABLE);
+            mk_set_tile_height(&w, x, y, 0.0f);
+        }
+    }
+    /* Raised walkable deck at x=10..14, y=8..14 (height 0.36m -> 3-step stair edge) */
+    for (uint32_t y = 8u; y <= 14u; ++y) {
+        for (uint32_t x = 10u; x <= 14u; ++x) {
+            mk_set_tile_height(&w, x, y, 0.36f);
+        }
+    }
+    /* Sunken water basin at x=4..6, y=8..12 (must NOT form stairs!) */
+    for (uint32_t y = 8u; y <= 12u; ++y) {
+        for (uint32_t x = 4u; x <= 6u; ++x) {
+            mk_set_tile_height(&w, x, y, -0.22f);
+        }
+    }
+    /* Sheer 1.5m cliff at x=18, y=10 (must NOT form stairs!) */
+    mk_set_tile_height(&w, 18u, 10u, 1.50f);
+
+    CHECK(mk_is_stair_edge(&w, 10, 10, 9, 10) == 1, "walkable 0.36m step must register as stair edge");
+    CHECK(mk_is_stair_edge(&w, 7, 10, 6, 10) == 0, "sunken water basin must not register as stair edge");
+    CHECK(mk_is_stair_edge(&w, 18, 10, 17, 10) == 0, "sheer 1.5m cliff must not register as stair edge");
+
+    /* Tile center stays flat; ramp glides continuously from x=9.56 to x=10.00; upper tile stays flat */
+    CHECK(fabsf(mk_sample_ground_z(&w, 9.50f, 10.5f) - 0.0f) < 1e-5f, "lower tile center must stay flat");
+    CHECK(fabsf(mk_sample_ground_z(&w, 9.78f, 10.5f) - 0.18f) < 0.01f, "stair midpoint must be half elevation");
+    CHECK(fabsf(mk_sample_ground_z(&w, 9.99f, 10.5f) - 0.352f) < 0.015f, "stair top must meet upper landing");
+    CHECK(fabsf(mk_sample_ground_z(&w, 10.50f, 10.5f) - 0.36f) < 1e-5f, "upper landing must stay flat");
+
+    /* Walking uphill across stair edge activates climb_slope > 0 and packs act=3 with byte3 > 145 */
+    u = mk_spawn_entity(&w, 8.8f, 10.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.35f, 100.0f, 10.0f,
+                        MK_TEAM_SQUAD, MK_ENT_HAS_VISION, MK_MESH_RANGER, 0u);
+    mk_anim_set_stance(&w, u, MK_STANCE_CALM);
+    mk_anim_snap_pose(&w, u);
+    {
+        float peak_up = 0.0f;
+        uint8_t peak_act = 0u, peak_b3 = 0u;
+        for (int i = 0; i < 24; ++i) {
+            w.px[u] += 4.2f * dt;
+            w.pz[u] = mk_sample_ground_z(&w, w.px[u], w.py[u]);
+            mk_anim_update_all(&w, dt);
+            if (w.anim[u].climb_slope > peak_up) {
+                peak_up  = w.anim[u].climb_slope;
+                peak_act = (uint8_t)((w.anim[u].packed_h >> 14) & 3u);
+                peak_b3  = (uint8_t)((w.anim[u].packed_ext >> 24) & 255u);
+            }
+        }
+        CHECK(peak_up > 0.35f && peak_act == 3u && peak_b3 > 165u,
+              "ascending stairs must pack stair mode (act=3) with positive climb slope");
+    }
+
+    /* Walking downhill across stair edge activates climb_slope < 0 and packs act=3 with byte3 < 100 */
+    w.px[u] = 10.6f; w.py[u] = 10.5f; w.pz[u] = 0.36f; w.yaw[u] = MK_PI_F;
+    mk_anim_snap_pose(&w, u);
+    {
+        float peak_dn = 0.0f;
+        uint8_t dn_act = 0u, dn_b3 = 255u;
+        for (int i = 0; i < 24; ++i) {
+            w.px[u] -= 4.2f * dt;
+            w.pz[u] = mk_sample_ground_z(&w, w.px[u], w.py[u]);
+            mk_anim_update_all(&w, dt);
+            if (w.anim[u].climb_slope < peak_dn) {
+                peak_dn = w.anim[u].climb_slope;
+                dn_act  = (uint8_t)((w.anim[u].packed_h >> 14) & 3u);
+                dn_b3   = (uint8_t)((w.anim[u].packed_ext >> 24) & 255u);
+            }
+        }
+        CHECK(peak_dn < -0.35f && dn_act == 3u && dn_b3 < 95u,
+              "descending stairs must pack stair mode (act=3) with negative climb slope");
+    }
+
+    free(mem);
+    return 0;
+}
+
 int main(void) {
     if (test_struct_packing_and_arena() != 0) return 1;
     if (test_3d_camera_orbit_frustum_and_pick() != 0) return 1;
@@ -820,6 +906,7 @@ int main(void) {
     if (test_standalone_animation_state() != 0) return 1;
     if (test_crouch_combat_dive_and_vault() != 0) return 1;
     if (test_organic_life_and_momentum() != 0) return 1;
-    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay, projectile ownership/reveal, biomechanical zero-slip animation, standalone overlay rig, cover crouch, ukemi dive & vault, organic life & momentum)\n");
+    if (test_stairs_and_climbing() != 0) return 1;
+    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay, projectile ownership/reveal, biomechanical zero-slip animation, standalone overlay rig, cover crouch, ukemi dive & vault, organic life & momentum, stairs & climbing)\n");
     return 0;
 }
