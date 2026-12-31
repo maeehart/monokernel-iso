@@ -43,10 +43,11 @@ The helper is shared by generic, Mali G57, Intel UHD, and AMD iGPU vertex paths,
 
 All five humanoid meshes (`MK_MESH_RANGER`, `MK_MESH_ENEMY`, `MK_MESH_CIVILIAN`, `MK_MESH_MEDIC`, `MK_MESH_TRADER`) share an anatomical ~1.68 m adult skeleton (`hip=0.840`, `knee=0.460`, `ankle=0.080`, `L1=L2=0.380 m`, `waist=0.890`, `shoulder=1.260`, `neck=1.390`, `head=1.42..1.66`):
 
-- Sculpted human heads with tapered jaw, chin, nose bridge, brow, eyebrows, recessed eyes, mouth, ears, and layered hair/bun/beard (`add_sculpted_head`).
-- Multi-part combat/work boots with lugged soles and laces, anatomical tapered calf/thigh trousers with strapped kneepads/holsters, and seamless tucked shoulders with no detached ball-joint spheres.
+- Sculpted 9-ring×14-seg human heads (`add_sculpted_head`) with warm off-white sclera, colored iris + pupil, upper/lower eyelids, continuous 2-segment arched brows, 3-part anatomical nose (bridge, tip, flared nostrils, underside shadow), sculpted Cupid's-bow upper/lower lips + parting crease, 4-part ears (`add_sculpted_ear`: outer helix rim, recessed dark concha bowl, earlobe, tragus), and seamless sculpted hair dome with sideburns, banded bun, or beard/mustache.
+- Articulated 5-fingered bare and gloved hands (`add_sculpted_hand`, ~114 tris per hand with 4-vertex shared quads): tapered palm, armored glove knuckle bars, 4 clearly separated 2-segment fingers (index/middle/ring/pinky with dorsal nail/tip shading), and opposable 2-segment thumb, in relaxed open and rifle/tablet grip poses across all five humanoids.
+- Contoured elliptical waist belts (`add_contoured_belt`) with buckles, closed-lip rolled canvas cuffs, fitted wristwatch, multi-part lugged boots, and lean single-ring limb segments (`add_limb_seg`) that eliminate hidden buried joint spheres to keep total humanoid triangle counts lean (~2,608–3,302 tris, +3% to +11% net).
 - Open-front split field trenchcoats and harbor dusters (`add_open_coat_loft`) on Medic and Trader so striding legs and boots remain visible during motion.
-- FAST ballistic helmet + SAPI plate carrier + mag pouches + modern carbine (Ranger) and faceted riot helmet + respirator canisters + ceramic cuirass + breaching pulse rifle (Enemy).
+- FAST ballistic helmet + chinstraps + contoured neck gaiter + SAPI plate carrier + mag pouches + modern carbine (Ranger) and faceted riot helmet + crown crest + ear comm pods + respirator vocalizer/canisters/hoses + ceramic cuirass + breaching pulse rifle (Enemy).
 
 ## Architectural cover styles (`MK_TSTYLE_*`)
 

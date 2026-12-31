@@ -1256,66 +1256,427 @@ static void add_realistic_leg(DynVec *dv, int side, float yh, int heavy, int has
     }
 }
 
-/* Sculpted realistic adult human head (neck + tapered jaw + cheekbones + brow + nose + ears + hair).
- * hair_style: 0=neck gaiter/helmet-ready, 1=cropped layered hair, 2=swept hair + low bun, 3=bearded/hat-ready. */
+/* Lean straight limb segment (1 ring, optional rounded caps only where uncovered by a joint sphere). */
+static void add_limb_seg(
+    DynVec *dv, const float p0[3], const float p1[3],
+    float r0, float r1, int segs,
+    const float c0[3], const float c1[3],
+    int cap0, int cap1
+) {
+    add_smooth_tube(dv, p0, p1, r0, r1, segs, 1, c0, c1, 0, 0);
+    if (cap0) add_ellipsoid(dv, p0[0], p0[1], p0[2], r0, r0, r0, 0.0f, 0.0f, segs, 3, c0, c0);
+    if (cap1) add_ellipsoid(dv, p1[0], p1[1], p1[2], r1, r1, r1, 0.0f, 0.0f, segs, 3, c1, c1);
+}
+
+/* Smooth elliptical waist belt hugging hip curvature + chamfered buckle & belt loops (zero blocky plank!). */
+static void add_contoured_belt(
+    DynVec *dv, float z_c, float h, float x_off, float rx, float ry, float sq,
+    const float c_belt[3], const float c_buckle[3], int has_buckle
+) {
+    float c_hi[3] = { fminf(1.0f, c_belt[0] * 1.10f), fminf(1.0f, c_belt[1] * 1.10f), fminf(1.0f, c_belt[2] * 1.10f) };
+    float c_lo[3] = { c_belt[0] * 0.78f, c_belt[1] * 0.78f, c_belt[2] * 0.78f };
+    LoftRing br[4] = {
+        { z_c - h * 0.50f, x_off, rx * 0.96f, ry * 0.96f, sq, c_lo[0],   c_lo[1],   c_lo[2]   },
+        { z_c - h * 0.34f, x_off, rx,         ry,         sq, c_belt[0], c_belt[1], c_belt[2] },
+        { z_c + h * 0.34f, x_off, rx,         ry,         sq, c_hi[0],   c_hi[1],   c_hi[2]   },
+        { z_c + h * 0.50f, x_off, rx * 0.96f, ry * 0.96f, sq, c_lo[0],   c_lo[1],   c_lo[2]   }
+    };
+    add_loft(dv, br, 4, 12, 0, 0);
+    if (has_buckle) {
+        float bc[3] = { x_off + rx + 0.005f, 0.0f, z_c };
+        float bs[3] = { 0.014f, 0.046f, h * 0.92f };
+        float kc[3] = { x_off + rx + 0.006f, 0.032f, z_c };
+        float ks[3] = { 0.014f, 0.014f, h * 1.06f };
+        add_oriented_box(dv, bc, bs, 0.0f, 0.0f, c_buckle, 1.14f, 0.76f);
+        add_oriented_box(dv, kc, ks, -0.15f, 0.0f, c_belt, 1.08f, 0.74f);
+    }
+}
+
+/* Outward-normal CCW quad helper (4 shared vertices + 6 indices -> 33% fewer VS invocations than 2x add_tri!). */
+static void add_frame_quad(
+    DynVec *dv,
+    const float a[3], const float b[3], const float c[3], const float d[3],
+    const float col[3]
+) {
+    float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+    float e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+    float n[3]  = {
+        e1[1] * e2[2] - e1[2] * e2[1],
+        e1[2] * e2[0] - e1[0] * e2[2],
+        e1[0] * e2[1] - e1[1] * e2[0]
+    };
+    uint32_t base;
+    vec3_norm(n);
+    if (!dv_reserve_v(dv, 4u) || !dv_reserve_i(dv, 6u)) return;
+    base = dv->vcount;
+    dv->verts[base + 0u] = (MeshVert){ a[0], a[1], a[2], n[0], n[1], n[2], col[0], col[1], col[2] };
+    dv->verts[base + 1u] = (MeshVert){ b[0], b[1], b[2], n[0], n[1], n[2], col[0], col[1], col[2] };
+    dv->verts[base + 2u] = (MeshVert){ c[0], c[1], c[2], n[0], n[1], n[2], col[0], col[1], col[2] };
+    dv->verts[base + 3u] = (MeshVert){ d[0], d[1], d[2], n[0], n[1], n[2], col[0], col[1], col[2] };
+    dv->vcount += 4u;
+    dv->inds[dv->icount++] = base + 0u;
+    dv->inds[dv->icount++] = base + 1u;
+    dv->inds[dv->icount++] = base + 2u;
+    dv->inds[dv->icount++] = base + 0u;
+    dv->inds[dv->icount++] = base + 2u;
+    dv->inds[dv->icount++] = base + 3u;
+}
+
+static void make_ring4(
+    float out[4][3], const float ctr[3],
+    const float u[3], const float v[3], float hu, float hv
+) {
+    static const float SU[4] = {  1.0f, -1.0f, -1.0f,  1.0f };
+    static const float SV[4] = {  1.0f,  1.0f, -1.0f, -1.0f };
+    for (int k = 0; k < 4; ++k) {
+        out[k][0] = ctr[0] + u[0] * (SU[k] * hu) + v[0] * (SV[k] * hv);
+        out[k][1] = ctr[1] + u[1] * (SU[k] * hu) + v[1] * (SV[k] * hv);
+        out[k][2] = ctr[2] + u[2] * (SU[k] * hu) + v[2] * (SV[k] * hv);
+    }
+}
+
+/* Watertight 2-segment articulated finger or thumb (18 tris total!) with clear dorsal/palmar shading & tip nail/pad. */
+static void add_bent_finger(
+    DynVec *dv,
+    const float base[3],
+    const float u[3], const float v_dors[3], const float w_dir[3],
+    float len1, float len2,
+    float hu0, float hv0, float hu1, float hv1, float hu2, float hv2,
+    float curl1, float curl2,
+    const float c_dors[3], const float c_palm[3], const float c_tip[3]
+) {
+    float c1 = cosf(curl1), s1 = sinf(curl1);
+    float c2 = cosf(curl2), s2 = sinf(curl2);
+    /* Rotate (w_dir, v_dors) toward -v_dors (palm inward) */
+    float w1[3] = { w_dir[0] * c1 - v_dors[0] * s1, w_dir[1] * c1 - v_dors[1] * s1, w_dir[2] * c1 - v_dors[2] * s1 };
+    float v1[3] = { v_dors[0] * c1 + w_dir[0] * s1, v_dors[1] * c1 + w_dir[1] * s1, v_dors[2] * c1 + w_dir[2] * s1 };
+    float w2[3] = { w_dir[0] * c2 - v_dors[0] * s2, w_dir[1] * c2 - v_dors[1] * s2, w_dir[2] * c2 - v_dors[2] * s2 };
+    float v2[3] = { v_dors[0] * c2 + w_dir[0] * s2, v_dors[1] * c2 + w_dir[1] * s2, v_dors[2] * c2 + w_dir[2] * s2 };
+    float vm[3] = { v1[0] + v2[0], v1[1] + v2[1], v1[2] + v2[2] };
+    float p1[3] = { base[0] + w1[0] * len1, base[1] + w1[1] * len1, base[2] + w1[2] * len1 };
+    float p2[3] = { p1[0] + w2[0] * len2,   p1[1] + w2[1] * len2,   p1[2] + w2[2] * len2 };
+    float r0[4][3], r1[4][3], r2[4][3];
+    float c_side[3] = { (c_dors[0] + c_palm[0]) * 0.5f, (c_dors[1] + c_palm[1]) * 0.5f, (c_dors[2] + c_palm[2]) * 0.5f };
+
+    vec3_norm(vm);
+    make_ring4(r0, base, u, v1, hu0, hv0);
+    make_ring4(r1, p1,   u, vm, hu1, hv1);
+    make_ring4(r2, p2,   u, v2, hu2, hv2);
+
+    /* Proximal phalanx: dorsal(0), pinky(1), palm(2), thumb(3) */
+    add_frame_quad(dv, r0[0], r0[1], r1[1], r1[0], c_dors);
+    add_frame_quad(dv, r0[1], r0[2], r1[2], r1[1], c_side);
+    add_frame_quad(dv, r0[2], r0[3], r1[3], r1[2], c_palm);
+    add_frame_quad(dv, r0[3], r0[0], r1[0], r1[3], c_side);
+
+    /* Distal phalanx: subtle dorsal fingernail / glove-tip accent */
+    add_frame_quad(dv, r1[0], r1[1], r2[1], r2[0], c_tip);
+    add_frame_quad(dv, r1[1], r1[2], r2[2], r2[1], c_side);
+    add_frame_quad(dv, r1[2], r1[3], r2[3], r2[2], c_palm);
+    add_frame_quad(dv, r1[3], r1[0], r2[0], r2[3], c_side);
+
+    /* Closed rounded fingertip cap */
+    add_frame_quad(dv, r2[0], r2[1], r2[2], r2[3], c_tip);
+}
+
+/* Sculpted 5-fingered anatomical human/gloved hand (~114 tris, crystal-clear separated fingers & opposable thumb!).
+ * grip: 0 = natural relaxed open curl, 1 = gripping rifle/tablet. bare_skin: 1 = skin + subtle fingernails, 0 = glove + knuckle bar. */
+static void add_sculpted_hand(
+    DynVec *dv,
+    const float wr[3], const float dir_in[3], const float palm_in[3], const float thumb_in[3],
+    float scale, int grip, int bare_skin,
+    const float c_main[3], const float c_shade[3], const float c_accent[3]
+) {
+    float fw[3] = { dir_in[0], dir_in[1], dir_in[2] };
+    float fu[3], fv[3], dot_ut, dot_vp;
+    float s = scale;
+    float palm_len = 0.062f * s;
+    float wr_in[3], kn_ctr[3], r_wr[4][3], r_kn[4][3];
+    float c_tip[3], c_kn[3];
+
+    vec3_norm(fw);
+    dot_ut = thumb_in[0] * fw[0] + thumb_in[1] * fw[1] + thumb_in[2] * fw[2];
+    fu[0] = thumb_in[0] - fw[0] * dot_ut;
+    fu[1] = thumb_in[1] - fw[1] * dot_ut;
+    fu[2] = thumb_in[2] - fw[2] * dot_ut;
+    vec3_norm(fu);
+    fv[0] = fw[1] * fu[2] - fw[2] * fu[1];
+    fv[1] = fw[2] * fu[0] - fw[0] * fu[2];
+    fv[2] = fw[0] * fu[1] - fw[1] * fu[0];
+    vec3_norm(fv);
+    dot_vp = fv[0] * palm_in[0] + fv[1] * palm_in[1] + fv[2] * palm_in[2];
+    if (dot_vp > 0.0f) {
+        fv[0] = -fv[0]; fv[1] = -fv[1]; fv[2] = -fv[2];
+        fu[0] = -fu[0]; fu[1] = -fu[1]; fu[2] = -fu[2];
+    }
+    {
+        float t_sign = ((fu[0] * thumb_in[0] + fu[1] * thumb_in[1] + fu[2] * thumb_in[2]) >= 0.0f) ? 1.0f : -1.0f;
+
+        if (bare_skin) {
+            c_tip[0] = fminf(1.0f, c_main[0] * 1.04f + 0.03f);
+            c_tip[1] = fminf(1.0f, c_main[1] * 1.01f + 0.01f);
+            c_tip[2] = fminf(1.0f, c_main[2] * 1.01f + 0.01f);
+            c_kn[0] = c_main[0] * 0.96f; c_kn[1] = c_main[1] * 0.93f; c_kn[2] = c_main[2] * 0.92f;
+        } else {
+            c_tip[0] = c_shade[0]; c_tip[1] = c_shade[1]; c_tip[2] = c_shade[2];
+            c_kn[0]  = c_accent[0]; c_kn[1]  = c_accent[1]; c_kn[2]  = c_accent[2];
+        }
+
+        /* 1. Sculpted tapered palm seated smoothly into wrist cap (zero wrist notch!) */
+        wr_in[0]  = wr[0] - fw[0] * (0.008f * s);
+        wr_in[1]  = wr[1] - fw[1] * (0.008f * s);
+        wr_in[2]  = wr[2] - fw[2] * (0.008f * s);
+        kn_ctr[0] = wr[0] + fw[0] * palm_len;
+        kn_ctr[1] = wr[1] + fw[1] * palm_len;
+        kn_ctr[2] = wr[2] + fw[2] * palm_len;
+        make_ring4(r_wr, wr_in,  fu, fv, 0.024f * s, 0.014f * s);
+        make_ring4(r_kn, kn_ctr, fu, fv, 0.036f * s, 0.011f * s);
+        add_frame_quad(dv, r_wr[0], r_wr[1], r_kn[1], r_kn[0], c_main);
+        add_frame_quad(dv, r_wr[1], r_wr[2], r_kn[2], r_kn[1], c_shade);
+        add_frame_quad(dv, r_wr[2], r_wr[3], r_kn[3], r_kn[2], c_shade);
+        add_frame_quad(dv, r_wr[3], r_wr[0], r_kn[0], r_kn[3], c_main);
+        add_frame_quad(dv, r_wr[0], r_wr[3], r_wr[2], r_wr[1], c_shade);
+        add_frame_quad(dv, r_kn[0], r_kn[1], r_kn[2], r_kn[3], c_kn);
+
+        /* Armored knuckle guard bar on tactical gloves */
+        if (!bare_skin) {
+            float k0[3], k1[3], kr0[4][3], kr1[4][3];
+            k0[0] = wr[0] + fw[0] * (palm_len * 0.72f) + fv[0] * (0.011f * s);
+            k0[1] = wr[1] + fw[1] * (palm_len * 0.72f) + fv[1] * (0.011f * s);
+            k0[2] = wr[2] + fw[2] * (palm_len * 0.72f) + fv[2] * (0.011f * s);
+            k1[0] = kn_ctr[0] + fv[0] * (0.011f * s);
+            k1[1] = kn_ctr[1] + fv[1] * (0.011f * s);
+            k1[2] = kn_ctr[2] + fv[2] * (0.011f * s);
+            make_ring4(kr0, k0, fu, fv, 0.034f * s, 0.005f * s);
+            make_ring4(kr1, k1, fu, fv, 0.036f * s, 0.005f * s);
+            add_frame_quad(dv, kr0[0], kr0[1], kr1[1], kr1[0], c_accent);
+            add_frame_quad(dv, kr0[1], kr0[2], kr1[2], kr1[1], c_shade);
+            add_frame_quad(dv, kr0[3], kr0[0], kr1[0], kr1[3], c_shade);
+            add_frame_quad(dv, kr1[0], kr1[1], kr1[2], kr1[3], c_accent);
+        }
+
+        /* 2. Four clearly separated individual fingers (Index, Middle, Ring, Pinky) */
+        {
+            static const float F_OFF[4]   = {  0.0265f,  0.0088f, -0.0092f, -0.0265f };
+            static const float F_LEN1[4]  = {  0.034f,   0.038f,   0.035f,   0.027f  };
+            static const float F_LEN2[4]  = {  0.029f,   0.033f,   0.030f,   0.023f  };
+            static const float F_RAD[4]   = {  0.0062f,  0.0065f,  0.0060f,  0.0052f };
+            static const float F_SPLAY[4] = {  0.08f,    0.01f,   -0.05f,   -0.12f   };
+            static const float F_PUSH[4]  = {  0.000f,   0.003f,   0.000f,  -0.005f  };
+
+            for (int f = 0; f < 4; ++f) {
+                float off = t_sign * F_OFF[f] * s;
+                float sp  = t_sign * (grip ? F_SPLAY[f] * 0.45f : F_SPLAY[f]);
+                float cs = cosf(sp), sn = sinf(sp);
+                float fu_f[3] = { fu[0] * cs - fw[0] * sn, fu[1] * cs - fw[1] * sn, fu[2] * cs - fw[2] * sn };
+                float fw_f[3] = { fw[0] * cs + fu[0] * sn, fw[1] * cs + fu[1] * sn, fw[2] * cs + fu[2] * sn };
+                float f_base[3] = {
+                    kn_ctr[0] + fu[0] * off + fw[0] * (F_PUSH[f] * s - 0.002f * s),
+                    kn_ctr[1] + fu[1] * off + fw[1] * (F_PUSH[f] * s - 0.002f * s),
+                    kn_ctr[2] + fu[2] * off + fw[2] * (F_PUSH[f] * s - 0.002f * s)
+                };
+                float r = F_RAD[f] * s;
+                float c1 = grip ? (0.62f + (float)f * 0.05f) : (0.16f + (float)f * 0.06f);
+                float c2 = grip ? (1.38f + (float)f * 0.06f) : (0.42f + (float)f * 0.09f);
+                add_bent_finger(dv, f_base, fu_f, fv, fw_f,
+                                F_LEN1[f] * s, F_LEN2[f] * s,
+                                r, r * 0.96f, r * 0.88f, r * 0.84f, r * 0.68f, r * 0.64f,
+                                c1, c2, c_main, c_shade, c_tip);
+            }
+        }
+
+        /* 3. Opposable 2-segment Thumb rooted naturally inside the thenar pad */
+        {
+            float th_base[3] = {
+                wr[0] + fw[0] * (0.020f * s) + fu[0] * (t_sign * 0.019f * s) - fv[0] * (0.005f * s),
+                wr[1] + fw[1] * (0.020f * s) + fu[1] * (t_sign * 0.019f * s) - fv[1] * (0.005f * s),
+                wr[2] + fw[2] * (0.020f * s) + fu[2] * (t_sign * 0.019f * s) - fv[2] * (0.005f * s)
+            };
+            float tw[3] = {
+                fw[0] * 0.78f + fu[0] * (t_sign * 0.48f) - fv[0] * (grip ? 0.36f : 0.24f),
+                fw[1] * 0.78f + fu[1] * (t_sign * 0.48f) - fv[1] * (grip ? 0.36f : 0.24f),
+                fw[2] * 0.78f + fu[2] * (t_sign * 0.48f) - fv[2] * (grip ? 0.36f : 0.24f)
+            };
+            float tu[3], tv[3];
+            vec3_norm(tw);
+            tv[0] = fv[0] * 0.56f + fu[0] * (t_sign * 0.82f);
+            tv[1] = fv[1] * 0.56f + fu[1] * (t_sign * 0.82f);
+            tv[2] = fv[2] * 0.56f + fu[2] * (t_sign * 0.82f);
+            {
+                float d = tv[0] * tw[0] + tv[1] * tw[1] + tv[2] * tw[2];
+                tv[0] -= tw[0] * d; tv[1] -= tw[1] * d; tv[2] -= tw[2] * d;
+            }
+            vec3_norm(tv);
+            tu[0] = tv[1] * tw[2] - tv[2] * tw[1];
+            tu[1] = tv[2] * tw[0] - tv[0] * tw[2];
+            tu[2] = tv[0] * tw[1] - tv[1] * tw[0];
+            vec3_norm(tu);
+            add_bent_finger(dv, th_base, tu, tv, tw,
+                            0.029f * s, 0.025f * s,
+                            0.0088f * s, 0.0084f * s, 0.0074f * s, 0.0070f * s, 0.0058f * s, 0.0054f * s,
+                            grip ? 0.28f : 0.16f, grip ? 0.88f : 0.46f,
+                            c_main, c_shade, c_tip);
+        }
+    }
+}
+
+/* Sculpted 4-part anatomical human ear: curved outer helix rim, recessed dark concha bowl, earlobe & tragus (~36 tris). */
+static void add_sculpted_ear(
+    DynVec *dv, int side, float ex, float ey, float ez,
+    const float c_skin[3], const float c_skin_sh[3]
+) {
+    float sy = (float)side;
+    float yaw = -sy * 0.28f;
+    float c_concha[3] = { c_skin_sh[0] * 0.64f, c_skin_sh[1] * 0.60f, c_skin_sh[2] * 0.60f };
+    float c_rim[3]    = { fminf(1.0f, c_skin[0] * 1.03f), fminf(1.0f, c_skin[1] * 1.01f), fminf(1.0f, c_skin[2] * 1.00f) };
+    add_oriented_box(dv, (float[3]){ ex - 0.003f, ey + sy * 0.007f, ez },
+                     (float[3]){ 0.028f, 0.011f, 0.052f }, yaw, 0.12f, c_skin, 1.05f, 0.82f);
+    add_oriented_box(dv, (float[3]){ ex - 0.001f, ey + sy * 0.012f, ez + 0.024f },
+                     (float[3]){ 0.026f, 0.011f, 0.010f }, yaw, -0.18f, c_rim, 1.08f, 0.86f);
+    add_oriented_box(dv, (float[3]){ ex - 0.014f, ey + sy * 0.015f, ez + 0.004f },
+                     (float[3]){ 0.010f, 0.011f, 0.036f }, yaw, 0.10f, c_rim, 1.06f, 0.84f);
+    add_oriented_box(dv, (float[3]){ ex - 0.001f, ey + sy * 0.013f, ez + 0.001f },
+                     (float[3]){ 0.016f, 0.005f, 0.026f }, yaw, 0.10f, c_concha, 0.92f, 0.78f);
+    add_oriented_box(dv, (float[3]){ ex - 0.002f, ey + sy * 0.010f, ez - 0.025f },
+                     (float[3]){ 0.018f, 0.012f, 0.015f }, yaw, -0.08f, c_skin, 1.06f, 0.80f);
+    add_oriented_box(dv, (float[3]){ ex + 0.009f, ey + sy * 0.011f, ez - 0.004f },
+                     (float[3]){ 0.008f, 0.009f, 0.014f }, yaw, 0.0f, c_skin, 1.06f, 0.84f);
+}
+
+/* Sculpted realistic adult human head (neck + tapered jaw + cheekbones + detailed eyes/brows/nose/lips/ears + seamless hair).
+ * hair_style: 0=neck gaiter/helmet-ready, 1=cropped layered hair + sideburns, 2=swept hair + temple locks + bun, 3=bearded/hat-ready. */
 static void add_sculpted_head(DynVec *dv, float base_z,
                               const float c_skin[3], const float c_skin_sh[3],
                               const float c_hair[3], int hair_style) {
-    /* Natural anatomical neck rooted smoothly into trapezius/collar */
+    float c_jaw_sh[3] = { c_skin_sh[0] * 0.86f, c_skin_sh[1] * 0.83f, c_skin_sh[2] * 0.82f };
+    float c_hair_hi[3] = { fminf(1.0f, c_hair[0] * 1.24f), fminf(1.0f, c_hair[1] * 1.22f), fminf(1.0f, c_hair[2] * 1.20f) };
+    float c_hair_dk[3] = { c_hair[0] * 0.76f, c_hair[1] * 0.76f, c_hair[2] * 0.76f };
+
+    /* 1. Natural anatomical neck rooted smoothly into collar */
     {
         LoftRing neck[3] = {
             { base_z - 0.038f, 0.004f, 0.072f, 0.076f, 0.90f, c_skin_sh[0], c_skin_sh[1], c_skin_sh[2] },
-            { base_z + 0.028f, 0.010f, 0.056f, 0.056f, 0.94f, c_skin_sh[0], c_skin_sh[1], c_skin_sh[2] },
-            { base_z + 0.082f, 0.014f, 0.055f, 0.054f, 0.94f, c_skin[0],    c_skin[1],    c_skin[2]    }
+            { base_z + 0.028f, 0.010f, 0.056f, 0.056f, 0.94f, c_jaw_sh[0],  c_jaw_sh[1],  c_jaw_sh[2]  },
+            { base_z + 0.082f, 0.014f, 0.055f, 0.054f, 0.94f, c_skin_sh[0], c_skin_sh[1], c_skin_sh[2] }
         };
-        add_loft(dv, neck, 3, 8, 0, 0);
+        add_loft(dv, neck, 3, 10, 0, 0);
     }
-    /* Anatomical cranium + brow + cheekbones + jawline + chin (height 0.225m -> 7.3-head realism!) */
+
+    /* 2. Sculpted 9-ring x 14-seg anatomical cranium (chin, jaw, cheeks, recessed orbits, brow, forehead, dome) */
     {
-        LoftRing head[8] = {
-            { base_z + 0.045f,  0.034f, 0.056f, 0.044f, 0.85f, c_skin_sh[0], c_skin_sh[1], c_skin_sh[2] }, /* chin */
-            { base_z + 0.082f,  0.026f, 0.082f, 0.068f, 0.82f, c_skin[0],    c_skin[1],    c_skin[2]    }, /* jaw */
-            { base_z + 0.125f,  0.022f, 0.094f, 0.080f, 0.84f, c_skin[0],    c_skin[1],    c_skin[2]    }, /* cheeks */
-            { base_z + 0.155f,  0.018f, 0.092f, 0.078f, 0.88f, c_skin_sh[0], c_skin_sh[1], c_skin_sh[2] }, /* orbits */
-            { base_z + 0.180f,  0.020f, 0.098f, 0.082f, 0.84f, c_skin[0],    c_skin[1],    c_skin[2]    }, /* brow */
-            { base_z + 0.215f,  0.012f, 0.100f, 0.084f, 0.90f, c_skin[0],    c_skin[1],    c_skin[2]    }, /* forehead */
-            { base_z + 0.248f,  0.004f, 0.086f, 0.074f, 0.94f, c_skin[0],    c_skin[1],    c_skin[2]    }, /* upper dome */
-            { base_z + 0.268f, -0.002f, 0.052f, 0.046f, 0.96f, c_skin[0],    c_skin[1],    c_skin[2]    }  /* crown */
+        LoftRing head[9] = {
+            { base_z + 0.042f,  0.038f, 0.050f, 0.038f, 0.82f, c_jaw_sh[0],  c_jaw_sh[1],  c_jaw_sh[2]  },
+            { base_z + 0.076f,  0.030f, 0.078f, 0.064f, 0.80f, c_skin_sh[0], c_skin_sh[1], c_skin_sh[2] },
+            { base_z + 0.112f,  0.024f, 0.092f, 0.078f, 0.82f, c_skin[0],    c_skin[1],    c_skin[2]    },
+            { base_z + 0.136f,  0.022f, 0.096f, 0.083f, 0.82f, c_skin[0],    c_skin[1],    c_skin[2]    },
+            { base_z + 0.158f,  0.016f, 0.091f, 0.079f, 0.88f, c_skin_sh[0], c_skin_sh[1], c_skin_sh[2] },
+            { base_z + 0.182f,  0.021f, 0.098f, 0.083f, 0.83f, c_skin[0],    c_skin[1],    c_skin[2]    },
+            { base_z + 0.216f,  0.012f, 0.100f, 0.084f, 0.90f, c_skin[0],    c_skin[1],    c_skin[2]    },
+            { base_z + 0.249f,  0.004f, 0.086f, 0.074f, 0.94f, c_skin[0],    c_skin[1],    c_skin[2]    },
+            { base_z + 0.268f, -0.002f, 0.052f, 0.046f, 0.96f, c_skin[0],    c_skin[1],    c_skin[2]    }
         };
-        add_loft(dv, head, 8, 12, 1, 1);
+        add_loft(dv, head, 9, 14, 1, 1);
     }
-    /* Sculpted nose bridge + brow ridge + eyebrows + subtle eyes + mouth + ears */
+
+    /* 3. Expressive facial features: sculpted eyes (lid + sclera + iris + pupil), continuous arched brows, 3-part nose, natural lips & ears */
     {
-        float nose_c[3] = { 0.114f, 0.0f, base_z + 0.132f }, nose_s[3] = { 0.030f, 0.022f, 0.040f };
-        float brow_l[3] = { 0.104f,  0.034f, base_z + 0.172f }, brow_r[3] = { 0.104f, -0.034f, base_z + 0.172f };
-        float brow_s[3] = { 0.014f, 0.032f, 0.008f };
-        float eye_l[3]  = { 0.101f,  0.033f, base_z + 0.154f }, eye_r[3] = { 0.101f, -0.033f, base_z + 0.154f };
-        float eye_s[3]  = { 0.014f, 0.024f, 0.011f };
-        float mth_c[3]  = { 0.104f, 0.0f, base_z + 0.092f }, mth_s[3] = { 0.012f, 0.036f, 0.007f };
-        float c_eye[3]  = { 0.15f, 0.14f, 0.15f };
-        float c_mth[3]  = { c_skin_sh[0] * 0.78f, c_skin_sh[1] * 0.70f, c_skin_sh[2] * 0.70f };
-        add_oriented_box(dv, nose_c, nose_s, 0.0f, -0.26f, c_skin, 1.06f, 0.78f);
-        add_oriented_box(dv, brow_l, brow_s, -0.14f, 0.04f, c_hair, 1.04f, 0.85f);
-        add_oriented_box(dv, brow_r, brow_s,  0.14f, 0.04f, c_hair, 1.04f, 0.85f);
-        add_oriented_box(dv, eye_l, eye_s, -0.18f, 0.0f, c_eye, 1.0f, 0.90f);
-        add_oriented_box(dv, eye_r, eye_s,  0.18f, 0.0f, c_eye, 1.0f, 0.90f);
-        add_oriented_box(dv, mth_c, mth_s, 0.0f, 0.0f, c_mth, 1.0f, 0.86f);
-        add_ellipsoid(dv, 0.012f,  0.084f, base_z + 0.142f, 0.022f, 0.013f, 0.030f, -0.10f, 0.0f, 6, 3, c_skin_sh, c_skin);
-        add_ellipsoid(dv, 0.012f, -0.084f, base_z + 0.142f, 0.022f, 0.013f, 0.030f, -0.10f, 0.0f, 6, 3, c_skin_sh, c_skin);
+        float c_sclera[3] = { 0.91f, 0.89f, 0.86f };
+        float c_iris[3]   = { 0.22f, 0.30f, 0.36f };
+        float c_pupil[3]  = { 0.07f, 0.07f, 0.08f };
+        float c_lash[3]   = { c_hair_dk[0] * 0.72f, c_hair_dk[1] * 0.70f, c_hair_dk[2] * 0.70f };
+        float rose        = (hair_style == 2) ? 0.055f : 0.028f;
+        float c_lip_u[3]  = { c_skin_sh[0] * 0.82f + rose, c_skin_sh[1] * 0.68f, c_skin_sh[2] * 0.66f };
+        float c_lip_l[3]  = { c_skin[0]    * 0.86f + rose, c_skin[1]    * 0.74f, c_skin[2]    * 0.72f };
+        float c_lip_in[3] = { c_skin_sh[0] * 0.46f,        c_skin_sh[1] * 0.38f, c_skin_sh[2] * 0.38f };
+        float c_nost[3]   = { c_skin_sh[0] * 0.62f,        c_skin_sh[1] * 0.56f, c_skin_sh[2] * 0.56f };
+
+        /* 3a. Detailed Eyes + Eyelids + Seamless Arched Eyebrows */
+        for (int side = -1; side <= 1; side += 2) {
+            float sy = (float)side;
+            float eyaw = -sy * 0.22f;
+            float ex = 0.100f, ey = sy * 0.032f, ez = base_z + 0.157f;
+            add_oriented_box(dv, (float[3]){ ex, ey, ez },
+                             (float[3]){ 0.011f, 0.025f, 0.010f }, eyaw, 0.02f, c_sclera, 1.02f, 0.90f);
+            add_oriented_box(dv, (float[3]){ ex + 0.0045f, ey - sy * 0.001f, ez },
+                             (float[3]){ 0.006f, 0.012f, 0.010f }, eyaw, 0.0f, c_iris, 1.04f, 0.86f);
+            add_oriented_box(dv, (float[3]){ ex + 0.0065f, ey - sy * 0.001f, ez },
+                             (float[3]){ 0.004f, 0.006f, 0.006f }, eyaw, 0.0f, c_pupil, 1.0f, 0.92f);
+            add_oriented_box(dv, (float[3]){ ex + 0.004f, ey, ez + 0.0065f },
+                             (float[3]){ 0.011f, 0.027f, 0.0042f }, eyaw, 0.14f, c_lash, 1.0f, 0.84f);
+            add_oriented_box(dv, (float[3]){ ex + 0.002f, ey, ez - 0.0062f },
+                             (float[3]){ 0.010f, 0.023f, 0.0038f }, eyaw, -0.10f, c_skin_sh, 1.05f, 0.82f);
+            /* Connected 2-segment arched eyebrow (clean overlap at arch peak, zero gap!) */
+            add_oriented_box(dv, (float[3]){ ex + 0.006f, sy * 0.025f, base_z + 0.174f },
+                             (float[3]){ 0.011f, 0.022f, 0.0062f }, -sy * 0.14f, -0.05f, c_hair, 1.06f, 0.84f);
+            add_oriented_box(dv, (float[3]){ ex + 0.002f, sy * 0.041f, base_z + 0.1725f },
+                             (float[3]){ 0.010f, 0.019f, 0.0052f }, -sy * 0.34f,  0.08f, c_hair, 1.04f, 0.82f);
+        }
+
+        /* 3b. Sculpted 3-Part Anatomical Nose */
+        add_oriented_box(dv, (float[3]){ 0.111f, 0.0f, base_z + 0.143f },
+                         (float[3]){ 0.024f, 0.014f, 0.032f }, 0.0f, -0.28f, c_skin, 1.07f, 0.82f);
+        add_oriented_box(dv, (float[3]){ 0.121f, 0.0f, base_z + 0.122f },
+                         (float[3]){ 0.020f, 0.018f, 0.016f }, 0.0f, -0.10f, c_skin, 1.08f, 0.78f);
+        add_oriented_box(dv, (float[3]){ 0.113f,  0.0115f, base_z + 0.120f },
+                         (float[3]){ 0.014f, 0.011f, 0.011f }, -0.22f, 0.0f, c_skin_sh, 1.06f, 0.76f);
+        add_oriented_box(dv, (float[3]){ 0.113f, -0.0115f, base_z + 0.120f },
+                         (float[3]){ 0.014f, 0.011f, 0.011f },  0.22f, 0.0f, c_skin_sh, 1.06f, 0.76f);
+        add_oriented_box(dv, (float[3]){ 0.114f, 0.0f, base_z + 0.114f },
+                         (float[3]){ 0.014f, 0.020f, 0.0045f }, 0.0f, 0.0f, c_nost, 0.96f, 0.78f);
+
+        /* 3c. Seamless Sculpted Lips & Mouth (continuous Cupid's bow + parting crease + lower lip + chin cleft) */
+        add_oriented_box(dv, (float[3]){ 0.106f,  0.007f, base_z + 0.0945f },
+                         (float[3]){ 0.012f, 0.022f, 0.0058f }, -0.12f,  0.08f, c_lip_u, 1.04f, 0.84f);
+        add_oriented_box(dv, (float[3]){ 0.106f, -0.007f, base_z + 0.0945f },
+                         (float[3]){ 0.012f, 0.022f, 0.0058f },  0.12f,  0.08f, c_lip_u, 1.04f, 0.84f);
+        add_oriented_box(dv, (float[3]){ 0.107f,  0.000f, base_z + 0.0905f },
+                         (float[3]){ 0.010f, 0.036f, 0.0030f },  0.00f,  0.00f, c_lip_in, 0.94f, 0.86f);
+        add_oriented_box(dv, (float[3]){ 0.105f,  0.000f, base_z + 0.0860f },
+                         (float[3]){ 0.012f, 0.030f, 0.0068f },  0.00f, -0.10f, c_lip_l, 1.08f, 0.80f);
+        add_oriented_box(dv, (float[3]){ 0.097f,  0.000f, base_z + 0.074f },
+                         (float[3]){ 0.010f, 0.022f, 0.0048f },  0.00f,  0.00f, c_jaw_sh, 0.95f, 0.85f);
+
+        /* 3d. Sculpted 4-Part Anatomical Ears */
+        add_sculpted_ear(dv,  1, 0.010f,  0.081f, base_z + 0.143f, c_skin, c_skin_sh);
+        add_sculpted_ear(dv, -1, 0.010f, -0.081f, base_z + 0.143f, c_skin, c_skin_sh);
     }
+
+    /* 4. Continuous sculpted hair dome hugging forehead, temples & occiput (ZERO detached tiles or temple gaps!) */
     if (hair_style == 1 || hair_style == 2) {
-        /* Layered natural hair cap sitting cleanly OUTSIDE forehead/cranium (zero hairline Z-fighting!) */
-        add_ellipsoid(dv, -0.012f, 0.0f, base_z + 0.228f, 0.114f, 0.095f, 0.068f, -0.22f, 0.0f, 10, 5, c_hair, c_hair);
-        add_ellipsoid(dv, -0.042f, 0.0f, base_z + 0.168f, 0.084f, 0.093f, 0.082f,  0.08f, 0.0f, 8, 4, c_hair, c_hair);
-        add_ellipsoid(dv,  0.028f, 0.0f, base_z + 0.244f, 0.074f, 0.084f, 0.034f, -0.16f, 0.0f, 8, 4, c_hair, c_hair);
+        LoftRing hcap[4] = {
+            { base_z + 0.205f, -0.002f, 0.104f, 0.089f, 0.88f, c_hair[0],    c_hair[1],    c_hair[2]    }, /* crisp hairline */
+            { base_z + 0.232f,  0.002f, 0.108f, 0.092f, 0.88f, c_hair_hi[0], c_hair_hi[1], c_hair_hi[2] }, /* fuller front crown */
+            { base_z + 0.262f, -0.004f, 0.092f, 0.080f, 0.92f, c_hair_hi[0], c_hair_hi[1], c_hair_hi[2] }, /* top dome */
+            { base_z + 0.278f, -0.008f, 0.056f, 0.048f, 0.95f, c_hair[0],    c_hair[1],    c_hair[2]    }  /* crown apex */
+        };
+        add_loft(dv, hcap, 4, 14, 0, 1);
+        /* Occipital & temporal wrap hugging seamlessly down behind both ears */
+        add_ellipsoid(dv, -0.022f, 0.0f, base_z + 0.180f, 0.098f, 0.095f, 0.090f, 0.04f, 0.0f, 10, 5, c_hair_dk, c_hair);
+        /* Connected sideburn / temple locks rooted directly into hairline & sweeping down in front of ears */
+        for (int side = -1; side <= 1; side += 2) {
+            float sy = (float)side;
+            float slen = (hair_style == 2) ? 0.082f : 0.066f;
+            float sz   = (hair_style == 2) ? (base_z + 0.176f) : (base_z + 0.184f);
+            add_oriented_box(dv, (float[3]){ 0.022f, sy * 0.081f, sz },
+                             (float[3]){ 0.036f, 0.015f, slen }, -sy * 0.08f, 0.05f, c_hair, 1.04f, 0.82f);
+        }
         if (hair_style == 2) {
-            /* Clean low tied chignon bun at nape */
-            add_ellipsoid(dv, -0.122f, 0.0f, base_z + 0.148f, 0.052f, 0.052f, 0.048f, 0.0f, 0.0f, 8, 4, c_hair, c_hair);
+            float c_band[3] = { 0.48f, 0.44f, 0.36f };
+            add_ellipsoid(dv, -0.120f, 0.0f, base_z + 0.150f, 0.052f, 0.054f, 0.048f, 0.0f, 0.0f, 8, 4, c_hair_dk, c_hair_hi);
+            add_smooth_tube(dv, (float[3]){ -0.084f, 0.0f, base_z + 0.150f }, (float[3]){ -0.096f, 0.0f, base_z + 0.150f },
+                            0.036f, 0.036f, 8, 1, c_band, c_band, 0, 0);
         }
     } else if (hair_style == 3) {
-        /* Weathered beard/jaw stubble & back hair under harbor hat */
-        add_ellipsoid(dv, 0.044f, 0.0f, base_z + 0.070f, 0.066f, 0.066f, 0.044f, 0.12f, 0.0f, 8, 4, c_hair, c_hair);
-        add_ellipsoid(dv, -0.052f, 0.0f, base_z + 0.155f, 0.072f, 0.088f, 0.068f, 0.0f, 0.0f, 8, 4, c_hair, c_hair);
+        /* Weathered sculpted mustache, contoured jaw beard, connected sideburns & nape hair under harbor hat */
+        add_oriented_box(dv, (float[3]){ 0.108f,  0.012f, base_z + 0.102f }, (float[3]){ 0.014f, 0.028f, 0.011f }, -0.18f, 0.10f, c_hair, 1.06f, 0.82f);
+        add_oriented_box(dv, (float[3]){ 0.108f, -0.012f, base_z + 0.102f }, (float[3]){ 0.014f, 0.028f, 0.011f },  0.18f, 0.10f, c_hair, 1.06f, 0.82f);
+        add_ellipsoid(dv, 0.046f, 0.0f, base_z + 0.064f, 0.069f, 0.070f, 0.044f, 0.14f, 0.0f, 10, 4, c_hair_dk, c_hair);
+        for (int side = -1; side <= 1; side += 2) {
+            float sy = (float)side;
+            add_oriented_box(dv, (float[3]){ 0.032f, sy * 0.076f, base_z + 0.132f },
+                             (float[3]){ 0.034f, 0.016f, 0.098f }, -sy * 0.10f, 0.10f, c_hair, 1.04f, 0.80f);
+        }
+        add_ellipsoid(dv, -0.044f, 0.0f, base_z + 0.158f, 0.082f, 0.089f, 0.070f, 0.0f, 0.0f, 8, 4, c_hair_dk, c_hair);
     }
 }
 
@@ -1399,14 +1760,13 @@ static void build_ranger_mesh(DynVec *dv) {
     }
     dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.725f, MK_BONE_TORSO, 1.350f, 0u);
 
-    /* Tactical duty belt + dump pouches -> Pelvis (natural leather/nylon) */
+    /* Tactical contoured duty belt + dump pouches -> Pelvis (natural leather/nylon) */
     vs = dv->vcount;
     {
-        float belt[3] = { 0.006f, 0.0f, 0.865f }, bs[3] = { 0.244f, 0.368f, 0.058f };
         float p1[3] = { 0.122f,  0.118f, 0.860f }, ps1[3] = { 0.058f, 0.082f, 0.088f };
         float p2[3] = { 0.122f, -0.105f, 0.860f }, ps2[3] = { 0.058f, 0.078f, 0.088f };
         float p3[3] = { -0.128f, 0.000f, 0.862f }, ps3[3] = { 0.068f, 0.165f, 0.096f };
-        add_oriented_box(dv, belt, bs, 0.0f, 0.0f, c_boot, 1.05f, 0.70f);
+        add_contoured_belt(dv, 0.865f, 0.056f, 0.004f, 0.128f, 0.192f, 0.78f, c_boot, c_gun2, 1);
         add_oriented_box(dv, p1, ps1, -0.32f, 0.0f, c_strap, 1.08f, 0.70f);
         add_oriented_box(dv, p2, ps2,  0.32f, 0.0f, c_strap, 1.08f, 0.70f);
         add_oriented_box(dv, p3, ps3,  0.00f, 0.0f, c_strap, 1.08f, 0.70f);
@@ -1449,19 +1809,30 @@ static void build_ranger_mesh(DynVec *dv) {
     }
     dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 0.96f, 4u);
 
-    /* 3. Sculpted realistic head + neck gaiter + matte FAST ballistic helmet + dark ballistic goggles */
+    /* 3. Sculpted realistic head + low neck gaiter (leaves detailed face, nose, lips & brow clear!) + headset & goggles */
     vs = dv->vcount;
     add_sculpted_head(dv, 1.380f, c_skin, c_skin_sh, c_gaiter, 0);
-    /* Tactical balaclava / neck gaiter covering chin & lower mouth */
-    add_ellipsoid(dv, 0.022f, 0.0f, 1.460f, 0.095f, 0.079f, 0.062f, 0.04f, 0.0f, 10, 5, c_gaiter, c_gaiter);
-    /* Tactical headset ear-pro cups + slim dark wrap-around goggles */
+    /* Contoured tactical neck gaiter tucked cleanly around throat/under-chin (zero mouth clipping!) */
     {
-        float el0[3] = { 0.006f,  0.088f, 1.522f }, el1[3] = { 0.006f,  0.114f, 1.522f };
-        float er0[3] = { 0.006f, -0.088f, 1.522f }, er1[3] = { 0.006f, -0.114f, 1.522f };
-        add_smooth_tube(dv, el0, el1, 0.036f, 0.030f, 7, 1, c_gun, c_gun2, 1, 1);
-        add_smooth_tube(dv, er0, er1, 0.036f, 0.030f, 7, 1, c_gun, c_gun2, 1, 1);
-        add_visor_arc(dv, 0.022f, 0.0f, 1.538f, 0.106f, 0.092f, 0.085f, 0.0f, 0.82f, -0.16f, 0.16f, 10, 2, c_gun);
-        add_visor_arc(dv, 0.024f, 0.0f, 1.540f, 0.108f, 0.094f, 0.082f, 0.0f, 0.72f, -0.06f, 0.07f, 10, 2, c_lens);
+        LoftRing gait[3] = {
+            { 1.372f, 0.006f, 0.078f, 0.080f, 0.90f, c_gaiter[0], c_gaiter[1], c_gaiter[2] },
+            { 1.404f, 0.012f, 0.068f, 0.068f, 0.90f, c_gaiter[0], c_gaiter[1], c_gaiter[2] },
+            { 1.430f, 0.020f, 0.070f, 0.066f, 0.88f, c_gaiter[0], c_gaiter[1], c_gaiter[2] }
+        };
+        add_loft(dv, gait, 3, 10, 0, 1);
+    }
+    /* Tactical headset ear-pro cups, helmet chinstraps + slim translucent-look ballistic goggles */
+    {
+        float el0[3] = { 0.006f,  0.092f, 1.524f }, el1[3] = { 0.006f,  0.116f, 1.524f };
+        float er0[3] = { 0.006f, -0.092f, 1.524f }, er1[3] = { 0.006f, -0.116f, 1.524f };
+        add_smooth_tube(dv, el0, el1, 0.033f, 0.027f, 7, 1, c_gun, c_gun2, 1, 1);
+        add_smooth_tube(dv, er0, er1, 0.033f, 0.027f, 7, 1, c_gun, c_gun2, 1, 1);
+        /* Slim helmet chinstraps running down jaw into chin cup */
+        add_oriented_box(dv, (float[3]){ 0.046f,  0.074f, 1.484f }, (float[3]){ 0.014f, 0.007f, 0.096f }, -0.14f,  0.34f, c_strap, 1.04f, 0.80f);
+        add_oriented_box(dv, (float[3]){ 0.046f, -0.074f, 1.484f }, (float[3]){ 0.014f, 0.007f, 0.096f },  0.14f,  0.34f, c_strap, 1.04f, 0.80f);
+        /* Compact tactical eye-pro goggles perched cleanly across brow/eyes */
+        add_visor_arc(dv, 0.026f, 0.0f, 1.539f, 0.105f, 0.091f, 0.076f, 0.0f, 0.78f, -0.15f, 0.15f, 10, 2, c_gun);
+        add_visor_arc(dv, 0.028f, 0.0f, 1.540f, 0.107f, 0.093f, 0.074f, 0.0f, 0.68f, -0.06f, 0.06f, 10, 2, c_lens);
     }
     dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.38f, 1.52f, 4u);
 
@@ -1484,48 +1855,60 @@ static void build_ranger_mesh(DynVec *dv) {
     }
     dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.38f, 1.52f, 0u);
 
-    /* 4. 2-bone IK arms locked onto shoulder sockets & carbine grips (deltoid pads, bicep pockets, wrist-GPS, gloves!) */
+    /* 4. 2-bone IK arms locked onto shoulder sockets & carbine grips (deltoid pads, bicep pockets, wrist-GPS, 5-finger tactical gloves!) */
     {
         float r_sh[3] = { 0.016f, -0.200f, 1.265f }, r_el[3] = { 0.075f, -0.230f, 1.035f }, r_hd[3] = { 0.245f, -0.115f, 1.115f };
         float l_sh[3] = { 0.022f,  0.200f, 1.265f }, l_el[3] = { 0.185f,  0.165f, 1.035f }, l_hd[3] = { 0.435f, -0.085f, 1.125f };
-        float r_mid[3], l_mid[3], l_wr[3];
+        float r_mid[3], l_mid[3], r_wr[3], l_wr[3];
         vec3_lerp(r_sh, r_el, 0.45f, r_mid);
         vec3_lerp(l_sh, l_el, 0.45f, l_mid);
-        vec3_lerp(l_el, l_hd, 0.78f, l_wr);
+        vec3_lerp(r_el, r_hd, 0.80f, r_wr);
+        vec3_lerp(l_el, l_hd, 0.82f, l_wr);
 
         vs = dv->vcount;
         add_ellipsoid(dv, r_sh[0], r_sh[1], r_sh[2], 0.070f, 0.064f, 0.064f, 0.0f, 0.0f, 7, 4, c_suit_hi, c_armor2);
-        add_oriented_box(dv, (float[3]){ 0.016f, -0.212f, 1.255f }, (float[3]){ 0.104f, 0.052f, 0.088f }, 0.0f, 0.0f, c_armor2, 1.12f, 0.70f);
-        add_capsule_seg(dv, r_sh, r_el, 0.058f, 0.048f, 7, c_suit_hi, c_suit);
-        /* Bicep sleeve utility pocket */
+        add_oriented_box(dv, (float[3]){ 0.016f, -0.214f, 1.252f }, (float[3]){ 0.100f, 0.048f, 0.084f }, 0.0f, 0.0f, c_armor2, 1.12f, 0.70f);
+        add_limb_seg(dv, r_sh, r_el, 0.056f, 0.047f, 7, c_suit_hi, c_suit, 0, 0);
         add_oriented_box(dv, (float[3]){ r_mid[0], r_mid[1] - 0.048f, r_mid[2] }, (float[3]){ 0.066f, 0.022f, 0.082f }, 0.0f, 0.0f, c_armor, 1.08f, 0.72f);
         dv_tag_bone_range(dv, vs, MK_BONE_R_UPPER_ARM, r_sh, r_el, 1u);
 
         vs = dv->vcount;
         add_ellipsoid(dv, r_el[0], r_el[1], r_el[2], 0.050f, 0.048f, 0.050f, 0.0f, 0.0f, 7, 4, c_suit, c_strap);
-        add_capsule_seg(dv, r_el, r_hd, 0.046f, 0.038f, 7, c_suit_hi, c_boot);
+        add_limb_seg(dv, r_el, r_wr, 0.045f, 0.036f, 7, c_suit_hi, c_boot, 0, 1);
         add_oriented_box(dv, (float[3]){ 0.078f, -0.242f, 1.032f }, (float[3]){ 0.056f, 0.044f, 0.058f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
-        add_oriented_box(dv, (float[3]){ r_hd[0], r_hd[1], r_hd[2] }, (float[3]){ 0.056f, 0.048f, 0.052f }, 0.0f, 0.0f, c_boot, 1.06f, 0.74f);
         dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 1u);
+
+        /* Right sculpted 5-fingered tactical glove gripping carbine pistol grip (flags=5u -> 2-bone IK + natural leather/knuckles) */
+        vs = dv->vcount;
+        add_sculpted_hand(dv, r_wr,
+                          (float[3]){ 0.76f, 0.56f, 0.30f },
+                          (float[3]){ -0.58f, 0.80f, -0.08f },
+                          (float[3]){ -0.22f, 0.06f, 0.97f },
+                          1.00f, 1, 0, c_boot, c_sole, c_gun2);
+        dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 5u);
 
         vs = dv->vcount;
         add_ellipsoid(dv, l_sh[0], l_sh[1], l_sh[2], 0.070f, 0.064f, 0.064f, 0.0f, 0.0f, 7, 4, c_suit_hi, c_armor2);
-        add_oriented_box(dv, (float[3]){ 0.020f,  0.212f, 1.255f }, (float[3]){ 0.104f, 0.052f, 0.088f }, 0.0f, 0.0f, c_armor2, 1.12f, 0.70f);
-        add_capsule_seg(dv, l_sh, l_el, 0.058f, 0.048f, 7, c_suit_hi, c_suit);
+        add_oriented_box(dv, (float[3]){ 0.020f,  0.214f, 1.252f }, (float[3]){ 0.100f, 0.048f, 0.084f }, 0.0f, 0.0f, c_armor2, 1.12f, 0.70f);
+        add_limb_seg(dv, l_sh, l_el, 0.056f, 0.047f, 7, c_suit_hi, c_suit, 0, 0);
         add_oriented_box(dv, (float[3]){ l_mid[0], l_mid[1] + 0.048f, l_mid[2] }, (float[3]){ 0.066f, 0.022f, 0.082f }, 0.0f, 0.0f, c_armor, 1.08f, 0.72f);
         dv_tag_bone_range(dv, vs, MK_BONE_L_UPPER_ARM, l_sh, l_el, 1u);
 
         vs = dv->vcount;
         add_ellipsoid(dv, l_el[0], l_el[1], l_el[2], 0.050f, 0.048f, 0.050f, 0.0f, 0.0f, 7, 4, c_suit, c_strap);
-        add_capsule_seg(dv, l_el, l_hd, 0.046f, 0.038f, 7, c_suit_hi, c_boot);
+        add_limb_seg(dv, l_el, l_wr, 0.045f, 0.036f, 7, c_suit_hi, c_boot, 0, 1);
         add_oriented_box(dv, (float[3]){ 0.188f,  0.175f, 1.032f }, (float[3]){ 0.056f, 0.044f, 0.058f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
-        add_oriented_box(dv, (float[3]){ l_hd[0], l_hd[1], l_hd[2] }, (float[3]){ 0.056f, 0.048f, 0.052f }, 0.0f, 0.0f, c_boot, 1.06f, 0.74f);
         dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 1u);
 
-        /* Left forearm tactical wrist-GPS unit with subtle cyan readout (flags=5u -> 2-bone IK + natural color) */
+        /* Left sculpted 5-fingered tactical glove + wrist-GPS unit (flags=5u -> 2-bone IK + natural color) */
         vs = dv->vcount;
-        add_oriented_box(dv, (float[3]){ l_wr[0], l_wr[1] + 0.022f, l_wr[2] + 0.028f }, (float[3]){ 0.056f, 0.042f, 0.024f }, -0.60f, 0.0f, c_gun, 1.06f, 0.74f);
-        add_oriented_box(dv, (float[3]){ l_wr[0], l_wr[1] + 0.024f, l_wr[2] + 0.040f }, (float[3]){ 0.038f, 0.028f, 0.008f }, -0.60f, 0.0f, c_lens, 1.05f, 0.90f);
+        add_sculpted_hand(dv, l_wr,
+                          (float[3]){ 0.68f, -0.68f, 0.24f },
+                          (float[3]){ -0.18f, 0.16f, 0.97f },
+                          (float[3]){ 0.70f, 0.70f, 0.06f },
+                          1.00f, 1, 0, c_boot, c_sole, c_gun2);
+        add_oriented_box(dv, (float[3]){ l_wr[0] - 0.014f, l_wr[1] + 0.022f, l_wr[2] + 0.022f }, (float[3]){ 0.052f, 0.038f, 0.022f }, -0.60f, 0.0f, c_gun, 1.06f, 0.74f);
+        add_oriented_box(dv, (float[3]){ l_wr[0] - 0.014f, l_wr[1] + 0.024f, l_wr[2] + 0.034f }, (float[3]){ 0.034f, 0.024f, 0.008f }, -0.60f, 0.0f, c_lens, 1.05f, 0.90f);
         dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 5u);
     }
 
@@ -1577,14 +1960,13 @@ static void build_enemy_mesh(DynVec *dv) {
     }
     dv_tag_bone_split_z(dv, vs, 0.890f, MK_BONE_PELVIS, 0.720f, MK_BONE_TORSO, 1.365f, 0u);
 
-    /* Heavy utility belt + broad groin armor tasset -> Pelvis */
+    /* Heavy contoured utility belt + broad groin armor tasset -> Pelvis */
     vs = dv->vcount;
     {
-        float belt[3] = { 0.008f, 0.0f, 0.868f }, bs[3] = { 0.284f, 0.426f, 0.068f };
         float gr[3]   = { 0.130f, 0.0f, 0.778f }, gs[3] = { 0.048f, 0.188f, 0.138f };
         float p1[3]   = { 0.148f,  0.134f, 0.865f }, ps[3] = { 0.068f, 0.088f, 0.098f };
         float p2[3]   = { 0.148f, -0.134f, 0.865f };
-        add_oriented_box(dv, belt, bs, 0.0f, 0.0f, c_boot, 1.06f, 0.70f);
+        add_contoured_belt(dv, 0.868f, 0.064f, 0.006f, 0.146f, 0.218f, 0.74f, c_boot, c_gun2, 1);
         add_oriented_box(dv, gr, gs, 0.0f, -0.12f, c_armor2, 1.12f, 0.68f);
         add_oriented_box(dv, p1, ps, -0.32f, 0.0f, c_strap, 1.08f, 0.70f);
         add_oriented_box(dv, p2, ps,  0.32f, 0.0f, c_strap, 1.08f, 0.70f);
@@ -1622,7 +2004,7 @@ static void build_enemy_mesh(DynVec *dv) {
     }
     dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 0.96f, 4u);
 
-    /* 3. Angular faceted riot/breacher helmet + respirator jaw + armored collar -> Head */
+    /* 3. Angular faceted riot/breacher helmet + dorsal crest + cheek plates + armored collar -> Head */
     vs = dv->vcount;
     {
         float col_c[3] = { 0.010f, 0.0f, 1.395f }, col_s[3] = { 0.210f, 0.235f, 0.085f };
@@ -1635,59 +2017,85 @@ static void build_enemy_mesh(DynVec *dv) {
             { 1.688f, -0.008f, 0.052f, 0.048f, 0.84f, c_trim[0],    c_trim[1],    c_trim[2]    }
         };
         add_oriented_box(dv, col_c, col_s, 0.0f, 0.04f, c_armor2, 1.08f, 0.70f);
-        add_loft(dv, helm, 6, 10, 1, 1);
-        /* Brow armor visor ridge */
+        add_loft(dv, helm, 6, 12, 1, 1);
+        /* Brow armor visor ridge + armored central crown crest */
         add_oriented_box(dv, (float[3]){ 0.098f, 0.0f, 1.584f }, (float[3]){ 0.072f, 0.184f, 0.032f }, 0.0f, 0.12f, c_trim, 1.12f, 0.72f);
+        add_oriented_box(dv, (float[3]){ 0.004f, 0.0f, 1.684f }, (float[3]){ 0.165f, 0.036f, 0.026f }, 0.0f, -0.06f, c_armor2, 1.12f, 0.70f);
     }
     dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.38f, 1.54f, 0u);
 
-    /* Respirator filter canisters + narrow glowing visor slit (natural gunmetal/amber) */
+    /* Respirator filter canisters + central vocalizer grille + ear sensor pods + glowing visor slit (natural gunmetal/amber) */
     vs = dv->vcount;
     {
         float rl0[3] = { 0.085f,  0.078f, 1.472f }, rl1[3] = { 0.132f,  0.108f, 1.454f };
         float rr0[3] = { 0.085f, -0.078f, 1.472f }, rr1[3] = { 0.132f, -0.108f, 1.454f };
         add_smooth_tube(dv, rl0, rl1, 0.028f, 0.026f, 7, 1, c_gun, c_gun2, 1, 1);
         add_smooth_tube(dv, rr0, rr1, 0.028f, 0.026f, 7, 1, c_gun, c_gun2, 1, 1);
+        /* Ribbed intake hoses looping from filter canisters back into neck collar */
+        add_smooth_tube(dv, (float[3]){ 0.102f,  0.095f, 1.455f }, (float[3]){ 0.038f,  0.096f, 1.412f }, 0.015f, 0.014f, 6, 1, c_gun, c_gun2, 0, 0);
+        add_smooth_tube(dv, (float[3]){ 0.102f, -0.095f, 1.455f }, (float[3]){ 0.038f, -0.096f, 1.412f }, 0.015f, 0.014f, 6, 1, c_gun, c_gun2, 0, 0);
+        /* Armored ear comm pods + front respirator vocalizer grille */
+        add_smooth_tube(dv, (float[3]){ 0.004f,  0.104f, 1.540f }, (float[3]){ 0.004f,  0.126f, 1.540f }, 0.036f, 0.028f, 7, 1, c_gun, c_gun2, 1, 1);
+        add_smooth_tube(dv, (float[3]){ 0.004f, -0.104f, 1.540f }, (float[3]){ 0.004f, -0.126f, 1.540f }, 0.036f, 0.028f, 7, 1, c_gun, c_gun2, 1, 1);
+        add_oriented_box(dv, (float[3]){ 0.132f, 0.0f, 1.474f }, (float[3]){ 0.024f, 0.064f, 0.044f }, 0.0f, 0.14f, c_gun, 1.06f, 0.72f);
+        add_oriented_box(dv, (float[3]){ 0.144f, 0.0f, 1.474f }, (float[3]){ 0.008f, 0.046f, 0.008f }, 0.0f, 0.14f, c_gun2, 1.08f, 0.80f);
         add_visor_arc(dv, 0.022f, 0.0f, 1.546f, 0.126f, 0.112f, 0.095f, 0.0f, 0.80f, -0.14f, 0.14f, 10, 2, c_gun);
         add_visor_arc(dv, 0.024f, 0.0f, 1.546f, 0.128f, 0.114f, 0.090f, 0.0f, 0.70f, -0.05f, 0.05f, 10, 2, c_visor);
     }
     dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.38f, 1.54f, 4u);
 
-    /* 4. 2-bone IK armored arms + pauldrons + bicep plates + forearm vambraces + heavy gauntlets */
+    /* 4. 2-bone IK armored arms + pauldrons + bicep plates + forearm vambraces + 5-fingered heavy gauntlets */
     {
         float r_sh[3] = { 0.018f, -0.228f, 1.280f }, r_el[3] = { 0.085f, -0.256f, 1.045f }, r_hd[3] = { 0.258f, -0.128f, 1.120f };
         float l_sh[3] = { 0.022f,  0.228f, 1.280f }, l_el[3] = { 0.195f,  0.190f, 1.040f }, l_hd[3] = { 0.450f, -0.098f, 1.132f };
-        float r_bm[3], l_bm[3], r_fm[3], l_fm[3];
+        float r_bm[3], l_bm[3], r_fm[3], l_fm[3], r_wr[3], l_wr[3];
         vec3_lerp(r_sh, r_el, 0.52f, r_bm); vec3_lerp(l_sh, l_el, 0.52f, l_bm);
         vec3_lerp(r_el, r_hd, 0.50f, r_fm); vec3_lerp(l_el, l_hd, 0.50f, l_fm);
+        vec3_lerp(r_el, r_hd, 0.80f, r_wr); vec3_lerp(l_el, l_hd, 0.82f, l_wr);
 
         vs = dv->vcount;
         add_ellipsoid(dv, r_sh[0], r_sh[1], r_sh[2], 0.080f, 0.074f, 0.074f, 0.0f, 0.0f, 7, 4, c_suit_hi, c_armor2);
         add_oriented_box(dv, (float[3]){ 0.018f, -0.232f, 1.272f }, (float[3]){ 0.136f, 0.072f, 0.106f }, 0.0f, 0.0f, c_armor, 1.14f, 0.68f);
-        add_capsule_seg(dv, r_sh, r_el, 0.068f, 0.056f, 7, c_armor2, c_suit_hi);
+        add_limb_seg(dv, r_sh, r_el, 0.066f, 0.055f, 7, c_armor2, c_suit_hi, 0, 0);
         add_oriented_box(dv, (float[3]){ r_bm[0], r_bm[1] - 0.052f, r_bm[2] }, (float[3]){ 0.086f, 0.032f, 0.096f }, 0.0f, 0.0f, c_trim, 1.10f, 0.70f);
         dv_tag_bone_range(dv, vs, MK_BONE_R_UPPER_ARM, r_sh, r_el, 1u);
 
         vs = dv->vcount;
         add_ellipsoid(dv, r_el[0], r_el[1], r_el[2], 0.058f, 0.056f, 0.058f, 0.0f, 0.0f, 7, 4, c_suit_hi, c_armor2);
-        add_capsule_seg(dv, r_el, r_hd, 0.054f, 0.044f, 7, c_armor2, c_boot);
+        add_limb_seg(dv, r_el, r_wr, 0.053f, 0.042f, 7, c_armor2, c_boot, 0, 1);
         add_oriented_box(dv, (float[3]){ r_fm[0], r_fm[1] - 0.038f, r_fm[2] }, (float[3]){ 0.115f, 0.032f, 0.064f }, 0.56f, 0.0f, c_armor, 1.12f, 0.68f);
-        add_oriented_box(dv, (float[3]){ r_hd[0], r_hd[1], r_hd[2] }, (float[3]){ 0.064f, 0.054f, 0.058f }, 0.0f, 0.0f, c_boot, 1.06f, 0.72f);
         dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 1u);
+
+        /* Right sculpted 5-fingered heavy armored gauntlet gripping pulse rifle */
+        vs = dv->vcount;
+        add_sculpted_hand(dv, r_wr,
+                          (float[3]){ 0.76f, 0.56f, 0.30f },
+                          (float[3]){ -0.58f, 0.80f, -0.08f },
+                          (float[3]){ -0.22f, 0.06f, 0.97f },
+                          1.10f, 1, 0, c_boot, c_sole, c_gun2);
+        dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 5u);
 
         vs = dv->vcount;
         add_ellipsoid(dv, l_sh[0], l_sh[1], l_sh[2], 0.080f, 0.074f, 0.074f, 0.0f, 0.0f, 7, 4, c_suit_hi, c_armor2);
         add_oriented_box(dv, (float[3]){ 0.022f,  0.232f, 1.272f }, (float[3]){ 0.136f, 0.072f, 0.106f }, 0.0f, 0.0f, c_armor, 1.14f, 0.68f);
-        add_capsule_seg(dv, l_sh, l_el, 0.068f, 0.056f, 7, c_armor2, c_suit_hi);
+        add_limb_seg(dv, l_sh, l_el, 0.066f, 0.055f, 7, c_armor2, c_suit_hi, 0, 0);
         add_oriented_box(dv, (float[3]){ l_bm[0], l_bm[1] + 0.052f, l_bm[2] }, (float[3]){ 0.086f, 0.032f, 0.096f }, 0.0f, 0.0f, c_trim, 1.10f, 0.70f);
         dv_tag_bone_range(dv, vs, MK_BONE_L_UPPER_ARM, l_sh, l_el, 1u);
 
         vs = dv->vcount;
         add_ellipsoid(dv, l_el[0], l_el[1], l_el[2], 0.058f, 0.056f, 0.058f, 0.0f, 0.0f, 7, 4, c_suit_hi, c_armor2);
-        add_capsule_seg(dv, l_el, l_hd, 0.054f, 0.044f, 7, c_armor2, c_boot);
+        add_limb_seg(dv, l_el, l_wr, 0.053f, 0.042f, 7, c_armor2, c_boot, 0, 1);
         add_oriented_box(dv, (float[3]){ l_fm[0], l_fm[1] + 0.036f, l_fm[2] }, (float[3]){ 0.125f, 0.034f, 0.064f }, -0.78f, 0.0f, c_armor, 1.12f, 0.68f);
-        add_oriented_box(dv, (float[3]){ l_hd[0], l_hd[1], l_hd[2] }, (float[3]){ 0.064f, 0.054f, 0.058f }, 0.0f, 0.0f, c_boot, 1.06f, 0.72f);
         dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 1u);
+
+        /* Left sculpted 5-fingered heavy armored gauntlet supporting pulse rifle handguard */
+        vs = dv->vcount;
+        add_sculpted_hand(dv, l_wr,
+                          (float[3]){ 0.68f, -0.68f, 0.24f },
+                          (float[3]){ -0.18f, 0.16f, 0.97f },
+                          (float[3]){ 0.70f, 0.70f, 0.06f },
+                          1.10f, 1, 0, c_boot, c_sole, c_gun2);
+        dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 5u);
     }
 
     /* 5. Heavy breaching pulse rifle aimed squarely forward (+X) -> Weapon bone */
@@ -2091,59 +2499,63 @@ static void build_civilian_mesh(DynVec *dv) {
     }
     dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 0.96f, 4u);
 
-    /* Leather belt + brass buckle + compact right-hip utility pouch -> Pelvis (natural!) */
+    /* Contoured leather belt + brass buckle + compact right-hip utility pouch -> Pelvis (natural!) */
     vs = dv->vcount;
     {
-        add_oriented_box(dv, (float[3]){ 0.004f,  0.000f, 0.868f }, (float[3]){ 0.224f, 0.346f, 0.048f }, 0.0f, 0.0f, c_boot, 1.05f, 0.70f);
-        add_oriented_box(dv, (float[3]){ 0.118f,  0.000f, 0.868f }, (float[3]){ 0.018f, 0.048f, 0.042f }, 0.0f, 0.0f, c_brass, 1.14f, 0.78f);
+        add_contoured_belt(dv, 0.868f, 0.046f, 0.004f, 0.116f, 0.178f, 0.82f, c_boot, c_brass, 1);
         add_oriented_box(dv, (float[3]){ -0.010f, -0.180f, 0.855f }, (float[3]){ 0.088f, 0.044f, 0.092f }, 0.0f, 0.0f, c_strap, 1.08f, 0.70f);
     }
     dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.78f, 0.90f, 4u);
 
-    /* 3. Realistic sculpted human head + cropped layered hair (natural skin & hair preserved!) */
+    /* 3. Realistic sculpted human head + cropped layered hair & sideburns (natural skin & hair preserved!) */
     vs = dv->vcount;
     add_sculpted_head(dv, 1.375f, c_skin, c_skin_sh, c_hair, 1);
     dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.37f, 1.52f, 4u);
 
-    /* 4. Detailed anatomical arms: tucked deltoid sleeve, rolled canvas cuff, natural-skin forearm, wristwatch & sculpted hands */
+    /* 4. Detailed anatomical arms: tucked deltoid sleeve, clean rolled cuff, natural-skin forearm, fitted wristwatch & 5-finger hands */
     for (int side = -1; side <= 1; side += 2) {
         float sy = (float)side;
         float sh[3] = { 0.008f, sy * 0.180f, 1.246f };
         float el[3] = { 0.004f, sy * 0.206f, 1.010f };
         float wr[3] = { 0.036f, sy * 0.194f, 0.788f };
-        float cf[3], wband[3];
+        float cf[3], cf_lip[3], w0[3], w1[3], wband[3];
         uint8_t b_ua = (side > 0) ? MK_BONE_L_UPPER_ARM : MK_BONE_R_UPPER_ARM;
         uint8_t b_fa = (side > 0) ? MK_BONE_L_FOREARM   : MK_BONE_R_FOREARM;
-        vec3_lerp(el, wr, 0.30f, cf);
-        vec3_lerp(el, wr, 0.86f, wband);
+        vec3_lerp(el, wr, 0.28f, cf);
+        vec3_lerp(el, wr, 0.34f, cf_lip);
+        vec3_lerp(el, wr, 0.80f, w0);
+        vec3_lerp(el, wr, 0.91f, w1);
+        vec3_lerp(el, wr, 0.855f, wband);
 
-        /* Tucked deltoid cap + full tapered upper sleeve */
+        /* Tucked deltoid cap + tapered upper sleeve */
         vs = dv->vcount;
         add_ellipsoid(dv, sh[0], sh[1], sh[2], 0.066f, 0.060f, 0.060f, 0.0f, 0.0f, 7, 4, c_jacket, c_jkt_hi);
-        add_capsule_seg(dv, sh, el, 0.058f, 0.048f, 7, c_jkt_hi, c_jacket);
+        add_limb_seg(dv, sh, el, 0.057f, 0.047f, 7, c_jkt_hi, c_jacket, 0, 0);
         dv_tag_bone_range(dv, vs, b_ua, sh, el, 0u);
 
-        /* Elbow sleeve + thick rolled-up canvas cuff */
+        /* Elbow sleeve + crisp closed-lip rolled canvas cuff (zero jagged forearm clipping!) */
         vs = dv->vcount;
         add_ellipsoid(dv, el[0], el[1], el[2], 0.049f, 0.047f, 0.049f, 0.0f, 0.0f, 6, 4, c_jacket, c_trim);
-        add_capsule_seg(dv, el, cf, 0.049f, 0.051f, 7, c_jacket, c_trim);
+        add_limb_seg(dv, el, cf, 0.048f, 0.047f, 7, c_jacket, c_jacket, 0, 0);
+        add_smooth_tube(dv, cf, cf_lip, 0.050f, 0.051f, 8, 1, c_trim, c_jkt_hi, 1, 1);
         dv_tag_bone_range(dv, vs, b_fa, el, wr, 0u);
 
-        /* Muscular natural-skin forearm + wristwatch (left) + 3-part sculpted hand (flags=4u natural!) */
+        /* Muscular natural-skin forearm + fitted wristwatch (left) + articulated 5-fingered hand (flags=4u natural!) */
         vs = dv->vcount;
-        add_capsule_seg(dv, cf, wr, 0.042f, 0.032f, 7, c_skin, c_skin_sh);
+        add_limb_seg(dv, cf, wr, 0.041f, 0.030f, 7, c_skin, c_skin_sh, 0, 1);
         if (side > 0) {
-            add_oriented_box(dv, wband, (float[3]){ 0.070f, 0.070f, 0.024f }, 0.0f, 0.0f, c_watch, 1.08f, 0.72f);
-            add_oriented_box(dv, (float[3]){ wband[0] + 0.033f, wband[1] + 0.012f, wband[2] },
-                             (float[3]){ 0.012f, 0.032f, 0.028f }, 0.0f, 0.0f, c_brass, 1.12f, 0.78f);
+            float c_dial[3] = { 0.88f, 0.86f, 0.80f };
+            add_smooth_tube(dv, w0, w1, 0.0345f, 0.0335f, 8, 1, c_watch, c_watch, 1, 1);
+            add_oriented_box(dv, (float[3]){ wband[0] + 0.032f, wband[1] + 0.012f, wband[2] },
+                             (float[3]){ 0.010f, 0.024f, 0.024f }, -0.35f, 0.0f, c_brass, 1.12f, 0.78f);
+            add_oriented_box(dv, (float[3]){ wband[0] + 0.036f, wband[1] + 0.013f, wband[2] },
+                             (float[3]){ 0.005f, 0.017f, 0.017f }, -0.35f, 0.0f, c_dial, 1.04f, 0.90f);
         }
-        /* Sculpted palm + slightly curled finger block + opposable thumb */
-        add_oriented_box(dv, (float[3]){ wr[0] + 0.006f, wr[1], wr[2] - 0.036f },
-                         (float[3]){ 0.046f, 0.026f, 0.056f }, 0.0f, -0.08f, c_skin, 1.06f, 0.78f);
-        add_oriented_box(dv, (float[3]){ wr[0] + 0.014f, wr[1] - sy * 0.004f, wr[2] - 0.072f },
-                         (float[3]){ 0.040f, 0.022f, 0.038f }, 0.0f, -0.24f, c_skin_sh, 1.04f, 0.80f);
-        add_oriented_box(dv, (float[3]){ wr[0] + 0.028f, wr[1] - sy * 0.013f, wr[2] - 0.034f },
-                         (float[3]){ 0.022f, 0.016f, 0.038f }, 0.0f, -0.38f, c_skin_sh, 1.04f, 0.80f);
+        add_sculpted_hand(dv, wr,
+                          (float[3]){ 0.14f, -sy * 0.05f, -0.99f },
+                          (float[3]){ 0.15f, -sy * 0.98f,  0.00f },
+                          (float[3]){ 0.98f,  sy * 0.15f,  0.10f },
+                          1.00f, 0, 1, c_skin, c_skin_sh, c_skin);
         dv_tag_bone_range(dv, vs, b_fa, el, wr, 4u);
     }
 }
@@ -2231,34 +2643,38 @@ static void build_medic_mesh(DynVec *dv) {
     }
     dv_tag_bone_z(dv, vs, MK_BONE_COAT_HEM, 0.900f, 0.360f, 2u);
 
-    /* Cinched leather belt hugging waist + leather medical trauma satchel with white cross (flags=4u natural!) */
+    /* Contoured cinched leather waist belt + leather medical trauma satchel with white cross (flags=4u natural!) */
     vs = dv->vcount;
     {
-        add_oriented_box(dv, (float[3]){ 0.004f, 0.0f, 0.895f }, (float[3]){ 0.218f, 0.322f, 0.044f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
+        add_contoured_belt(dv, 0.895f, 0.042f, 0.004f, 0.110f, 0.164f, 0.82f, c_strap, c_metal, 1);
         add_oriented_box(dv, (float[3]){ -0.025f, -0.196f, 0.790f }, (float[3]){ 0.175f, 0.095f, 0.195f }, 0.10f, -0.04f, c_bag, 1.08f, 0.68f);
         add_oriented_box(dv, (float[3]){ -0.025f, -0.248f, 0.800f }, (float[3]){ 0.078f, 0.014f, 0.024f }, 0.10f, 0.0f, c_cross, 1.04f, 0.92f);
         add_oriented_box(dv, (float[3]){ -0.025f, -0.248f, 0.800f }, (float[3]){ 0.024f, 0.014f, 0.078f }, 0.10f, 0.0f, c_cross, 1.04f, 0.92f);
     }
     dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.70f, 0.92f, 4u);
 
-    /* 3. Sculpted realistic head + swept hair & low chignon bun + subtle single-eye diagnostic monocle */
+    /* 3. Sculpted realistic head + swept hair & banded bun + sleek thin-frame single-eye diagnostic monocle */
     vs = dv->vcount;
     add_sculpted_head(dv, 1.375f, c_skin, c_skin_sh, c_hair, 2);
-    add_oriented_box(dv, (float[3]){ 0.055f, -0.084f, 1.532f }, (float[3]){ 0.095f, 0.012f, 0.014f }, 0.0f, 0.0f, c_metal, 1.08f, 0.75f);
-    add_oriented_box(dv, (float[3]){ 0.112f, -0.036f, 1.530f }, (float[3]){ 0.010f, 0.036f, 0.022f }, 0.16f, 0.0f, c_lens, 1.05f, 0.90f);
+    /* Thin temple arm curving cleanly behind right ear + compact framed cyan lens right in front of right eye */
+    add_oriented_box(dv, (float[3]){ 0.058f, -0.085f, 1.534f }, (float[3]){ 0.084f, 0.006f, 0.007f }, 0.06f, 0.0f, c_metal, 1.08f, 0.78f);
+    add_oriented_box(dv, (float[3]){ 0.108f, -0.036f, 1.532f }, (float[3]){ 0.006f, 0.034f, 0.021f }, 0.22f, 0.0f, c_metal, 1.08f, 0.76f);
+    add_oriented_box(dv, (float[3]){ 0.111f, -0.036f, 1.532f }, (float[3]){ 0.004f, 0.028f, 0.015f }, 0.22f, 0.0f, c_lens,  1.05f, 0.90f);
     dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.37f, 1.52f, 4u);
 
-    /* 4. Left arm (2-bone IK holding tablet + crimson medical armband) & right arm (FK cuffed sleeve + hand) */
+    /* 4. Left arm (2-bone IK holding tablet with sculpted 5-finger hand + crimson armband) & right arm (cuffed sleeve + 5-finger hand) */
     {
         float l_sh[3] = { 0.012f,  0.172f, 1.258f }, l_el[3] = { 0.095f,  0.196f, 1.040f }, l_hd[3] = { 0.230f,  0.105f, 1.125f };
         float r_sh[3] = { 0.008f, -0.172f, 1.258f }, r_el[3] = { 0.002f, -0.198f, 1.015f }, r_hd[3] = { 0.042f, -0.186f, 0.795f };
-        float l_bm[3], r_cf[3];
+        float l_bm[3], l_cf[3], r_cf[3], r_lip[3];
         vec3_lerp(l_sh, l_el, 0.45f, l_bm);
-        vec3_lerp(r_el, r_hd, 0.72f, r_cf);
+        vec3_lerp(l_el, l_hd, 0.84f, l_cf);
+        vec3_lerp(r_el, r_hd, 0.68f, r_cf);
+        vec3_lerp(r_el, r_hd, 0.74f, r_lip);
 
         vs = dv->vcount;
         add_ellipsoid(dv, l_sh[0], l_sh[1], l_sh[2], 0.058f, 0.054f, 0.054f, 0.0f, 0.0f, 7, 4, c_coat, c_coat);
-        add_capsule_seg(dv, l_sh, l_el, 0.050f, 0.042f, 7, c_coat, c_coat);
+        add_limb_seg(dv, l_sh, l_el, 0.049f, 0.042f, 7, c_coat, c_coat, 0, 0);
         dv_tag_bone_range(dv, vs, MK_BONE_L_UPPER_ARM, l_sh, l_el, 1u);
 
         /* Natural red/white medical armband on left bicep (flags=5u -> 2-bone IK + natural color) */
@@ -2270,8 +2686,18 @@ static void build_medic_mesh(DynVec *dv) {
 
         vs = dv->vcount;
         add_ellipsoid(dv, l_el[0], l_el[1], l_el[2], 0.043f, 0.041f, 0.043f, 0.0f, 0.0f, 6, 4, c_coat, c_coat);
-        add_capsule_seg(dv, l_el, l_hd, 0.040f, 0.033f, 7, c_coat, c_coat2);
+        add_limb_seg(dv, l_el, l_cf, 0.040f, 0.034f, 7, c_coat, c_coat2, 0, 1);
         dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 1u);
+
+        /* Left sculpted 5-fingered bare hand cradling diagnostic tablet (flags=5u -> 2-bone IK + natural skin!) */
+        vs = dv->vcount;
+        add_limb_seg(dv, l_cf, l_hd, 0.028f, 0.025f, 6, c_skin, c_skin_sh, 0, 1);
+        add_sculpted_hand(dv, l_hd,
+                          (float[3]){ 0.86f, -0.18f, 0.48f },
+                          (float[3]){ -0.45f, -0.12f, 0.88f },
+                          (float[3]){ 0.14f,  0.98f, 0.10f },
+                          0.92f, 1, 1, c_skin, c_skin_sh, c_skin);
+        dv_tag_bone_range(dv, vs, MK_BONE_L_FOREARM, l_el, l_hd, 5u);
 
         vs = dv->vcount;
         add_oriented_box(dv, (float[3]){ 0.280f, 0.095f, 1.158f }, (float[3]){ 0.110f, 0.140f, 0.018f }, -0.22f, -0.52f, c_metal, 1.08f, 0.74f);
@@ -2280,27 +2706,30 @@ static void build_medic_mesh(DynVec *dv) {
 
         vs = dv->vcount;
         add_ellipsoid(dv, r_sh[0], r_sh[1], r_sh[2], 0.058f, 0.054f, 0.054f, 0.0f, 0.0f, 7, 4, c_coat, c_coat);
-        add_capsule_seg(dv, r_sh, r_el, 0.050f, 0.042f, 7, c_coat, c_coat);
+        add_limb_seg(dv, r_sh, r_el, 0.049f, 0.042f, 7, c_coat, c_coat, 0, 0);
         dv_tag_bone_range(dv, vs, MK_BONE_R_UPPER_ARM, r_sh, r_el, 0u);
 
         vs = dv->vcount;
         add_ellipsoid(dv, r_el[0], r_el[1], r_el[2], 0.043f, 0.041f, 0.043f, 0.0f, 0.0f, 6, 4, c_coat, c_coat);
-        add_capsule_seg(dv, r_el, r_cf, 0.040f, 0.042f, 7, c_coat, c_coat2);
+        add_limb_seg(dv, r_el, r_cf, 0.040f, 0.039f, 7, c_coat, c_coat, 0, 0);
+        add_smooth_tube(dv, r_cf, r_lip, 0.042f, 0.043f, 8, 1, c_coat2, c_coat, 1, 1);
         dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 0u);
 
+        /* Right wrist + articulated 5-fingered bare hand */
         vs = dv->vcount;
-        add_capsule_seg(dv, r_cf, r_hd, 0.034f, 0.029f, 6, c_skin, c_skin_sh);
-        add_oriented_box(dv, (float[3]){ r_hd[0] + 0.006f, r_hd[1], r_hd[2] - 0.036f },
-                         (float[3]){ 0.042f, 0.024f, 0.058f }, 0.0f, -0.08f, c_skin, 1.06f, 0.78f);
-        add_oriented_box(dv, (float[3]){ r_hd[0] + 0.024f, r_hd[1] + 0.011f, r_hd[2] - 0.032f },
-                         (float[3]){ 0.020f, 0.014f, 0.034f }, 0.0f, -0.35f, c_skin_sh, 1.04f, 0.80f);
+        add_limb_seg(dv, r_cf, r_hd, 0.032f, 0.026f, 6, c_skin, c_skin_sh, 0, 1);
+        add_sculpted_hand(dv, r_hd,
+                          (float[3]){ 0.16f, 0.05f, -0.98f },
+                          (float[3]){ 0.15f, 0.98f,  0.00f },
+                          (float[3]){ 0.98f, -0.15f, 0.10f },
+                          0.94f, 0, 1, c_skin, c_skin_sh, c_skin);
         dv_tag_bone_range(dv, vs, MK_BONE_R_FOREARM, r_el, r_hd, 4u);
     }
 }
 
 /* Realistic 7.3-head harbor smuggler / trader (facing +X, grounded neutral skeleton).
  * Waxed-canvas open-front duster + rain capelet, diagonal chest bandolier, pinched harbor hat,
- * strapped rucksack, cuffed leather wrist wraps & brass hip lantern. */
+ * strapped rucksack, cuffed leather wrist wraps, brass hip lantern & 5-fingered leather harbor gloves. */
 static void build_trader_mesh(DynVec *dv) {
     const float c_pant[3]    = { 0.20f, 0.19f, 0.20f };
     const float c_pant_hi[3] = { 0.28f, 0.27f, 0.28f };
@@ -2356,7 +2785,7 @@ static void build_trader_mesh(DynVec *dv) {
     }
     dv_tag_bone_z(dv, vs, MK_BONE_COAT_HEM, 0.900f, 0.300f, 2u);
 
-    /* Strapped canvas smuggler rucksack + smooth contoured diagonal chest bandolier -> Rigid Upper Thorax */
+    /* Strapped canvas smuggler rucksack + smooth contoured diagonal chest bandolier + brass loops -> Rigid Upper Thorax */
     vs = dv->vcount;
     {
         float pk[3] = { -0.215f, 0.0f, 1.135f }, ps[3] = { 0.165f, 0.275f, 0.365f };
@@ -2364,24 +2793,26 @@ static void build_trader_mesh(DynVec *dv) {
         add_oriented_box(dv, pk, ps, 0.0f, -0.05f, c_pack, 1.08f, 0.68f);
         add_smooth_tube(dv, (float[3]){ -0.225f, -0.165f, 1.350f }, (float[3]){ -0.225f, 0.165f, 1.350f },
                         0.062f, 0.062f, 8, 1, c_strap, c_pack, 1, 1);
-        /* Contoured diagonal leather bandolier strap + brass buckle */
-        add_capsule_seg(dv, b0, bm, 0.022f, 0.022f, 6, c_strap, c_strap);
-        add_capsule_seg(dv, bm, b1, 0.022f, 0.022f, 6, c_strap, c_strap);
+        add_limb_seg(dv, b0, bm, 0.022f, 0.022f, 6, c_strap, c_strap, 1, 0);
+        add_limb_seg(dv, bm, b1, 0.022f, 0.022f, 6, c_strap, c_strap, 0, 1);
         add_oriented_box(dv, (float[3]){ 0.184f, 0.000f, 1.115f }, (float[3]){ 0.016f, 0.044f, 0.044f }, 0.0f, 0.0f, c_brass, 1.14f, 0.78f);
+        /* Brass cartridge / spice vial loops along upper bandolier */
+        add_oriented_box(dv, (float[3]){ 0.170f, 0.058f, 1.198f }, (float[3]){ 0.016f, 0.014f, 0.036f }, -0.22f, 0.0f, c_brass, 1.12f, 0.76f);
+        add_oriented_box(dv, (float[3]){ 0.162f, 0.088f, 1.242f }, (float[3]){ 0.016f, 0.014f, 0.036f }, -0.28f, 0.0f, c_brass, 1.12f, 0.76f);
     }
     dv_tag_bone_z(dv, vs, MK_BONE_TORSO, 0.89f, 0.96f, 4u);
 
-    /* Leather waist belt + warm brass cage lantern at left hip -> Pelvis (natural) */
+    /* Contoured leather waist belt + warm brass cage lantern at left hip -> Pelvis (natural) */
     vs = dv->vcount;
     {
-        add_oriented_box(dv, (float[3]){ 0.005f, 0.0f, 0.885f }, (float[3]){ 0.264f, 0.390f, 0.050f }, 0.0f, 0.0f, c_strap, 1.06f, 0.72f);
+        add_contoured_belt(dv, 0.885f, 0.048f, 0.005f, 0.136f, 0.200f, 0.78f, c_strap, c_brass, 1);
         add_smooth_tube(dv, (float[3]){ 0.120f, 0.210f, 0.765f }, (float[3]){ 0.120f, 0.210f, 0.885f }, 0.044f, 0.040f, 7, 1, c_glow, c_glow, 1, 1);
         add_oriented_box(dv, (float[3]){ 0.120f, 0.210f, 0.892f }, (float[3]){ 0.092f, 0.092f, 0.020f }, 0.0f, 0.0f, c_strap, 1.08f, 0.70f);
         add_oriented_box(dv, (float[3]){ 0.120f, 0.210f, 0.758f }, (float[3]){ 0.092f, 0.092f, 0.020f }, 0.0f, 0.0f, c_strap, 1.08f, 0.70f);
     }
     dv_tag_bone_z(dv, vs, MK_BONE_PELVIS, 0.74f, 0.92f, 4u);
 
-    /* 3. Weathered bearded head + pinched-crown waxed harbor hat with leather hatband (natural!) */
+    /* 3. Weathered bearded head + pinched-crown waxed harbor hat with leather hatband & brass buckle (natural!) */
     vs = dv->vcount;
     add_sculpted_head(dv, 1.380f, c_skin, c_skin_sh, c_hair, 3);
     {
@@ -2396,10 +2827,11 @@ static void build_trader_mesh(DynVec *dv) {
         };
         add_loft(dv, brim, 2, 12, 1, 1);
         add_loft(dv, crown, 3, 12, 0, 1);
+        add_oriented_box(dv, (float[3]){ 0.045f, 0.106f, 1.622f }, (float[3]){ 0.022f, 0.012f, 0.022f }, -0.35f, 0.0f, c_brass, 1.12f, 0.78f);
     }
     dv_tag_bone_z(dv, vs, MK_BONE_HEAD, 1.38f, 1.56f, 4u);
 
-    /* 4. Heavy waxed-canvas coat sleeves with cuffed leather wrist wraps + gloved harbor hands */
+    /* 4. Heavy waxed-canvas coat sleeves with cuffed leather wrist wraps + 5-fingered gloved harbor hands */
     for (int side = -1; side <= 1; side += 2) {
         float sy = (float)side;
         float sh[3] = { 0.016f, sy * 0.206f, 1.258f };
@@ -2412,18 +2844,21 @@ static void build_trader_mesh(DynVec *dv) {
 
         vs = dv->vcount;
         add_ellipsoid(dv, sh[0], sh[1], sh[2], 0.072f, 0.066f, 0.066f, 0.0f, 0.0f, 7, 4, c_coat, c_coat2);
-        add_capsule_seg(dv, sh, el, 0.062f, 0.054f, 7, c_coat, c_coat);
+        add_limb_seg(dv, sh, el, 0.061f, 0.053f, 7, c_coat, c_coat, 0, 0);
         dv_tag_bone_range(dv, vs, b_ua, sh, el, 0u);
 
         vs = dv->vcount;
         add_ellipsoid(dv, el[0], el[1], el[2], 0.054f, 0.052f, 0.054f, 0.0f, 0.0f, 6, 4, c_coat, c_coat);
-        add_capsule_seg(dv, el, cf, 0.052f, 0.044f, 7, c_coat, c_coat2);
+        add_limb_seg(dv, el, cf, 0.051f, 0.044f, 7, c_coat, c_coat2, 0, 0);
         dv_tag_bone_range(dv, vs, b_fa, el, wr, 0u);
 
         vs = dv->vcount;
-        add_capsule_seg(dv, cf, wr, 0.048f, 0.042f, 7, c_strap, c_boot);
-        add_oriented_box(dv, (float[3]){ wr[0] + 0.006f, wr[1], wr[2] - 0.038f },
-                         (float[3]){ 0.048f, 0.028f, 0.070f }, 0.0f, -0.10f, c_boot, 1.06f, 0.74f);
+        add_smooth_tube(dv, cf, wr, 0.047f, 0.040f, 8, 1, c_strap, c_boot, 1, 1);
+        add_sculpted_hand(dv, wr,
+                          (float[3]){ 0.20f, -sy * 0.07f, -0.97f },
+                          (float[3]){ 0.15f, -sy * 0.98f,  0.00f },
+                          (float[3]){ 0.97f,  sy * 0.15f,  0.16f },
+                          1.05f, 0, 0, c_boot, c_sole, c_strap);
         dv_tag_bone_range(dv, vs, b_fa, el, wr, 4u);
     }
 }
