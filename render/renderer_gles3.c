@@ -3067,6 +3067,202 @@ static void bake_creature_crevice_ao(DynVec *dv, uint32_t v0, uint32_t v1) {
     }
 }
 
+/* Complete Beacon Buddy species meshes. All face +X and use baked vertex colors. */
+static const float BUDDY_WHITE[3] = { 0.96f, 0.98f, 1.00f };
+static const float BUDDY_DARK[3] = { 0.055f, 0.070f, 0.105f };
+static const float BUDDY_CREAM[3] = { 1.00f, 0.88f, 0.66f };
+
+static void buddy_ell(DynVec *dv, const float c[3], const float r[3],
+                      float pitch, float roll, const float c0[3], const float c1[3]) {
+    add_ellipsoid(dv, c[0], c[1], c[2], r[0], r[1], r[2], pitch, roll, 10, 6, c0, c1);
+}
+
+static void buddy_tube(DynVec *dv, const float a[3], const float b[3],
+                       float r0, float r1, const float c0[3], const float c1[3]) {
+    add_smooth_tube(dv, a, b, r0, r1, 8, 2, c0, c1, 0, 0);
+}
+
+static void buddy_limb(DynVec *dv, const float a[3], const float b[3],
+                       float r0, float r1, const float c0[3], const float c1[3]) {
+    add_limb_seg(dv, a, b, r0, r1, 8, c0, c1, 1, 1);
+}
+
+static void buddy_cone(DynVec *dv, const float a[3], const float b[3],
+                       float radius, const float c0[3], const float c1[3]) {
+    add_smooth_tube(dv, a, b, radius, 0.003f, 8, 1, c0, c1, 1, 1);
+}
+
+static void buddy_eye(DynVec *dv, float x, float y, float z, float s) {
+    buddy_ell(dv, (float[3]){x, y, z}, (float[3]){0.055f*s, 0.045f*s, 0.065f*s},
+              0.0f, 0.0f, BUDDY_WHITE, BUDDY_WHITE);
+    buddy_ell(dv, (float[3]){x + 0.035f*s, y, z + 0.004f*s},
+              (float[3]){0.026f*s, 0.024f*s, 0.036f*s}, 0.0f, 0.0f, BUDDY_DARK, BUDDY_DARK);
+    buddy_ell(dv, (float[3]){x + 0.052f*s, y - 0.012f*s, z + 0.026f*s},
+              (float[3]){0.010f*s, 0.010f*s, 0.010f*s}, 0.0f, 0.0f, BUDDY_WHITE, BUDDY_WHITE);
+}
+
+static void buddy_face(DynVec *dv, float x, float y, float z, float spacing, float s) {
+    for (int side = -1; side <= 1; side += 2) {
+        buddy_eye(dv, x, y + side * spacing, z, s);
+        add_oriented_box(dv, (float[3]){x - 0.012f*s, y + side * spacing, z + 0.090f*s},
+                         (float[3]){0.050f*s, 0.075f*s, 0.016f*s},
+                         side * 0.18f, 0.0f, BUDDY_DARK, 1.0f, 0.85f);
+    }
+    for (int k = -1; k <= 1; ++k) {
+        buddy_ell(dv, (float[3]){x + 0.008f*s, y + k * 0.042f*s, z - (0.10f + (k == 0 ? 0.018f : 0.0f))*s},
+                  (float[3]){0.014f*s, 0.020f*s, 0.012f*s}, 0.0f, 0.0f, BUDDY_DARK, BUDDY_DARK);
+    }
+}
+
+static void build_buddy_leaflet_mesh(DynVec *dv) {
+    const float green[3] = {0.28f, 0.72f, 0.30f}, dark[3] = {0.10f, 0.40f, 0.16f};
+    const float light[3] = {0.55f, 0.90f, 0.38f};
+    buddy_ell(dv, (float[3]){0,0,0.48f}, (float[3]){0.36f,0.30f,0.40f}, 0,0, dark,green);
+    buddy_ell(dv, (float[3]){0.27f,0,0.43f}, (float[3]){0.16f,0.21f,0.25f}, 0,0, BUDDY_CREAM,BUDDY_CREAM);
+    buddy_tube(dv, (float[3]){0.12f,0,0.68f}, (float[3]){0.22f,0,0.82f}, 0.17f,0.16f, green,green);
+    buddy_ell(dv, (float[3]){0.28f,0,0.88f}, (float[3]){0.29f,0.26f,0.25f}, 0,0, green,light);
+    buddy_ell(dv, (float[3]){0.50f,0,0.83f}, (float[3]){0.17f,0.19f,0.12f}, 0,0, light,BUDDY_CREAM);
+    buddy_face(dv, 0.53f, 0, 0.94f, 0.12f, 0.85f);
+    for (int s = -1; s <= 1; s += 2) {
+        buddy_limb(dv, (float[3]){0.02f,s*0.25f,0.58f}, (float[3]){0.24f,s*0.36f,0.40f}, 0.065f,0.055f, green,light);
+        buddy_ell(dv, (float[3]){0.26f,s*0.37f,0.37f}, (float[3]){0.07f,0.06f,0.06f}, 0,0, light,light);
+        buddy_limb(dv, (float[3]){-0.12f,s*0.17f,0.26f}, (float[3]){-0.10f,s*0.19f,0.06f}, 0.09f,0.075f, dark,green);
+        buddy_ell(dv, (float[3]){0.01f,s*0.19f,0.055f}, (float[3]){0.15f,0.11f,0.07f}, 0,0, dark,dark);
+        buddy_ell(dv, (float[3]){-0.02f,s*0.13f,1.34f}, (float[3]){0.20f,0.065f,0.045f}, -s*0.45f,s*0.25f, green,light);
+    }
+    buddy_cone(dv, (float[3]){-0.30f,0,0.48f}, (float[3]){-0.55f,0,0.68f}, 0.10f, green,light);
+    buddy_tube(dv, (float[3]){0.18f,0,1.08f}, (float[3]){0.12f,0,1.36f}, 0.035f,0.028f, dark,dark);
+}
+
+static void build_buddy_emberpup_mesh(DynVec *dv) {
+    const float orange[3] = {0.95f,0.32f,0.08f}, light[3] = {1.0f,0.65f,0.18f};
+    const float dark[3] = {0.20f,0.12f,0.10f};
+    buddy_ell(dv, (float[3]){0,0,0.50f}, (float[3]){0.40f,0.25f,0.27f}, 0,0, orange,light);
+    buddy_ell(dv, (float[3]){0.24f,0,0.55f}, (float[3]){0.25f,0.23f,0.29f}, 0,0, orange,light);
+    buddy_tube(dv, (float[3]){0.28f,0,0.68f}, (float[3]){0.40f,0,0.80f}, 0.18f,0.16f, orange,light);
+    buddy_ell(dv, (float[3]){0.46f,0,0.86f}, (float[3]){0.26f,0.23f,0.24f}, 0,0, orange,light);
+    buddy_ell(dv, (float[3]){0.66f,0,0.79f}, (float[3]){0.18f,0.16f,0.11f}, 0,0, BUDDY_CREAM,BUDDY_CREAM);
+    buddy_ell(dv, (float[3]){0.80f,0,0.82f}, (float[3]){0.055f,0.07f,0.045f}, 0,0, dark,dark);
+    buddy_face(dv, 0.60f, 0, 0.93f, 0.11f, 0.85f);
+    for (int s = -1; s <= 1; s += 2) {
+        buddy_ell(dv, (float[3]){0.36f,s*0.20f,1.04f}, (float[3]){0.11f,0.07f,0.20f}, -0.25f,s*0.35f, orange,dark);
+        buddy_ell(dv, (float[3]){0.38f,s*0.20f,1.04f}, (float[3]){0.065f,0.035f,0.13f}, -0.25f,s*0.35f, light,light);
+        for (int x = -1; x <= 1; x += 2) {
+            float xx = x * 0.24f;
+            buddy_limb(dv, (float[3]){xx,s*0.17f,0.34f}, (float[3]){xx+0.03f,s*0.18f,0.07f}, 0.075f,0.06f, orange,light);
+            buddy_ell(dv, (float[3]){xx+0.09f,s*0.18f,0.055f}, (float[3]){0.13f,0.09f,0.06f}, 0,0, BUDDY_CREAM,BUDDY_CREAM);
+        }
+        buddy_cone(dv, (float[3]){-0.50f,s*0.07f,1.00f}, (float[3]){-0.46f,s*0.09f,1.18f}, 0.055f, light,orange);
+    }
+    buddy_tube(dv, (float[3]){-0.36f,0,0.55f}, (float[3]){-0.58f,0,0.72f}, 0.07f,0.06f, orange,light);
+    buddy_tube(dv, (float[3]){-0.58f,0,0.72f}, (float[3]){-0.50f,0,0.94f}, 0.06f,0.045f, light,light);
+    buddy_cone(dv, (float[3]){-0.50f,0,0.94f}, (float[3]){-0.48f,0,1.22f}, 0.10f, light,orange);
+}
+
+static void build_buddy_bubbles_mesh(DynVec *dv) {
+    const float blue[3] = {0.12f,0.55f,0.85f}, light[3] = {0.35f,0.85f,1.0f};
+    const float pink[3] = {0.95f,0.45f,0.65f};
+    buddy_ell(dv, (float[3]){0,0,0.43f}, (float[3]){0.34f,0.29f,0.32f}, 0,0, blue,light);
+    buddy_ell(dv, (float[3]){0.22f,0,0.80f}, (float[3]){0.31f,0.28f,0.25f}, 0,0, blue,light);
+    buddy_ell(dv, (float[3]){0.38f,0,0.40f}, (float[3]){0.14f,0.20f,0.20f}, 0,0, BUDDY_CREAM,BUDDY_CREAM);
+    buddy_face(dv, 0.46f, 0, 0.86f, 0.12f, 0.85f);
+    for (int s = -1; s <= 1; s += 2) {
+        for (int k = 0; k < 3; ++k) {
+            float a[3] = {0.12f,s*0.24f,0.88f-k*0.10f};
+            float b[3] = {0.02f,s*(0.42f+0.03f*k),0.98f-k*0.08f};
+            buddy_tube(dv, a, b, 0.025f,0.020f, pink,light);
+            buddy_ell(dv, b, (float[3]){0.045f,0.045f,0.045f}, 0,0, pink,light);
+        }
+        for (int x = -1; x <= 1; x += 2) {
+            float xx = x * 0.18f;
+            buddy_limb(dv, (float[3]){xx,s*0.20f,0.24f}, (float[3]){xx,s*0.22f,0.06f}, 0.065f,0.05f, blue,light);
+            buddy_ell(dv, (float[3]){xx+0.05f,s*0.22f,0.05f}, (float[3]){0.11f,0.08f,0.05f}, 0,0, light,light);
+        }
+    }
+    buddy_ell(dv, (float[3]){-0.40f,0,0.40f}, (float[3]){0.28f,0.07f,0.18f}, 0.35f,0, blue,light);
+    buddy_ell(dv, (float[3]){-0.46f,0,0.62f}, (float[3]){0.18f,0.04f,0.14f}, -0.20f,0, pink,light);
+    for (int k = 0; k < 3; ++k) {
+        float x = -0.20f + k * 0.18f;
+        buddy_cone(dv, (float[3]){x,0,0.66f}, (float[3]){x-0.04f,0,0.92f}, 0.07f, blue,light);
+    }
+    buddy_cone(dv, (float[3]){0.18f,0,1.02f}, (float[3]){0.12f,0,1.28f}, 0.08f, light,pink);
+}
+
+static void build_buddy_ziggy_mesh(DynVec *dv) {
+    const float yellow[3] = {0.98f,0.82f,0.12f}, orange[3] = {0.95f,0.45f,0.08f};
+    const float dark[3] = {0.25f,0.20f,0.08f};
+    buddy_ell(dv, (float[3]){0,0,0.48f}, (float[3]){0.34f,0.24f,0.26f}, 0,0, yellow,orange);
+    buddy_ell(dv, (float[3]){0.30f,0,0.80f}, (float[3]){0.26f,0.23f,0.23f}, 0,0, yellow,orange);
+    buddy_ell(dv, (float[3]){0.36f,0,0.43f}, (float[3]){0.14f,0.17f,0.18f}, 0,0, BUDDY_CREAM,BUDDY_CREAM);
+    buddy_face(dv, 0.50f, 0, 0.86f, 0.11f, 0.85f);
+    for (int s = -1; s <= 1; s += 2) {
+        buddy_cone(dv, (float[3]){0.22f,s*0.12f,1.00f}, (float[3]){0.12f,s*0.16f,1.42f}, 0.09f, yellow,dark);
+        buddy_tube(dv, (float[3]){0.22f,s*0.12f,1.02f}, (float[3]){0.15f,s*0.15f,1.32f}, 0.045f,0.025f, orange,orange);
+        buddy_ell(dv, (float[3]){0.46f,s*0.20f,0.74f}, (float[3]){0.065f,0.035f,0.065f}, 0,0, orange,orange);
+        for (int x = -1; x <= 1; x += 2) {
+            float xx = x * 0.20f;
+            buddy_limb(dv, (float[3]){xx,s*0.16f,0.30f}, (float[3]){xx,s*0.18f,0.06f}, 0.065f,0.05f, yellow,orange);
+            buddy_ell(dv, (float[3]){xx+0.06f,s*0.18f,0.05f}, (float[3]){0.11f,0.08f,0.05f}, 0,0, orange,orange);
+        }
+    }
+    buddy_tube(dv, (float[3]){-0.32f,0,0.52f}, (float[3]){-0.52f,0.08f,0.64f}, 0.055f,0.05f, yellow,orange);
+    buddy_tube(dv, (float[3]){-0.52f,0.08f,0.64f}, (float[3]){-0.40f,-0.06f,0.78f}, 0.05f,0.045f, yellow,orange);
+    buddy_tube(dv, (float[3]){-0.40f,-0.06f,0.78f}, (float[3]){-0.62f,0,0.92f}, 0.045f,0.035f, yellow,orange);
+    buddy_cone(dv, (float[3]){-0.62f,0,0.92f}, (float[3]){-0.70f,0,1.08f}, 0.08f, yellow,orange);
+    add_oriented_box(dv, (float[3]){0.30f,0,1.04f}, (float[3]){0.04f,0.05f,0.10f}, 0.45f,0.0f, orange,1.0f,0.85f);
+    add_oriented_box(dv, (float[3]){0.34f,0,1.12f}, (float[3]){0.04f,0.05f,0.08f}, -0.45f,0.0f, yellow,1.0f,0.85f);
+}
+
+static void build_buddy_puff_mesh(DynVec *dv) {
+    const float cyan[3] = {0.35f,0.75f,1.0f}, orange[3] = {0.98f,0.55f,0.12f};
+    buddy_ell(dv, (float[3]){0,0,0.50f}, (float[3]){0.31f,0.27f,0.35f}, 0,0, cyan,BUDDY_WHITE);
+    buddy_ell(dv, (float[3]){0.20f,0,0.88f}, (float[3]){0.25f,0.23f,0.23f}, 0,0, BUDDY_WHITE,BUDDY_WHITE);
+    buddy_ell(dv, (float[3]){0.30f,0,0.46f}, (float[3]){0.14f,0.18f,0.22f}, 0,0, BUDDY_CREAM,BUDDY_CREAM);
+    buddy_face(dv, 0.38f, 0, 0.94f, 0.10f, 0.80f);
+    buddy_cone(dv, (float[3]){0.38f,0,0.86f}, (float[3]){0.64f,0,0.82f}, 0.09f, orange,orange);
+    for (int s = -1; s <= 1; s += 2) {
+        buddy_ell(dv, (float[3]){-0.02f,s*0.29f,0.58f}, (float[3]){0.28f,0.09f,0.20f}, 0.15f,s*0.45f, cyan,BUDDY_WHITE);
+        for (int k = 0; k < 3; ++k) {
+            add_oriented_box(dv, (float[3]){-0.12f+k*0.10f,s*0.36f,0.48f-k*0.03f},
+                             (float[3]){0.16f,0.05f,0.07f}, s*0.20f,0.0f, k==1?cyan:BUDDY_WHITE,1.0f,0.85f);
+        }
+        buddy_tube(dv, (float[3]){0.02f,s*0.12f,0.25f}, (float[3]){0.02f,s*0.12f,0.06f}, 0.025f,0.020f, orange,orange);
+        for (int k = -1; k <= 1; ++k) {
+            add_oriented_box(dv, (float[3]){0.08f+k*0.05f,s*0.12f,0.035f},
+                             (float[3]){0.10f,0.035f,0.025f}, k*0.20f,0.0f, orange,1.0f,0.85f);
+        }
+        buddy_ell(dv, (float[3]){-0.32f,s*0.08f,0.64f+s*0.04f}, (float[3]){0.22f,0.055f,0.08f}, -0.35f+s*0.20f,0, cyan,BUDDY_WHITE);
+        buddy_cone(dv, (float[3]){0.14f,s*0.06f,1.06f}, (float[3]){0.06f,s*0.09f,1.28f+s*0.03f}, 0.04f, BUDDY_WHITE,cyan);
+    }
+}
+
+static void build_buddy_prismoth_mesh(DynVec *dv) {
+    const float purple[3] = {0.65f,0.25f,0.75f}, pink[3] = {0.95f,0.45f,0.75f};
+    const float cyan[3] = {0.25f,0.85f,1.0f};
+    buddy_ell(dv, (float[3]){0,0,0.52f}, (float[3]){0.18f,0.16f,0.34f}, 0,0, purple,pink);
+    buddy_ell(dv, (float[3]){0.16f,0,0.90f}, (float[3]){0.21f,0.19f,0.19f}, 0,0, purple,pink);
+    buddy_face(dv, 0.32f, 0, 0.94f, 0.09f, 0.75f);
+    for (int s = -1; s <= 1; s += 2) {
+        buddy_ell(dv, (float[3]){-0.04f,s*0.36f,0.80f}, (float[3]){0.32f,0.25f,0.09f}, 0.10f,s*0.50f, purple,pink);
+        buddy_ell(dv, (float[3]){-0.16f,s*0.28f,0.46f}, (float[3]){0.24f,0.19f,0.07f}, -0.15f,-s*0.35f, purple,cyan);
+        buddy_ell(dv, (float[3]){0.02f,s*0.40f,0.84f}, (float[3]){0.10f,0.08f,0.025f}, 0,s*0.50f, BUDDY_CREAM,cyan);
+        buddy_ell(dv, (float[3]){-0.16f,s*0.43f,0.76f}, (float[3]){0.07f,0.06f,0.02f}, 0,s*0.50f, pink,BUDDY_CREAM);
+        buddy_ell(dv, (float[3]){-0.18f,s*0.30f,0.47f}, (float[3]){0.07f,0.06f,0.02f}, 0,-s*0.35f, BUDDY_CREAM,BUDDY_CREAM);
+        buddy_tube(dv, (float[3]){0.20f,s*0.08f,1.04f}, (float[3]){0.34f,s*0.20f,1.34f}, 0.018f,0.012f, BUDDY_DARK,pink);
+        buddy_tube(dv, (float[3]){0.27f,s*0.14f,1.20f}, (float[3]){0.38f,s*0.10f,1.26f}, 0.012f,0.008f, pink,cyan);
+        buddy_tube(dv, (float[3]){0.27f,s*0.14f,1.20f}, (float[3]){0.30f,s*0.28f,1.30f}, 0.012f,0.008f, pink,cyan);
+        buddy_ell(dv, (float[3]){0.34f,s*0.20f,1.34f}, (float[3]){0.025f,0.025f,0.025f}, 0,0, cyan,cyan);
+        for (int k = 0; k < 3; ++k) {
+            buddy_tube(dv, (float[3]){-0.06f+k*0.08f,s*0.12f,0.42f-k*0.08f},
+                       (float[3]){-0.12f+k*0.08f,s*0.28f,0.12f}, 0.018f,0.012f, BUDDY_DARK,purple);
+        }
+    }
+    buddy_tube(dv, (float[3]){0.32f,0,0.84f}, (float[3]){0.46f,0,0.70f}, 0.015f,0.012f, BUDDY_DARK,BUDDY_DARK);
+    buddy_tube(dv, (float[3]){0.46f,0,0.70f}, (float[3]){0.42f,0,0.58f}, 0.012f,0.008f, BUDDY_DARK,BUDDY_DARK);
+    buddy_cone(dv, (float[3]){0.16f,0,1.06f}, (float[3]){0.16f,0,1.32f}, 0.07f, cyan,pink);
+}
+
+
 static void build_mega_meshes(MK_Renderer *r) {
     DynVec dv;
     uint32_t v0;
@@ -3212,6 +3408,32 @@ static void build_mega_meshes(MK_Renderer *r) {
         add_ellipsoid(&dv, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 0.0f, 0.0f, 10, 6, p0, p1);
     }
     r->slices[MK_MESH_PET].index_count = dv.icount - r->slices[MK_MESH_PET].index_offset;
+
+    /* 23-28: Complete Beacon Buddy species with baked colors and connected anatomy. */
+    r->slices[MK_MESH_BUDDY_LEAFLET].index_offset = dv.icount;
+    v0 = dv.vcount; build_buddy_leaflet_mesh(&dv);
+    bake_creature_crevice_ao(&dv, v0, dv.vcount);
+    r->slices[MK_MESH_BUDDY_LEAFLET].index_count = dv.icount - r->slices[MK_MESH_BUDDY_LEAFLET].index_offset;
+    r->slices[MK_MESH_BUDDY_EMBERPUP].index_offset = dv.icount;
+    v0 = dv.vcount; build_buddy_emberpup_mesh(&dv);
+    bake_creature_crevice_ao(&dv, v0, dv.vcount);
+    r->slices[MK_MESH_BUDDY_EMBERPUP].index_count = dv.icount - r->slices[MK_MESH_BUDDY_EMBERPUP].index_offset;
+    r->slices[MK_MESH_BUDDY_BUBBLES].index_offset = dv.icount;
+    v0 = dv.vcount; build_buddy_bubbles_mesh(&dv);
+    bake_creature_crevice_ao(&dv, v0, dv.vcount);
+    r->slices[MK_MESH_BUDDY_BUBBLES].index_count = dv.icount - r->slices[MK_MESH_BUDDY_BUBBLES].index_offset;
+    r->slices[MK_MESH_BUDDY_ZIGGY].index_offset = dv.icount;
+    v0 = dv.vcount; build_buddy_ziggy_mesh(&dv);
+    bake_creature_crevice_ao(&dv, v0, dv.vcount);
+    r->slices[MK_MESH_BUDDY_ZIGGY].index_count = dv.icount - r->slices[MK_MESH_BUDDY_ZIGGY].index_offset;
+    r->slices[MK_MESH_BUDDY_PUFF].index_offset = dv.icount;
+    v0 = dv.vcount; build_buddy_puff_mesh(&dv);
+    bake_creature_crevice_ao(&dv, v0, dv.vcount);
+    r->slices[MK_MESH_BUDDY_PUFF].index_count = dv.icount - r->slices[MK_MESH_BUDDY_PUFF].index_offset;
+    r->slices[MK_MESH_BUDDY_PRISMOTH].index_offset = dv.icount;
+    v0 = dv.vcount; build_buddy_prismoth_mesh(&dv);
+    bake_creature_crevice_ao(&dv, v0, dv.vcount);
+    r->slices[MK_MESH_BUDDY_PRISMOTH].index_count = dv.icount - r->slices[MK_MESH_BUDDY_PRISMOTH].index_offset;
 
     glGenVertexArrays(1, &r->empty_vao);
     glGenVertexArrays(1, &r->mega_vao);
@@ -4345,6 +4567,7 @@ static const char *MK_INST_ANIM_GLSL_A2 =
 static const char *MK_INST_PALETTE_GLSL =
 "vec3 mkDetailTint(vec3 base, vec3 tint, int mid, vec3 localPos, vec4 joint){\n"
 " if(mid==22)return tint;\n"
+" if(mid>=23)return base; /* Complete Buddy meshes keep baked species colors. */\n"
 " float peak=max(tint.r,max(tint.g,tint.b));\n"
 " vec3 hue=tint/max(peak,0.001);\n"
 " vec3 accent=mix(hue*0.72,vec3(0.54,0.56,0.60),0.68);\n"

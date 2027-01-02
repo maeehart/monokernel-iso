@@ -126,8 +126,14 @@ enum {
     MK_MESH_SANDBAGS    = 19,
     MK_MESH_CONSOLE     = 20,
     MK_MESH_SKIFF       = 21,
-    MK_MESH_PET         = 22, /* Direct-tint rounded primitive for creature companions */
-    MK_MESH_COUNT       = 23
+    MK_MESH_PET         = 22, /* Direct-tint rounded primitive for effects and older companions */
+    MK_MESH_BUDDY_LEAFLET  = 23, /* Complete species meshes with baked colors and connected anatomy */
+    MK_MESH_BUDDY_EMBERPUP = 24,
+    MK_MESH_BUDDY_BUBBLES  = 25,
+    MK_MESH_BUDDY_ZIGGY    = 26,
+    MK_MESH_BUDDY_PUFF     = 27,
+    MK_MESH_BUDDY_PRISMOTH = 28,
+    MK_MESH_COUNT       = 29
 };
 
 /* Pack procedural GPU animation parameters into MK_Instance.height_q8 (zero ABI change).
