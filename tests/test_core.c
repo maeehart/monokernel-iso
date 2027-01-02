@@ -1,4 +1,5 @@
 #include "monokernel.h"
+#include "mk_pause.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -892,6 +893,65 @@ static int test_stairs_and_climbing(void) {
     return 0;
 }
 
+static int test_unified_pause_menu(void) {
+    MkPauseMenu m;
+    MkPauseLayout L;
+    int act = -1;
+    const uint32_t dmask = (1u << 1) | (1u << 2) | (1u << 3);
+
+    mk_pause_open(&m);
+    CHECK(m.cursor == 0 && m.confirm_idx == -1 && m.entry_guard > 0.30f, "open sets entry guard");
+
+    /* Phantom inputs right after entering pause must be absorbed */
+    CHECK(mk_pause_step(&m, 0.05f, 4, dmask, 0, 1, 1, 0, 0, &act) == MK_PAUSE_BLOCKED, "entry guard blocks phantom down+confirm");
+    CHECK(m.cursor == 0 && act == -1, "cursor untouched during entry guard");
+
+    /* Let 0.35s entry guard expire */
+    for (int i = 0; i < 10; ++i) (void)mk_pause_step(&m, 0.04f, 4, dmask, 0, 0, 0, 0, 0, &act);
+    CHECK(m.entry_guard == 0.0f, "entry guard elapsed");
+
+    /* Move down to Restart (destructive item 1) */
+    CHECK(mk_pause_step(&m, 0.016f, 4, dmask, 0, 1, 0, 0, 0, &act) == MK_PAUSE_MOVED, "down moves cursor");
+    CHECK(m.cursor == 1, "cursor at item 1");
+
+    /* First confirm arms item 1 (does NOT trigger immediately!) */
+    CHECK(mk_pause_step(&m, 0.016f, 4, dmask, 0, 0, 1, 0, 0, &act) == MK_PAUSE_ARMED, "1st press arms restart");
+    CHECK(mk_pause_is_armed(&m, 1) && act == -1, "item 1 armed without firing");
+
+    /* Phantom double-press within 0.30s bounce guard is absorbed */
+    CHECK(mk_pause_step(&m, 0.05f, 4, dmask, 0, 0, 1, 0, 0, &act) == MK_PAUSE_BLOCKED, "bounce press blocked");
+    CHECK(mk_pause_is_armed(&m, 1) && act == -1, "still armed after blocked bounce");
+
+    /* Pressing B cancels armed confirmation instead of resuming or restarting */
+    CHECK(mk_pause_step(&m, 0.05f, 4, dmask, 0, 0, 0, 1, 0, &act) == MK_PAUSE_DISARMED, "B disarms safely");
+    CHECK(m.confirm_idx == -1, "disarmed cleanly");
+
+    /* Re-arm, wait >0.30s, then deliberate 2nd confirm executes item 1 */
+    CHECK(mk_pause_step(&m, 0.016f, 4, dmask, 0, 0, 1, 0, 0, &act) == MK_PAUSE_ARMED, "re-arm item 1");
+    for (int i = 0; i < 10; ++i) (void)mk_pause_step(&m, 0.04f, 4, dmask, 0, 0, 0, 0, 0, &act);
+    CHECK(mk_pause_confirm_ready(&m), "confirm ready after bounce guard");
+    CHECK(mk_pause_step(&m, 0.016f, 4, dmask, 0, 0, 1, 0, 0, &act) == MK_PAUSE_TRIGGER, "2nd deliberate press triggers");
+    CHECK(act == 1 && m.confirm_idx == -1, "triggered exact action 1");
+
+    /* Phone tap test: safe RESUME (0) triggers immediately; destructive (2) needs 2 deliberate taps */
+    L = mk_pause_compute_layout(1920, 1080, 4, 0);
+    CHECK(mk_pause_hit_button(&L, L.btn_x + L.btn_w * 0.5f, L.btn_y0 + 10.0f) == 0, "hit button 0");
+    CHECK(mk_pause_hit_button(&L, L.btn_x + L.btn_w * 0.5f, L.btn_y0 + 2.0f * L.btn_step + 10.0f) == 2, "hit button 2");
+    CHECK(mk_pause_hit_button(&L, 10.0f, 10.0f) == -1, "outside hit returns -1");
+
+    mk_pause_queue_tap(&m, 2);
+    CHECK(mk_pause_step(&m, 0.016f, 4, dmask, 0, 0, 0, 0, 0, &act) == MK_PAUSE_ARMED, "1st tap arms item 2");
+    mk_pause_queue_tap(&m, 2);
+    CHECK(mk_pause_step(&m, 0.05f, 4, dmask, 0, 0, 0, 0, 0, &act) == MK_PAUSE_BLOCKED, "rapid double-tap blocked");
+    for (int i = 0; i < 10; ++i) (void)mk_pause_step(&m, 0.04f, 4, dmask, 0, 0, 0, 0, 0, &act);
+    mk_pause_queue_tap(&m, 2);
+    CHECK(mk_pause_step(&m, 0.016f, 4, dmask, 0, 0, 0, 0, 0, &act) == MK_PAUSE_TRIGGER && act == 2, "2nd deliberate tap triggers item 2");
+
+    mk_pause_queue_tap(&m, 0);
+    CHECK(mk_pause_step(&m, 0.016f, 4, dmask, 0, 0, 0, 0, 0, &act) == MK_PAUSE_TRIGGER && act == 0, "safe RESUME triggers immediately");
+    return 0;
+}
+
 int main(void) {
     if (test_struct_packing_and_arena() != 0) return 1;
     if (test_3d_camera_orbit_frustum_and_pick() != 0) return 1;
@@ -907,6 +967,7 @@ int main(void) {
     if (test_crouch_combat_dive_and_vault() != 0) return 1;
     if (test_organic_life_and_momentum() != 0) return 1;
     if (test_stairs_and_climbing() != 0) return 1;
-    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay, projectile ownership/reveal, biomechanical zero-slip animation, standalone overlay rig, cover crouch, ukemi dive & vault, organic life & momentum, stairs & climbing)\n");
+    if (test_unified_pause_menu() != 0) return 1;
+    printf("ALL 3D TESTS PASSED (32B packing, alignment, orbit/frustum/pick, elevation LoS/FoW, determinism, SoA==AoS, A*, tactical combat/AI, snapshot replay, projectile ownership/reveal, biomechanical zero-slip animation, standalone overlay rig, cover crouch, ukemi dive & vault, organic life & momentum, stairs & climbing, unified anti-phantom pause menu)\n");
     return 0;
 }
