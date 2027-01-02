@@ -3204,6 +3204,15 @@ static void build_mega_meshes(MK_Renderer *r) {
     build_skiff_mesh(&dv);
     r->slices[MK_MESH_SKIFF].index_count = dv.icount - r->slices[MK_MESH_SKIFF].index_offset;
 
+    /* 22: Rounded companion primitive; the shader uses direct instance tint. */
+    r->slices[MK_MESH_PET].index_offset = dv.icount;
+    {
+        const float p0[3] = { 0.80f, 0.80f, 0.80f };
+        const float p1[3] = { 0.80f, 0.80f, 0.80f };
+        add_ellipsoid(&dv, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f, 0.0f, 0.0f, 10, 6, p0, p1);
+    }
+    r->slices[MK_MESH_PET].index_count = dv.icount - r->slices[MK_MESH_PET].index_offset;
+
     glGenVertexArrays(1, &r->empty_vao);
     glGenVertexArrays(1, &r->mega_vao);
     glGenBuffers(1, &r->mega_vbo);
@@ -4335,6 +4344,7 @@ static const char *MK_INST_ANIM_GLSL_A2 =
  * hair, leather gear, boots, hats, weapons, and visors preserve natural material color. */
 static const char *MK_INST_PALETTE_GLSL =
 "vec3 mkDetailTint(vec3 base, vec3 tint, int mid, vec3 localPos, vec4 joint){\n"
+" if(mid==22)return tint;\n"
 " float peak=max(tint.r,max(tint.g,tint.b));\n"
 " vec3 hue=tint/max(peak,0.001);\n"
 " vec3 accent=mix(hue*0.72,vec3(0.54,0.56,0.60),0.68);\n"
